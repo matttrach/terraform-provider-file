@@ -117,6 +117,25 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     assert.strictEqual(parsed.decision, 'allow');
   });
 
+  await t.test('allows git skill scripts (push.js, commit.js, amend.js)', async () => {
+    for (const cmd of [
+      'node .gemini/skills/git/scripts/push.js',
+      'node .gemini/skills/git/scripts/push.js --dry-run',
+      'node .gemini/skills/git/scripts/push.js -r origin -b my-branch -f',
+      'node .gemini/skills/git/scripts/commit.js -m "fix: message" --push',
+      'node .gemini/skills/git/scripts/amend.js -m "fix: updated message"',
+      'node .gemini/skills/git/scripts/amend.js --push',
+    ]) {
+      const payload = {
+        tool_name: 'run_shell_command',
+        tool_input: { command: cmd },
+      };
+      const res = await runHook(payload);
+      const parsed = parseJSON(res.stdout);
+      assert.strictEqual(parsed.decision, 'allow', `Expected "${cmd}" to be allowed`);
+    }
+  });
+
   await t.test('blocks invoke_agent tool calls', async () => {
     const payload = {
       tool_name: 'invoke_agent',

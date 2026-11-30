@@ -2,6 +2,7 @@ import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
 import {
   checkSpelling,
   createCommit,
@@ -9,18 +10,28 @@ import {
   fileAffectsProduct,
   getProductRoots,
   parseCommitArgs,
+  parseCommitOptions,
   validateCommit,
   validateCommitMessage,
   validateCommitTitle,
 } from '../scripts/commit.js';
 import { createBranch, parseCreateBranchArgs } from '../scripts/create-branch.js';
 import { getBranchChanges, parseBranchChangesArgs } from '../scripts/get_branch_changes.js';
+import { getCommitFiles } from '../scripts/get_commit_files.js';
 import { getCommitLog, parseCommitLogArgs, parseCommitLogOptions } from '../scripts/get_commit_log.js';
 import { getDeletedFile } from '../scripts/get_deleted_file.js';
 import { getDiffToReview, parseDiffArgs } from '../scripts/get_diff_to_review.js';
 import { getFilesChanged, parseFilesChangedArgs } from '../scripts/get_files_changed.js';
 import { getModifiedPaths } from '../scripts/get_modified_paths.js';
 import { getStagedFiles, parseStageArgs, parseStageOutput } from '../scripts/get_staged_files.js';
+import {
+  CANONICAL_UPSTREAM_PATTERNS,
+  checkBranchAncestry,
+  parsePushArgs,
+  PROTECTED_BRANCHES,
+  pushBranch,
+  validatePushTarget,
+} from '../scripts/push.js';
 import { isExcludedByAIExclude, readIgnoredFile } from '../scripts/read-ignored-file.js';
 import { stageFiles } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
@@ -42,11 +53,11 @@ test('git skill - commit message validation', async (t) => {
     assert.match(res.reason, /Conventional Commits format/);
   });
 
-  await t.test('rejects subject lines longer than 72 characters', () => {
-    const longSubject = 'fix: ' + 'a'.repeat(70);
+  await t.test('rejects subject lines longer than 70 characters', () => {
+    const longSubject = 'fix: ' + 'a'.repeat(68);
     const res = validateCommitMessage({ message: longSubject, affectsProduct: true });
     assert.strictEqual(res.valid, false);
-    assert.match(res.reason, /exceeds 72 characters/);
+    assert.match(res.reason, /exceeds 70 characters/);
   });
 
   await t.test('enforces product boundary rules for non-product changes', () => {
@@ -63,9 +74,13 @@ test('git skill - commit message validation', async (t) => {
     assert.strictEqual(resBreaking.valid, false);
     assert.match(resBreaking.reason, /Non-product change/);
 
-    // Non-product changes CAN use fix, docs, ci, chore, test
     const resFix = validateCommitMessage({ message: 'fix: address typo in docs', affectsProduct: false });
-    assert.strictEqual(resFix.valid, true);
+    assert.strictEqual(resFix.valid, false);
+    assert.match(resFix.reason, /Non-product change/);
+
+    // Non-product changes CAN use docs, ci, chore, test, dev, env
+    const resDocs = validateCommitMessage({ message: 'docs: address typo in docs', affectsProduct: false });
+    assert.strictEqual(resDocs.valid, true);
 
     const resChore = validateCommitMessage({ message: 'chore: bump dependencies', affectsProduct: false });
     assert.strictEqual(resChore.valid, true);
@@ -380,7 +395,7 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
     assert.match(resDirty.reason, /spelling errors on:/);
   });
 
-  await t.test('validateCommit allows standard merge commits without spell check', async () => {
+  await t.test('validateCommit allows standard merge commits without spell check when isMerge is true', async () => {
     let spellerCalled = false;
     const mockSpeller = async () => {
       spellerCalled = true;
@@ -390,6 +405,7 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
     const res = await validateCommit({
       message: "Merge branch 'main' of github.com:rancher/terraform-provider-file",
       affectsProduct: true,
+      isMerge: true,
       checkSpellingFn: mockSpeller,
     });
     assert.strictEqual(res.valid, true);
@@ -1478,8 +1494,8 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
 
   await t.test('fileAffectsProduct matches standard and custom roots correctly', () => {
     assert.strictEqual(fileAffectsProduct('internal/provider.go'), true);
-    assert.strictEqual(fileAffectsProduct('src/index.ts'), true);
     assert.strictEqual(fileAffectsProduct('docs/README.md'), false);
+    assert.strictEqual(fileAffectsProduct('src/index.ts', ['src/']), true);
     assert.strictEqual(fileAffectsProduct('custom/app.py', ['custom/']), true);
     assert.strictEqual(fileAffectsProduct('other/app.py', ['custom/']), false);
   });
@@ -1487,5 +1503,732 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
   await t.test('validateCommitTitle aliases validateCommitMessage cleanly', () => {
     const res = validateCommitTitle('feat: add feature', true);
     assert.strictEqual(res.valid, true);
+  });
+});
+
+test('git skill - parsePushArgs unit tests', async (t) => {
+  await t.test('defaults to remote origin, empty branch, and false flags', () => {
+    const parsed = parsePushArgs([]);
+    assert.deepStrictEqual(parsed, {
+      remote: 'origin',
+      branch: '',
+      force: false,
+      setUpstream: false,
+      dryRun: false,
+      help: false,
+    });
+  });
+
+  await t.test('parses help flags', () => {
+    assert.strictEqual(parsePushArgs(['-h']).help, true);
+    assert.strictEqual(parsePushArgs(['--help']).help, true);
+  });
+
+  await t.test('parses -f, --force, and --force-with-lease flags', () => {
+    assert.strictEqual(parsePushArgs(['-f']).force, true);
+    assert.strictEqual(parsePushArgs(['--force']).force, true);
+    assert.strictEqual(parsePushArgs(['--force-with-lease']).force, true);
+  });
+
+  await t.test('parses -u and --set-upstream flags', () => {
+    assert.strictEqual(parsePushArgs(['-u']).setUpstream, true);
+    assert.strictEqual(parsePushArgs(['--set-upstream']).setUpstream, true);
+  });
+
+  await t.test('parses -n and --dry-run flags', () => {
+    assert.strictEqual(parsePushArgs(['-n']).dryRun, true);
+    assert.strictEqual(parsePushArgs(['--dry-run']).dryRun, true);
+  });
+
+  await t.test('parses -r and --remote flags with space or equals', () => {
+    assert.strictEqual(parsePushArgs(['-r', 'my-fork']).remote, 'my-fork');
+    assert.strictEqual(parsePushArgs(['--remote', 'my-fork']).remote, 'my-fork');
+    assert.strictEqual(parsePushArgs(['-r=my-fork']).remote, 'my-fork');
+    assert.strictEqual(parsePushArgs(['--remote=my-fork']).remote, 'my-fork');
+  });
+
+  await t.test('parses -b and --branch flags with space or equals', () => {
+    assert.strictEqual(parsePushArgs(['-b', 'feature/test']).branch, 'feature/test');
+    assert.strictEqual(parsePushArgs(['--branch', 'feature/test']).branch, 'feature/test');
+    assert.strictEqual(parsePushArgs(['-b=feature/test']).branch, 'feature/test');
+    assert.strictEqual(parsePushArgs(['--branch=feature/test']).branch, 'feature/test');
+  });
+
+  await t.test('parses positional arguments for branch or remote + branch', () => {
+    const single = parsePushArgs(['feature/branch-name']);
+    assert.strictEqual(single.remote, 'origin');
+    assert.strictEqual(single.branch, 'feature/branch-name');
+
+    const two = parsePushArgs(['my-remote', 'feature/branch-name']);
+    assert.strictEqual(two.remote, 'my-remote');
+    assert.strictEqual(two.branch, 'feature/branch-name');
+  });
+});
+
+test('git skill - validatePushTarget guardrails', async (t) => {
+  await t.test('exports PROTECTED_BRANCHES and CANONICAL_UPSTREAM_PATTERNS correctly', () => {
+    assert.ok(PROTECTED_BRANCHES.includes('main'));
+    assert.ok(PROTECTED_BRANCHES.includes('master'));
+    assert.ok(CANONICAL_UPSTREAM_PATTERNS.some((p) => p.test('github.com/rancher/repo')));
+  });
+
+  await t.test('throws when branch is empty or HEAD', () => {
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: '' });
+    }, /Cannot push on a detached HEAD/);
+
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: 'HEAD' });
+    }, /Cannot push on a detached HEAD/);
+  });
+
+  await t.test('throws when branch is protected main or master', () => {
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: 'main' });
+    }, /Pushing directly to protected branch 'main' is strictly prohibited/);
+
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: 'master' });
+    }, /Pushing directly to protected branch 'master' is strictly prohibited/);
+
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: 'MAIN' });
+    }, /Pushing directly to protected branch 'MAIN' is strictly prohibited/);
+  });
+
+  await t.test('throws when remote is not origin', () => {
+    assert.throws(() => {
+      validatePushTarget({ remote: 'upstream', branch: 'feature/safe-branch' });
+    }, /Pushing directly to remote 'upstream' is strictly prohibited/);
+
+    assert.throws(() => {
+      validatePushTarget({ remote: 'backup', branch: 'feature/safe-branch' });
+    }, /Pushing directly to remote 'backup' is strictly prohibited/);
+  });
+
+  await t.test('throws when remote URL points to canonical upstream organization', () => {
+    const canonicalRemotes = [
+      {
+        name: 'origin',
+        refs: {
+          push: 'git@github.com:rancher/terraform-provider-file.git',
+          fetch: 'git@github.com:rancher/terraform-provider-file.git',
+        },
+      },
+    ];
+
+    assert.throws(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: canonicalRemotes,
+      });
+    }, /Pushing to canonical upstream repository URL/);
+
+    const sandboxRemotes = [
+      {
+        name: 'origin',
+        refs: {
+          push: 'https://github.com/rancher-sandbox/test-repo.git',
+        },
+      },
+    ];
+
+    assert.throws(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: sandboxRemotes,
+      });
+    }, /Pushing to canonical upstream repository URL/);
+  });
+
+  await t.test('allows valid fork remote and feature branch', () => {
+    const forkRemotes = [
+      {
+        name: 'origin',
+        refs: {
+          push: 'git@github.com:matttrach/terraform-provider-file.git',
+          fetch: 'git@github.com:matttrach/terraform-provider-file.git',
+        },
+      },
+    ];
+
+    assert.doesNotThrow(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: forkRemotes,
+      });
+    });
+  });
+
+  await t.test('allows valid fork remote with dots in repository name', () => {
+    const dotRemotes = [
+      {
+        name: 'origin',
+        refs: { push: 'git@github.com:alice/provider.v2.git' },
+      },
+    ];
+
+    assert.doesNotThrow(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: dotRemotes,
+      });
+    });
+  });
+});
+
+test('git skill - checkBranchAncestry unit tests', async (t) => {
+  await t.test('returns isBehind false when remote branch does not exist on remote (fetch fails)', async () => {
+    const mockGit = {
+      fetch: async () => {
+        throw new Error("fatal: couldn't find remote ref feature/new-branch");
+      },
+    };
+
+    const res = await checkBranchAncestry({
+      git: mockGit,
+      remote: 'origin',
+      branch: 'feature/new-branch',
+    });
+
+    assert.deepStrictEqual(res, { isBehind: false, behindCount: 0 });
+  });
+
+  await t.test('throws and fails closed when fetch fails due to network or auth error', async () => {
+    const mockGit = {
+      fetch: async () => {
+        throw new Error('fatal: Could not resolve host: github.com');
+      },
+    };
+
+    await assert.rejects(async () => {
+      await checkBranchAncestry({
+        git: mockGit,
+        remote: 'origin',
+        branch: 'feature/network-fail',
+      });
+    }, /Failed to verify branch ancestry against remote 'origin\/feature\/network-fail'/);
+  });
+
+  await t.test('returns isBehind true when rev-list returns positive commit count', async () => {
+    const mockGit = {
+      fetch: async () => {},
+      raw: async (args) => {
+        if (args[0] === 'rev-list') {
+          return '3\n';
+        }
+        return '';
+      },
+    };
+
+    const res = await checkBranchAncestry({
+      git: mockGit,
+      remote: 'origin',
+      branch: 'feature/existing-branch',
+    });
+
+    assert.deepStrictEqual(res, { isBehind: true, behindCount: 3 });
+  });
+
+  await t.test('returns isBehind false when rev-list returns zero commits', async () => {
+    const mockGit = {
+      fetch: async () => {},
+      raw: async (args) => {
+        if (args[0] === 'rev-list') {
+          return '0\n';
+        }
+        return '';
+      },
+    };
+
+    const res = await checkBranchAncestry({
+      git: mockGit,
+      remote: 'origin',
+      branch: 'feature/existing-branch',
+    });
+
+    assert.deepStrictEqual(res, { isBehind: false, behindCount: 0 });
+  });
+});
+
+test('git skill - pushBranch unit tests', async (t) => {
+  await t.test('pushes branch to origin with default flags', async () => {
+    let capturedPush = null;
+    const mockGit = {
+      branch: async () => ({ current: 'feature/safe-branch' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
+      fetch: async () => {},
+      raw: async () => '0',
+      push: async (remote, branch, flags) => {
+        capturedPush = { remote, branch, flags };
+        return { pushed: [] };
+      },
+    };
+
+    const res = await pushBranch({ git: mockGit });
+    assert.strictEqual(res.remote, 'origin');
+    assert.strictEqual(res.branch, 'feature/safe-branch');
+    assert.strictEqual(res.pushed, true);
+    assert.strictEqual(capturedPush.remote, 'origin');
+    assert.strictEqual(capturedPush.branch, 'feature/safe-branch');
+    assert.deepStrictEqual(capturedPush.flags, []);
+  });
+
+  await t.test('passes --force-with-lease, -u, and --dry-run flags when requested', async () => {
+    let capturedPush = null;
+    const mockGit = {
+      branch: async () => ({ current: 'feature/safe-branch' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
+      push: async (remote, branch, flags) => {
+        capturedPush = { remote, branch, flags };
+        return { pushed: [] };
+      },
+    };
+
+    const res = await pushBranch({
+      git: mockGit,
+      branch: 'feature/explicit-branch',
+      force: true,
+      setUpstream: true,
+      dryRun: true,
+    });
+
+    assert.strictEqual(res.force, true);
+    assert.strictEqual(res.setUpstream, true);
+    assert.strictEqual(res.dryRun, true);
+    assert.strictEqual(res.pushed, false);
+    assert.deepStrictEqual(capturedPush.flags, ['--force-with-lease', '-u', '--dry-run']);
+  });
+
+  await t.test('throws when local branch is behind remote', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'feature/behind-branch' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
+      fetch: async () => {},
+      raw: async () => '2\n',
+      push: async () => {},
+    };
+
+    await assert.rejects(async () => {
+      await pushBranch({ git: mockGit, branch: 'feature/behind-branch' });
+    }, /is behind 'origin\/feature\/behind-branch' by 2 commit\(s\)/);
+  });
+
+  await t.test('enforces target guardrails before push', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'main' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
+    };
+
+    await assert.rejects(async () => {
+      await pushBranch({ git: mockGit, branch: 'main' });
+    }, /Pushing directly to protected branch 'main' is strictly prohibited/);
+  });
+});
+
+test('git skill - commit.js with --push unit tests', async (t) => {
+  await t.test('parseCommitOptions extracts message, push, and push options', () => {
+    const parsed1 = parseCommitOptions(['-m', 'fix: test message']);
+    assert.strictEqual(parsed1.message, 'fix: test message');
+    assert.strictEqual(parsed1.push, false);
+
+    const parsed2 = parseCommitOptions(['-m', 'fix: test message', '-p']);
+    assert.strictEqual(parsed2.message, 'fix: test message');
+    assert.strictEqual(parsed2.push, true);
+    assert.strictEqual(parsed2.pushArgs.force, false);
+
+    const parsed3 = parseCommitOptions(['-p', '-f', '-u', '-m', 'fix: test message']);
+    assert.strictEqual(parsed3.message, 'fix: test message');
+    assert.strictEqual(parsed3.push, true);
+    assert.strictEqual(parsed3.pushArgs.force, true);
+    assert.strictEqual(parsed3.pushArgs.setUpstream, true);
+  });
+
+  await t.test('createCommit invokes pushBranch when push is true', async () => {
+    let pushedRemote = null;
+    let pushedBranch = null;
+    let pushedFlags = null;
+
+    const mockGit = {
+      branch: async () => ({ current: 'feature/commit-push-test' }),
+      diffSummary: async (args) => {
+        if (args && args.includes('--cached')) {
+          return { files: [{ file: 'docs/README.md' }] };
+        }
+        return { files: [] };
+      },
+      commit: async () => ({ commit: 'def5678', branch: 'feature/commit-push-test' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
+      fetch: async () => {},
+      raw: async () => '0',
+      push: async (remote, branch, flags) => {
+        pushedRemote = remote;
+        pushedBranch = branch;
+        pushedFlags = flags;
+        return { pushed: [] };
+      },
+    };
+
+    const mockSpeller = async () => ({ valid: true });
+    const result = await createCommit({
+      git: mockGit,
+      message: 'docs: update readme documentation',
+      checkSpellingFn: mockSpeller,
+      push: true,
+      pushOptions: { setUpstream: true },
+    });
+
+    assert.strictEqual(result.commit, 'def5678');
+    assert.strictEqual(result.branch, 'feature/commit-push-test');
+    assert.ok(result.pushResult);
+    assert.strictEqual(result.pushResult.remote, 'origin');
+    assert.strictEqual(result.pushResult.branch, 'feature/commit-push-test');
+    assert.strictEqual(pushedRemote, 'origin');
+    assert.strictEqual(pushedBranch, 'feature/commit-push-test');
+    assert.deepStrictEqual(pushedFlags, ['-u']);
+  });
+
+  await t.test('createCommit rejects conflicting branch push override', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'feature/branch-a' }),
+      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
+      revparse: async () => process.cwd(),
+      commit: async () => ({ commit: '1234567', branch: 'feature/branch-a' }),
+    };
+
+    const mockSpeller = async () => ({ valid: true });
+    await assert.rejects(async () => {
+      await createCommit({
+        git: mockGit,
+        message: 'docs: test commit',
+        checkSpellingFn: mockSpeller,
+        push: true,
+        pushOptions: { branch: 'feature/different-branch' },
+      });
+    }, /Cannot push branch 'feature\/different-branch' after committing to 'feature\/branch-a'/);
+  });
+});
+
+test('git skill - enhanced validatePushTarget guardrails', async (t) => {
+  await t.test('throws when branch ends with /main or /master', () => {
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: 'origin/main' });
+    }, /Pushing directly to protected branch 'origin\/main' is strictly prohibited/);
+
+    assert.throws(() => {
+      validatePushTarget({ remote: 'origin', branch: 'feature/master' });
+    }, /Pushing directly to protected branch 'feature\/master' is strictly prohibited/);
+  });
+
+  await t.test('throws when remote name is not origin', () => {
+    assert.throws(() => {
+      validatePushTarget({ remote: 'rancher', branch: 'feature/safe-branch' });
+    }, /Pushing directly to remote 'rancher' is strictly prohibited/);
+
+    assert.throws(() => {
+      validatePushTarget({ remote: 'rancher/fork', branch: 'feature/safe-branch' });
+    }, /Pushing directly to remote 'rancher\/fork' is strictly prohibited/);
+  });
+
+  await t.test('throws when remote is not configured in remotesList', () => {
+    assert.throws(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: [{ name: 'other', refs: { push: 'git@github.com:myuser/repo.git' } }],
+      });
+    }, /Remote 'origin' is not configured in git remotes/);
+  });
+
+  await t.test('throws when remote has no configured push or fetch URL', () => {
+    const emptyUrlRemotes = [
+      {
+        name: 'origin',
+        refs: {},
+      },
+    ];
+
+    assert.throws(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: emptyUrlRemotes,
+      });
+    }, /has no configured push or fetch URL/);
+  });
+
+  await t.test('throws when fork owner does not match allowedOwner', () => {
+    const forkRemotes = [
+      {
+        name: 'origin',
+        refs: { push: 'git@github.com:otheruser/terraform-provider-file.git' },
+      },
+    ];
+
+    assert.throws(() => {
+      validatePushTarget({
+        remote: 'origin',
+        branch: 'feature/safe-branch',
+        remotesList: forkRemotes,
+        allowedOwner: 'myexpecteduser',
+      });
+    }, /does not match expected fork identity/);
+  });
+
+  await t.test('throws when getRemotes fails or returns empty in pushBranch', async () => {
+    const mockGitError = {
+      branch: async () => ({ current: 'feature/safe-branch' }),
+      getRemotes: async () => {
+        throw new Error('git error');
+      },
+    };
+
+    await assert.rejects(async () => pushBranch({ git: mockGitError }), /Failed to discover configured git remotes/);
+
+    const mockGitEmpty = {
+      branch: async () => ({ current: 'feature/safe-branch' }),
+      getRemotes: async () => [],
+    };
+
+    await assert.rejects(async () => pushBranch({ git: mockGitEmpty }), /No configured git remotes found/);
+  });
+});
+
+test('git skill - parseAmendArgs unit tests', async (t) => {
+  await t.test('defaults to empty message, signoff true, resetAuthor false, push false, remote origin', () => {
+    const parsed = parseAmendArgs([]);
+    assert.deepStrictEqual(parsed, {
+      message: '',
+      signoff: true,
+      resetAuthor: false,
+      gpgSign: false,
+      push: false,
+      remote: 'origin',
+      branch: '',
+      dryRun: false,
+      help: false,
+    });
+  });
+
+  await t.test('parses -m / --message flags', () => {
+    assert.strictEqual(parseAmendArgs(['-m', 'fix: amended title']).message, 'fix: amended title');
+    assert.strictEqual(parseAmendArgs(['--message=fix: amended title']).message, 'fix: amended title');
+  });
+
+  await t.test('parses -s, --signoff, and --no-signoff', () => {
+    assert.strictEqual(parseAmendArgs(['--no-signoff']).signoff, false);
+    assert.strictEqual(parseAmendArgs(['--no-signoff', '-s']).signoff, true);
+    assert.strictEqual(parseAmendArgs(['--no-signoff', '--signoff']).signoff, true);
+  });
+
+  await t.test('parses --reset-author, -p / --push, -n / --dry-run, and help flags', () => {
+    const parsed = parseAmendArgs(['--reset-author', '-p', '-n', '-h']);
+    assert.strictEqual(parsed.resetAuthor, true);
+    assert.strictEqual(parsed.push, true);
+    assert.strictEqual(parsed.dryRun, true);
+    assert.strictEqual(parsed.help, true);
+  });
+
+  await t.test('parses -r and -b flags', () => {
+    const parsed = parseAmendArgs(['-r', 'my-remote', '-b', 'feature/branch']);
+    assert.strictEqual(parsed.remote, 'my-remote');
+    assert.strictEqual(parsed.branch, 'feature/branch');
+  });
+});
+
+test('git skill - amendCommit unit tests', async (t) => {
+  await t.test('throws when on a detached HEAD', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'HEAD' }),
+    };
+
+    await assert.rejects(async () => {
+      await amendCommit({ git: mockGit });
+    }, /Cannot amend on a detached HEAD/);
+  });
+
+  await t.test('throws when on protected branch main or master', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'main' }),
+    };
+
+    await assert.rejects(async () => {
+      await amendCommit({ git: mockGit });
+    }, /Amending commits directly on protected branch 'main' is strictly prohibited/);
+  });
+
+  await t.test('throws when branch argument does not match current checked out branch', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'feature/test-amend' }),
+    };
+
+    await assert.rejects(async () => {
+      await amendCommit({ git: mockGit, branch: 'other-branch' });
+    }, /Cannot amend branch 'other-branch' while checked out on 'feature\/test-amend'/);
+  });
+
+  await t.test('throws when repository has no commits to amend', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'feature/test-amend' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
+      log: async () => ({ latest: null }),
+    };
+
+    await assert.rejects(async () => {
+      await amendCommit({ git: mockGit });
+    }, /No commits found in repository to amend/);
+  });
+
+  await t.test('reuses previous commit message and signs off commit', async () => {
+    let capturedCommit = null;
+    const mockGit = {
+      branch: async () => ({ current: 'feature/test-amend' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
+      log: async () => ({ latest: { message: 'docs: previous commit message', hash: 'abc1234' } }),
+      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
+      commit: async (msg, files, options) => {
+        capturedCommit = { msg, files, options };
+        return { commit: 'fed4321', branch: 'feature/test-amend' };
+      },
+    };
+
+    const mockSpeller = async () => ({ valid: true });
+    const res = await amendCommit({
+      git: mockGit,
+      checkSpellingFn: mockSpeller,
+    });
+
+    assert.strictEqual(res.commit, 'fed4321');
+    assert.strictEqual(res.branch, 'feature/test-amend');
+    assert.strictEqual(res.message, 'docs: previous commit message');
+    assert.strictEqual(capturedCommit.msg, 'docs: previous commit message');
+    assert.strictEqual(capturedCommit.options['--amend'], null);
+    assert.strictEqual(capturedCommit.options['-s'], null);
+  });
+
+  await t.test('updates commit message and supports resetAuthor and dryRun', async () => {
+    const mockGit = {
+      branch: async () => ({ current: 'feature/test-amend' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
+      log: async () => ({ latest: { message: 'old message', hash: 'abc1234' } }),
+      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
+      commit: async () => {
+        throw new Error('should not be called in dry-run');
+      },
+    };
+
+    const mockSpeller = async () => ({ valid: true });
+    const res = await amendCommit({
+      git: mockGit,
+      message: 'docs: updated message',
+      resetAuthor: true,
+      dryRun: true,
+      push: true,
+      checkSpellingFn: mockSpeller,
+    });
+
+    assert.strictEqual(res.dryRun, true);
+    assert.strictEqual(res.commit, 'abc1234');
+    assert.strictEqual(res.message, 'docs: updated message');
+    assert.strictEqual(res.pushResult.pushed, false);
+    assert.strictEqual(res.pushResult.dryRun, true);
+  });
+
+  await t.test('passes -S when gpgSign is true in amendCommit', async () => {
+    let capturedOptions = null;
+    const mockGit = {
+      branch: async () => ({ current: 'feature/test-amend' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
+      log: async () => ({ latest: { message: 'docs: old message', hash: 'abc1234' } }),
+      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
+      revparse: async () => process.cwd(),
+      commit: async (msg, files, options) => {
+        capturedOptions = options;
+        return { commit: 'fed4321', branch: 'feature/test-amend' };
+      },
+    };
+
+    const mockSpeller = async () => ({ valid: true });
+    await amendCommit({
+      git: mockGit,
+      gpgSign: true,
+      checkSpellingFn: mockSpeller,
+    });
+
+    assert.strictEqual(capturedOptions['-S'], null);
+  });
+
+  await t.test('safe force-pushes with --force-with-lease when push is true', async () => {
+    let capturedPush = null;
+    const mockGit = {
+      branch: async () => ({ current: 'feature/test-amend' }),
+      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
+      fetch: async () => {},
+      log: async () => ({ latest: { message: 'docs: amend and push', hash: 'abc1234' } }),
+      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
+      commit: async () => ({ commit: 'fed4321', branch: 'feature/test-amend' }),
+      push: async (remote, branch, flags) => {
+        capturedPush = { remote, branch, flags };
+        return { pushed: [] };
+      },
+    };
+
+    const mockSpeller = async () => ({ valid: true });
+    const res = await amendCommit({
+      git: mockGit,
+      message: 'docs: amend and push',
+      push: true,
+      checkSpellingFn: mockSpeller,
+    });
+
+    assert.strictEqual(res.commit, 'fed4321');
+    assert.ok(res.pushResult);
+    assert.strictEqual(res.pushResult.force, true);
+    assert.strictEqual(capturedPush.remote, 'origin');
+    assert.strictEqual(capturedPush.branch, 'feature/test-amend');
+    assert.deepStrictEqual(capturedPush.flags, ['--force-with-lease']);
+  });
+});
+
+test('git skill - getCommitFiles unit tests', async (t) => {
+  await t.test('calls git raw diff-tree with --root and returns file list', async () => {
+    let capturedArgs = null;
+    const mockGit = {
+      raw: async (args) => {
+        capturedArgs = args;
+        return 'internal/provider.go\ndocs/README.md\n';
+      },
+    };
+
+    const files = await getCommitFiles({ git: mockGit, commit: 'abc1234' });
+    assert.deepStrictEqual(files, ['internal/provider.go', 'docs/README.md']);
+    assert.deepStrictEqual(capturedArgs, [
+      '-c',
+      'core.quotepath=false',
+      'diff-tree',
+      '--root',
+      '--no-commit-id',
+      '--name-only',
+      '-r',
+      'abc1234',
+    ]);
+  });
+
+  await t.test('defaults commit target to HEAD', async () => {
+    let capturedArgs = null;
+    const mockGit = {
+      raw: async (args) => {
+        capturedArgs = args;
+        return '';
+      },
+    };
+
+    const files = await getCommitFiles({ git: mockGit });
+    assert.deepStrictEqual(files, []);
+    assert.strictEqual(capturedArgs[capturedArgs.length - 1], 'HEAD');
   });
 });

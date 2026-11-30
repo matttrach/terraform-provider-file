@@ -139,11 +139,7 @@ export async function runLint({
       result = await commandRunner('golangci-lint', fix ? ['run', '--fix'] : ['run'], { cwd: workingDir, stdio });
       break;
     case 'eslint':
-      result = await commandRunner(
-        'npx',
-        ['eslint', '.github/workflows/scripts/', '.gemini/hooks/', '.gemini/orchestrator/', '.gemini/skills/'],
-        { cwd: workingDir, stdio },
-      );
+      result = await commandRunner('make', ['lint-scripts'], { cwd: workingDir, stdio });
       break;
     case 'prettier':
       result = await commandRunner('prettier', fix ? ['--write', '.'] : ['--check', '.'], { cwd: workingDir, stdio });

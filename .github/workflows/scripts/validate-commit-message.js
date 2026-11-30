@@ -1,4 +1,4 @@
-import { execSync } from 'child_process';
+import { execSync } from 'node:child_process';
 
 /**
  * Validates a single commit title against Conventional Commits and strict product-boundary semver rules.
@@ -10,14 +10,6 @@ export function validateCommitTitle(title, affectsProduct, isMerge) {
     return { valid: true, isMerge: true };
   }
 
-  /**
-   * Commit message prefixes indicate semver changes.
-   * 'refactor:' prefix conveys that this is a change in the EU product and breaks a user interface, it should result in a major semver change.
-   * 'feat:' prefix conveys that this is a change in the EU product and adds or updates a user interface, it should result in a minor semver change.
-   * 'fix:' prefix conveys that this is a change in the EU product and resolves unwanted or bad behavior, it should result in a trivial semver change.
-   * Any prefix can have '!' appended to it, such as 'fix!:', this indicates a breaking fix which should result in a major semver change.
-   * Any prefix other than 'refactor', 'feat', or 'fix' represents a change that isn't in the EU product and should result in a trivial semver change.
-   */
   const CONVENTIONAL_COMMIT_REGEXP = /^(refactor|feat|fix|docs|test|build|ci|chore|env|dev)(?:\([^)]+\))?(!?): .+/i;
 
   if (!CONVENTIONAL_COMMIT_REGEXP.test(title)) {
@@ -75,8 +67,8 @@ export default async ({ github, context, core, process }) => {
     pull_number: prNumber,
   });
 
-  const affectsProduct = files.some((f) => f.filename.startsWith('internal/'));
-  core.info(`PR #${prNumber} affects product (contains changes inside 'internal/'): ${affectsProduct}`);
+  const prAffectsProduct = files.some((f) => f.filename.startsWith('internal/'));
+  core.info(`PR #${prNumber} contains changes inside 'internal/': ${prAffectsProduct}`);
 
   let allPassed = true;
 
@@ -86,6 +78,24 @@ export default async ({ github, context, core, process }) => {
     core.info(`--------------------------------------------------`);
     core.info(`Checking message: "${subjectLine}"`);
 
+    // Determine product impact per commit (evaluating commit files if available, falling back to PR-level)
+    let affectsProduct = prAffectsProduct;
+    if (c.sha && typeof github?.rest?.repos?.getCommit === 'function') {
+      try {
+        const commitDetail = await github.rest.repos.getCommit({
+          owner,
+          repo,
+          ref: c.sha,
+        });
+        const commitFiles = commitDetail.data?.files || [];
+        if (commitFiles.length > 0) {
+          affectsProduct = commitFiles.some((f) => f.filename.startsWith('internal/'));
+        }
+      } catch {
+        // Fall back to prAffectsProduct on fetch failure
+      }
+    }
+
     // 1. Empty Check
     if (!subjectLine) {
       core.error('Error: Commit message subject line is empty.');
@@ -93,10 +103,10 @@ export default async ({ github, context, core, process }) => {
       continue;
     }
 
-    // 2. Length Check
+    // 2. Length Check (70 characters or less)
     if (subjectLine.length > 70) {
       core.error(
-        `Error: Commit message subject line should be less than 70 characters, found ${subjectLine.length}. This is a GitHub constraint.`,
+        `Error: Commit message subject line should be 70 characters or less, found ${subjectLine.length}. This is a GitHub constraint.`,
       );
       allPassed = false;
       continue;
@@ -114,7 +124,23 @@ export default async ({ github, context, core, process }) => {
       continue;
     }
 
-    // 4. Spell Check
+    if (isMerge) {
+      continue;
+    }
+
+    // 4. Breaking change footer check for non-product commits
+    if (!affectsProduct) {
+      const hasBreakingFooter = /(^|\s)BREAKING[ -]CHANGE:/m.test(message);
+      if (hasBreakingFooter) {
+        core.error(
+          "Error: Non-product change (outside 'internal/') must NOT use 'BREAKING CHANGE:' or 'BREAKING-CHANGE:' footers (which trigger unexpected SemVer major releases on release-please).",
+        );
+        allPassed = false;
+        continue;
+      }
+    }
+
+    // 5. Spell Check
     if (!isMerge) {
       try {
         const cspellCmd = `${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/nix-run.sh cspell stdin --quiet --words-only`;

@@ -1,0 +1,436 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_PRODUCT_ROOTS = ['internal/'];
+
+export const CONVENTIONAL_COMMIT_REGEX = /^(refactor|feat|fix|docs|test|build|ci|chore|env|dev)(?:\([^)]+\))?(!?): .+/i;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = path.resolve(__dirname, '..');
+
+/**
+ * Resolves product roots configured in .gemini/settings.json or falls back to defaults.
+ * @param {string} [repoRoot=REPO_ROOT]
+ * @returns {Promise<Array<string>>}
+ */
+export async function getProductRoots(repoRoot = REPO_ROOT) {
+  try {
+    const settingsPath = path.join(repoRoot, '.gemini/settings.json');
+    const content = await fs.readFile(settingsPath, 'utf8');
+    const settings = JSON.parse(content);
+    if (settings.project?.productPaths && Array.isArray(settings.project.productPaths)) {
+      return settings.project.productPaths;
+    }
+  } catch {
+    // ignore and fall back
+  }
+  return DEFAULT_PRODUCT_ROOTS;
+}
+
+/**
+ * Checks if a relative file path resides within one of the product root directories.
+ * @param {string} filePath
+ * @param {Array<string>} [roots=DEFAULT_PRODUCT_ROOTS]
+ * @returns {boolean}
+ */
+export function fileAffectsProduct(filePath, roots = DEFAULT_PRODUCT_ROOTS) {
+  if (!filePath) {
+    return false;
+  }
+  const normalized = filePath.replace(/^[./]+/, '');
+  return roots.some((root) => {
+    const cleanRoot = root.replace(/^[./]+/, '');
+    const dirRoot = cleanRoot.endsWith('/') ? cleanRoot : `${cleanRoot}/`;
+    return normalized === cleanRoot.replace(/\/+$/, '') || normalized.startsWith(dirRoot);
+  });
+}
+
+/**
+ * Executes cspell on the provided commit message text.
+ * @param {string} message
+ * @param {string} [repoRoot=REPO_ROOT]
+ * @returns {Promise<{valid: boolean, reason?: string}>}
+ */
+export async function checkSpelling(message, repoRoot = REPO_ROOT) {
+  return new Promise((resolve) => {
+    const child = execFile(
+      'cspell',
+      ['stdin', '--no-summary', '--no-progress', '--config', path.join(repoRoot, 'cspell.json')],
+      {
+        cwd: repoRoot,
+        timeout: 10000,
+      },
+      (err, stdout, stderr) => {
+        if (!err) {
+          return resolve({ valid: true });
+        }
+        if (err.code === 'ENOENT') {
+          return resolve({ valid: true, skipped: true });
+        }
+        const output = (stdout || '') + '\n' + (stderr || '');
+        const issues = output
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l.includes('Unknown word'));
+        const words = issues
+          .map((l) => {
+            const m = l.match(/Unknown word \(([^)]+)\)/);
+            return m ? m[1] : null;
+          })
+          .filter(Boolean);
+
+        if (words.length === 0) {
+          return resolve({ valid: false, reason: `Spellcheck execution failed: ${err.message}` });
+        }
+
+        const list = words.join(', ');
+        const reason = `Commit message contains spelling errors on: ${list}`;
+        return resolve({ valid: false, misspelled: list, reason });
+      },
+    );
+
+    if (child.stdin) {
+      child.stdin.end(message);
+    }
+  });
+}
+
+/**
+ * Validates a single commit title against Conventional Commits and SemVer product boundaries.
+ * @param {string} title
+ * @param {boolean} [affectsProduct=false]
+ * @param {boolean} [isMerge=false]
+ * @returns {{valid: boolean, reason?: string, isMerge?: boolean}}
+ */
+export function validateCommitTitle(title, affectsProduct = false, isMerge = false) {
+  if (isMerge) {
+    return { valid: true, isMerge: true };
+  }
+
+  if (!title || !title.trim()) {
+    return { valid: false, reason: 'Error: Commit message subject line is empty.' };
+  }
+
+  const subject = title.trim();
+
+  if (subject.length > 70) {
+    return {
+      valid: false,
+      reason: `Error: Commit subject line exceeds 70 characters (${subject.length}): '${subject}'`,
+    };
+  }
+
+  if (!CONVENTIONAL_COMMIT_REGEX.test(subject)) {
+    return {
+      valid: false,
+      reason:
+        `Commit message title does not follow Conventional Commits format. ` +
+        `Expected "type: description" or "type(scope): description". ` +
+        `Accepted types: refactor, feat, fix, docs, test, build, ci, chore, env, dev. ` +
+        `Got: "${subject}"`,
+    };
+  }
+
+  const match = subject.match(/^([a-z]+)(?:\([^)]+\))?(!?):/i);
+  if (!match) {
+    return {
+      valid: false,
+      reason: `Commit message title format invalid: "${subject}"`,
+    };
+  }
+
+  const type = match[1].toLowerCase();
+  const hasExclamation = match[2] === '!';
+
+  if (!affectsProduct) {
+    if (type === 'feat' || type === 'refactor' || type === 'fix' || hasExclamation) {
+      return {
+        valid: false,
+        reason:
+          `Non-product change (outside product roots e.g. 'internal/') must NOT use 'feat', 'refactor', 'fix', or '!' breaking-change indicators ` +
+          `(which trigger unexpected SemVer releases on release-please). Use 'chore:', 'docs:', 'dev:', etc.`,
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Synchronous validation of a commit message structure against Conventional Commits and product boundaries.
+ * @param {object} params
+ * @param {string} params.message
+ * @param {boolean} [params.affectsProduct=false]
+ * @param {boolean} [params.isMerge=false]
+ * @returns {{valid: boolean, reason?: string, isMerge?: boolean}}
+ */
+export function validateCommitMessage({ message, affectsProduct = false, isMerge = false }) {
+  if (!message || !message.trim()) {
+    return { valid: false, reason: 'Missing commit message.' };
+  }
+
+  const subject = message.split('\n')[0].trim().replace(/\r$/, '');
+  const titleValidation = validateCommitTitle(subject, affectsProduct, isMerge);
+  if (!titleValidation.valid) {
+    return titleValidation;
+  }
+
+  if (titleValidation.isMerge) {
+    return { valid: true, isMerge: true };
+  }
+
+  if (!affectsProduct) {
+    const hasBreakingFooter = /(^|\s)BREAKING[ -]CHANGE:/m.test(message);
+    if (hasBreakingFooter) {
+      return {
+        valid: false,
+        reason:
+          "Non-product change (outside product roots e.g. 'internal/') must NOT use 'BREAKING CHANGE:' or 'BREAKING-CHANGE:' footers " +
+          '(which trigger unexpected SemVer major releases on release-please).',
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Full asynchronous validation of a commit message including Conventional Commits, product boundary rules, and spellcheck.
+ * @param {object} params
+ * @param {string} params.message
+ * @param {boolean} [params.affectsProduct=false]
+ * @param {boolean} [params.isMerge=false]
+ * @param {Function} [params.checkSpellingFn=checkSpelling]
+ * @param {string} [params.repoRoot=REPO_ROOT]
+ * @returns {Promise<{valid: boolean, reason?: string}>}
+ */
+export async function validateCommit({
+  message,
+  affectsProduct = false,
+  isMerge = false,
+  checkSpellingFn = checkSpelling,
+  repoRoot = REPO_ROOT,
+}) {
+  const syncResult = validateCommitMessage({ message, affectsProduct, isMerge });
+  if (!syncResult.valid) {
+    return syncResult;
+  }
+
+  if (syncResult.isMerge) {
+    return { valid: true };
+  }
+
+  const subject = message.split('\n')[0].trim();
+  if (typeof checkSpellingFn === 'function') {
+    const spellValidation = await checkSpellingFn(subject, repoRoot);
+    if (!spellValidation.valid && !spellValidation.skipped) {
+      return spellValidation;
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Prints help instructions.
+ */
+export function printHelp() {
+  console.log(`Usage: validate-commit.js [options]
+
+Validates commit messages against Conventional Commits, SemVer product boundaries, and spell checking.
+
+Options:
+  -m, --message <text>     Validate a single commit message text
+  --range <rev-range>      Validate commits within a git revision range (e.g. main..HEAD)
+  -b, --base <branch>      Base branch for branch commits check (default: main or master)
+  --affects-product        Explicitly declare whether changes affect product code
+  -h, --help               Show this help message
+
+Default behavior:
+  Validates all commits in current branch relative to base branch, or HEAD if on base branch.
+`);
+}
+
+/**
+ * Executes a git command and returns its stdout.
+ * @param {Array<string>} args
+ * @param {string} [cwd=REPO_ROOT]
+ * @returns {Promise<string>}
+ */
+async function runGit(args, cwd = REPO_ROOT) {
+  const { stdout } = await execFileAsync('git', args, { cwd });
+  return stdout.trim();
+}
+
+/**
+ * CLI runner for commit validation.
+ */
+async function main() {
+  const args = process.argv.slice(2);
+
+  if (args.includes('-h') || args.includes('--help')) {
+    printHelp();
+    process.exit(0);
+  }
+
+  let message = process.env.COMMIT_MSG || '';
+  let range = process.env.COMMIT_RANGE || '';
+  let baseBranch = process.env.COMMIT_BASE || '';
+  let explicitAffectsProduct = null;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
+      message = args[i + 1];
+      i++;
+    } else if (arg.startsWith('-m=') || arg.startsWith('--message=')) {
+      message = arg.slice(arg.indexOf('=') + 1);
+    } else if (arg === '--range' && i + 1 < args.length) {
+      range = args[i + 1];
+      i++;
+    } else if (arg.startsWith('--range=')) {
+      range = arg.slice(arg.indexOf('=') + 1);
+    } else if ((arg === '-b' || arg === '--base') && i + 1 < args.length) {
+      baseBranch = args[i + 1];
+      i++;
+    } else if (arg.startsWith('-b=') || arg.startsWith('--base=')) {
+      baseBranch = arg.slice(arg.indexOf('=') + 1);
+    } else if (arg === '--affects-product') {
+      explicitAffectsProduct = true;
+    } else if (arg === '--no-affects-product') {
+      explicitAffectsProduct = false;
+    }
+  }
+
+  const roots = await getProductRoots();
+
+  // Mode 1: Validate direct message string
+  if (message) {
+    let affectsProduct = explicitAffectsProduct;
+    if (affectsProduct === null) {
+      try {
+        const stagedDiff = await runGit(['diff', '--cached', '--name-only']);
+        const stagedFiles = stagedDiff.split('\n').filter(Boolean);
+        affectsProduct = stagedFiles.some((f) => fileAffectsProduct(f, roots));
+      } catch {
+        affectsProduct = false;
+      }
+    }
+
+    const result = await validateCommit({ message, affectsProduct });
+    if (!result.valid) {
+      console.error(`❌ ${result.reason}`);
+      process.exit(1);
+    }
+    console.log('✅ Commit message is valid!');
+    process.exit(0);
+  }
+
+  // Mode 2: Validate Git commits
+  try {
+    const currentBranch = await runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const resolvedBase = baseBranch || (await resolveDefaultBranch());
+
+    let revRange = range;
+    if (!revRange) {
+      if (currentBranch === resolvedBase) {
+        revRange = 'HEAD~1..HEAD';
+      } else {
+        const mergeBase = await runGit(['merge-base', resolvedBase, 'HEAD']).catch(() => '');
+        revRange = mergeBase ? `${mergeBase}..HEAD` : `${resolvedBase}..HEAD`;
+      }
+    }
+
+    let commitShasStr;
+    try {
+      commitShasStr = await runGit(['rev-list', '--reverse', revRange]);
+    } catch (err) {
+      console.error(`❌ Failed to resolve commit range '${revRange}': ${err.message}`);
+      process.exit(1);
+    }
+    const commitShas = commitShasStr ? commitShasStr.split('\n').filter(Boolean) : [];
+
+    if (commitShas.length === 0) {
+      console.log(`ℹ️ No commits found to validate in range ${revRange}.`);
+      process.exit(0);
+    }
+
+    console.log(`🔍 Validating ${commitShas.length} commit(s) in range ${revRange}...`);
+
+    let failed = false;
+
+    for (const sha of commitShas) {
+      const commitMsg = await runGit(['log', '-1', '--format=%B', sha]);
+      const parentLine = await runGit(['rev-list', '--parents', '-n', '1', sha]);
+      const isMultiParent = parentLine.split(/\s+/).length > 2;
+      const subject = commitMsg.split('\n')[0].trim();
+      const isMerge = isMultiParent && /^Merge\s+/i.test(subject);
+
+      let affectsProduct = explicitAffectsProduct;
+      if (affectsProduct === null) {
+        let changedFilesStr;
+        try {
+          changedFilesStr = await runGit([
+            '-c',
+            'core.quotepath=false',
+            'diff-tree',
+            '--root',
+            '--no-commit-id',
+            '--name-only',
+            '-r',
+            sha,
+          ]);
+        } catch (err) {
+          console.error(`❌ Failed to inspect files changed in commit ${sha}: ${err.message}`);
+          process.exit(1);
+        }
+        const changedFiles = changedFilesStr ? changedFilesStr.split('\n').filter(Boolean) : [];
+        affectsProduct = changedFiles.some((f) => fileAffectsProduct(f, roots));
+      }
+
+      const res = await validateCommit({
+        message: commitMsg,
+        affectsProduct,
+        isMerge,
+      });
+
+      const shortSha = sha.slice(0, 7);
+
+      if (!res.valid) {
+        console.error(`❌ Commit ${shortSha} ("${subject}") failed validation:\n   ${res.reason}`);
+        failed = true;
+      } else {
+        console.log(`  ✔ [${shortSha}] ${subject}`);
+      }
+    }
+
+    if (failed) {
+      process.exit(1);
+    }
+
+    console.log('✅ All commit messages valid!');
+  } catch (err) {
+    console.error(`❌ Error during commit validation: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+async function resolveDefaultBranch() {
+  try {
+    const originHead = await runGit(['symbolic-ref', 'refs/remotes/origin/HEAD']);
+    return originHead.replace(/^refs\/remotes\/origin\//, '');
+  } catch {
+    // fallback
+  }
+  return 'main';
+}
+
+if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+  main();
+}
