@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GeminiCliAgent } from '@google/gemini-cli-sdk';
+import { getRepoRoot } from './lib/utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -12,6 +13,11 @@ const models = process.env.GEMINI_EXERCISE_MODELS
   : ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-2.5-pro', 'gemini-3.1-flash-lite'];
 
 async function main() {
+  const repoRoot = await getRepoRoot();
+  if (process.cwd() !== repoRoot) {
+    process.chdir(repoRoot);
+  }
+
   const logFilePath = path.join(__dirname, 'exercise-agents.log');
   let logContent = `Gemini Models Daily Quota Inception Log - ${new Date().toISOString()}\n=========================================\n`;
 

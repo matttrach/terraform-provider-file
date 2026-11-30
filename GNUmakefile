@@ -10,16 +10,23 @@ fmt-go:
 fmt-prettier:
 	prettier --write .
 
-lint: lint-go lint-scripts lint-format
+lint: lint-go lint-scripts lint-format lint-commit
 
 lint-go:
 	golangci-lint run
 
 lint-scripts:
-	npx eslint .github/workflows/scripts/ .gemini/hooks/ .gemini/orchestrator/ .gemini/skills/
+	npx eslint .github/workflows/scripts/ .gemini/hooks/ .gemini/orchestrator/ .gemini/skills/ tools/
+
+export COMMIT_MSG
+export COMMIT_RANGE
+export COMMIT_BASE
 
 lint-format:
 	prettier --check .
+
+lint-commit:
+	node tools/validate-commit.js $(if $(AFFECTS_PRODUCT),--affects-product) $(if $(NO_AFFECTS_PRODUCT),--no-affects-product)
 
 build:
 	go build -o ./bin/ -v ./...
@@ -78,8 +85,8 @@ unit: test
 acc: testacc
 
 test-scripts:
-	node --test ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
+	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
 
 test-all: test test-scripts
 
-.PHONY: fmt lint lint-go lint-scripts lint-format build buildrace compile testcompile install generate test testacc testaccrelay debug unit acc test-scripts test-all
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testacc testaccrelay debug unit acc test-scripts test-all

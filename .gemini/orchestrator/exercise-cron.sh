@@ -52,7 +52,7 @@ run_exercise() {
     source "${HOME}/.config/gemini/default"
   fi
 
-  cd "${project_dir}"
+  cd "${repo_root}"
 
   # Execute exercise-agents.js directly
   node "${script_dir}/exercise-agents.js"
