@@ -159,6 +159,7 @@
           openssl
           prettier
           ripgrep
+          ripgrep-all
           shellcheck
           shfmt
           tflint

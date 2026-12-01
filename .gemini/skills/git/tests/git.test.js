@@ -1846,6 +1846,39 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.strictEqual(parsed3.push, true);
     assert.strictEqual(parsed3.pushArgs.force, true);
     assert.strictEqual(parsed3.pushArgs.setUpstream, true);
+
+    const parsed4 = parseCommitOptions(['-m', 'fix: test message', '--files', 'file1.js', 'file2.js']);
+    assert.strictEqual(parsed4.message, 'fix: test message');
+    assert.deepStrictEqual(parsed4.files, ['file1.js', 'file2.js']);
+  });
+
+  await t.test('createCommit passes scoped files to git.commit and diffSummary', async () => {
+    let committedFiles = null;
+    let cachedArgs = null;
+
+    const mockGit = {
+      branch: async () => ({ current: 'feature/commit-scoped-test' }),
+      diffSummary: async (args) => {
+        cachedArgs = args;
+        return { files: [{ file: 'docs/README.md' }] };
+      },
+      revparse: async () => process.cwd(),
+      commit: async (msg, files) => {
+        committedFiles = files;
+        return { commit: '1234567', branch: 'feature/commit-scoped-test' };
+      },
+    };
+
+    const summary = await createCommit({
+      git: mockGit,
+      message: 'docs: update readme',
+      files: ['docs/README.md'],
+      checkSpellingFn: async () => ({ valid: true }),
+    });
+
+    assert.strictEqual(summary.commit, '1234567');
+    assert.deepStrictEqual(committedFiles, ['docs/README.md']);
+    assert.ok(cachedArgs.includes('docs/README.md'));
   });
 
   await t.test('createCommit invokes pushBranch when push is true', async () => {

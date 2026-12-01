@@ -10,7 +10,7 @@ The `.gemini/` directory is a self-contained, language-agnostic agent orchestrat
 
 - The programmatic developer orchestrator and multi-agent Ralph review loop (`.gemini/orchestrator/`).
 - Deterministic lifecycle hooks and security guardrails (`.gemini/hooks/`).
-- Specialized skills for git, GitHub PRs, GitHub Actions CI, and code validation (`.gemini/skills/`).
+- Specialized skills for git, GitHub PRs, GitHub Actions CI, code validation, and codebase search (`.gemini/skills/`).
 - Autonomous planning agents (`.gemini/agents/`).
 - Self-contained dependency definitions (`.gemini/package.json`).
 
@@ -120,6 +120,21 @@ node .gemini/skills/git/scripts/create-branch.js <branch-name>
 
 # Conventional commit with spell-checking and boundary enforcement
 node .gemini/skills/git/scripts/commit.js -m "feat: descriptive title"
+```
+
+### Running Codebase Search Operations
+
+```bash
+# Search for files by pattern or extension
+node .gemini/skills/codebase-search/scripts/find-files.js "provider"
+node .gemini/skills/codebase-search/scripts/find-files.js -e go internal/
+
+# Search within file contents across formats via rga
+node .gemini/skills/codebase-search/scripts/grep.js "Schema" internal/
+node .gemini/skills/codebase-search/scripts/grep.js -i "terraform" -g "*.md"
+
+# Extract preprocessed text from documents or archives
+node .gemini/skills/codebase-search/scripts/extract-text.js path/to/document.pdf
 ```
 
 ---
