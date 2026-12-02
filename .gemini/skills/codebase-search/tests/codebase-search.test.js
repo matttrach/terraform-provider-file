@@ -1042,19 +1042,21 @@ test('codebase-search skill - grep.js', async (t) => {
 
   await t.test('grepContent sanitizes rawOutput and does not expose excluded file matches', async () => {
     const root = await getRepoRoot();
-    const secretFilePath = path.join(root, 'secret-excluded-file.js');
+    const tmpDir = path.join(root, '.gemini', 'tmp');
+    await fs.mkdir(tmpDir, { recursive: true });
+    const secretFilePath = path.join(tmpDir, 'secret-excluded-file.txt');
     await fs.writeFile(secretFilePath, 'secret content\n', 'utf8');
     try {
-      await withAIExclude(root, 'secret-excluded-file.js\n', async () => {
+      await withAIExclude(root, '.gemini/tmp/secret-excluded-file.txt\n', async () => {
         const mockRunCmd = async () => ({
           success: true,
           code: 0,
-          stdout: 'package.json:1:public match\nsecret-excluded-file.js:1:secret match\n',
+          stdout: 'package.json:1:public match\n.gemini/tmp/secret-excluded-file.txt:1:secret match\n',
           stderr: '',
         });
 
         const res = await grepContent({ pattern: 'match' }, { runCmd: mockRunCmd, searchBinary: 'rga' });
-        assert.strictEqual(res.rawOutput.includes('secret-excluded-file.js'), false);
+        assert.strictEqual(res.rawOutput.includes('secret-excluded-file.txt'), false);
         assert.ok(res.rawOutput.includes('package.json'));
       });
     } finally {

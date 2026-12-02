@@ -6,7 +6,8 @@
   "private": true,
   "scripts": {
     "test": "node --test \"orchestrator/lib/**/*.test.js\" \"hooks/**/*.test.js\" \"skills/**/tests/**/*.test.js\"",
-    "setup": "node orchestrator/install-sdk.js"
+    "setup": "node orchestrator/install-sdk.js",
+    "update": "node orchestrator/gemini-dir-update.js"
   },
   "dependencies": {
     "@google/gemini-cli-core": "0.60.0",
