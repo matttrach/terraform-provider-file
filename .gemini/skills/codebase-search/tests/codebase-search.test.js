@@ -1344,16 +1344,23 @@ test('codebase-search skill - extract-text.js', async (t) => {
 
   await t.test('extractText integration test reads real file', async () => {
     const repoRoot = await getRepoRoot();
-    const tmpDir = path.join(repoRoot, '.gemini', 'tmp');
-    await fs.mkdir(tmpDir, { recursive: true });
-    const fixturePath = path.join(tmpDir, 'extractText-fixture.txt');
-    await fs.writeFile(fixturePath, 'Generic Fixture File\nLine 2\nLine 3\nLine 4', 'utf8');
+    const baseTmpDir = path.join(repoRoot, '.gemini', 'tmp');
+    await fs.mkdir(baseTmpDir, { recursive: true });
+
+    // Create a uniquely identifiable temp directory inside the allowed structure
+    const testTmpDir = await fs.mkdtemp(path.join(baseTmpDir, 'extractText-fixture-'));
     try {
-      const res = await extractText('.gemini/tmp/extractText-fixture.txt', { startLine: 1, endLine: 3 });
+      const fixturePath = path.join(testTmpDir, 'test-file.txt');
+      await fs.writeFile(fixturePath, 'Generic Fixture File\nLine 2\nLine 3\nLine 4', 'utf8');
+
+      // Compute relative path from repo root
+      const relPath = path.relative(repoRoot, fixturePath);
+      const res = await extractText(relPath, { startLine: 1, endLine: 3 });
+
       assert.strictEqual(res.lines.length, 3);
       assert.ok(res.lines[0].includes('Generic Fixture File'));
     } finally {
-      await fs.rm(fixturePath, { force: true });
+      await fs.rm(testTmpDir, { recursive: true, force: true });
     }
   });
 
