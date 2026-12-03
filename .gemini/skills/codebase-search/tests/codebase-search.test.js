@@ -650,9 +650,9 @@ test('codebase-search skill - find-files.js', async (t) => {
 
   await t.test('enumerateDirectories walks from repoRoot when called with relative path and repoRoot', async () => {
     const root = await getRepoRoot();
-    const dirs = await enumerateDirectories('internal/provider', { repoRoot: root });
+    const dirs = await enumerateDirectories('.gemini/skills', { repoRoot: root });
     assert.ok(dirs.length > 0);
-    assert.ok(dirs.some((d) => d.startsWith('internal/provider/')));
+    assert.ok(dirs.some((d) => d.startsWith('.gemini/skills/')));
   });
 
   await t.test('getIgnoredDirectories returns empty set for empty input', async () => {
@@ -1168,9 +1168,9 @@ test('codebase-search skill - grep.js', async (t) => {
   });
 
   await t.test('grepContent integration test searches real repository files', async () => {
-    const res = await grepContent({ pattern: 'NewLocalDirectoryResource', searchPath: 'internal/provider' });
+    const res = await grepContent({ pattern: 'parseGrepArgs', searchPath: '.gemini/skills/codebase-search/scripts' });
     assert.ok(res.total > 0);
-    assert.ok(res.matches.some((m) => m.includes('directory_resource.go')));
+    assert.ok(res.matches.some((m) => m.includes('grep.js')));
   });
 });
 
@@ -1311,7 +1311,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
     const res = await extractText(
       'package.json',
       {},
-      { preprocBinary: 'rga-preproc', runCmd: mockRunCmd, fsRead: mockFsRead },
+      { preprocBinary: 'rga-preproc', runCmd: mockRunCmd, fsRead: mockFsRead, isAvailable: async () => true },
     );
 
     assert.strictEqual(fsReadCalled, false, 'fsRead should not be called if preproc succeeded');
@@ -1335,7 +1335,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
     const res = await extractText(
       'package.json',
       {},
-      { preprocBinary: 'rga-preproc', runCmd: mockRunCmd, fsRead: mockFsRead },
+      { preprocBinary: 'rga-preproc', runCmd: mockRunCmd, fsRead: mockFsRead, isAvailable: async () => true },
     );
 
     assert.strictEqual(fsReadCalled, true);
@@ -1343,9 +1343,25 @@ test('codebase-search skill - extract-text.js', async (t) => {
   });
 
   await t.test('extractText integration test reads real file', async () => {
-    const res = await extractText('README.md', { startLine: 1, endLine: 3 });
-    assert.strictEqual(res.lines.length, 3);
-    assert.ok(res.lines[0].includes('Terraform Provider File'));
+    const repoRoot = await getRepoRoot();
+    const baseTmpDir = path.join(repoRoot, '.gemini', 'tmp');
+    await fs.mkdir(baseTmpDir, { recursive: true });
+
+    // Create a uniquely identifiable temp directory inside the allowed structure
+    const testTmpDir = await fs.mkdtemp(path.join(baseTmpDir, 'extractText-fixture-'));
+    try {
+      const fixturePath = path.join(testTmpDir, 'test-file.txt');
+      await fs.writeFile(fixturePath, 'Generic Fixture File\nLine 2\nLine 3\nLine 4', 'utf8');
+
+      // Compute relative path from repo root
+      const relPath = path.relative(repoRoot, fixturePath);
+      const res = await extractText(relPath, { startLine: 1, endLine: 3 });
+
+      assert.strictEqual(res.lines.length, 3);
+      assert.ok(res.lines[0].includes('Generic Fixture File'));
+    } finally {
+      await fs.rm(testTmpDir, { recursive: true, force: true });
+    }
   });
 
   await t.test('extractText truncates output when exceeding maxBytes', async () => {

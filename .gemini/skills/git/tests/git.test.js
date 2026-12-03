@@ -105,7 +105,8 @@ test('git skill - readIgnoredFile with line slicing', async (t) => {
 
   await t.test('reads full file content when no lines are specified', async () => {
     const content = await readIgnoredFile({ targetPath: 'package.json' });
-    assert.match(content, /"name":\s*"terraform-provider-file"/);
+    const parsed = JSON.parse(content);
+    assert.ok(parsed.name, 'package.json should have a name field');
   });
 
   await t.test('slices specific lines when startLine and endLine are provided', async () => {
