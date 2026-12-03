@@ -28,6 +28,7 @@
     "*.tf",
     "*.sh",
     "*.sh.tpl",
-    "cleanup.sh"
+    "cleanup.sh",
+    "plans/**"
   ]
 }
