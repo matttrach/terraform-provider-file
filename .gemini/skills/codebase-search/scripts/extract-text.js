@@ -194,7 +194,7 @@ export function parseExtractArgs(args = []) {
 export async function extractText(
   filePath,
   options = {},
-  { runCmd = runCommand, preprocBinary = 'rga-preproc', fsRead = fs.readFile } = {},
+  { runCmd = runCommand, preprocBinary = 'rga-preproc', fsRead = fs.readFile, isAvailable = isCommandAvailable } = {},
 ) {
   if (options.error) {
     return {
@@ -276,7 +276,7 @@ export async function extractText(
 
   // Try rga-preproc first if available
   let usedPreproc = false;
-  if (preprocBinary && (await isCommandAvailable(preprocBinary))) {
+  if (preprocBinary && (await isAvailable(preprocBinary))) {
     const res = await runCmd(preprocBinary, [resolvedPath]);
     if (res.success) {
       extractedContent = res.stdout || '';
