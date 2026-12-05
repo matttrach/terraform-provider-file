@@ -54,8 +54,13 @@ run_exercise() {
 
   cd "${repo_root}"
 
-  # Execute exercise-agents.js directly
-  node "${script_dir}/exercise-agents.js"
+  # Execute exercise-agents.js directly using Nix if available, otherwise fallback to local node
+  if command -v nix >/dev/null 2>&1 && [[ -f "${repo_root}/.dev/flake.nix" ]]; then
+    nix develop "${repo_root}/.dev" -c node "${script_dir}/exercise-agents.js"
+  else
+    # Fallback to local node if nix is unavailable
+    node "${script_dir}/exercise-agents.js"
+  fi
 }
 
 main() {
