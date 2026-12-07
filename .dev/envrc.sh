@@ -83,10 +83,10 @@ nf profile add "${DEV_DIR}" --profile "${profile}" 2>/dev/null || true
 nf profile list --profile "${profile}" 2>/dev/null || true
 
 echo "Starting..."
-export IN_NIX_SHELL=1
-nf develop "${DEV_DIR}#default" \
+IN_NIX_SHELL=1 nf develop "${DEV_DIR}#default" \
   --ignore-environment \
   --impure \
+  --keep IN_NIX_SHELL \
   --keep HOME \
   --keep TERM \
   --keep XDG_DATA_DIRS \
