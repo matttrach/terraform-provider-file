@@ -34,3 +34,11 @@ for personal_rc in \
     source "${personal_rc}"
   fi
 done
+
+# Prompt to authenticate GitHub CLI in interactive shells when stored credentials are not present
+if [[ -t 0 && -z "${DIRENV_IN_ENVRC:-}" ]] && command -v gh >/dev/null 2>&1; then
+  if ! GH_TOKEN="" GITHUB_TOKEN="" gh auth status >/dev/null 2>&1; then
+    read -r -p "Would you like to authenticate the gh cli? (Y/n) " auth_gh && [[ "${auth_gh:-Y}" =~ ^[Yy]([Ee][Ss])?$ ]] && GH_TOKEN="" GITHUB_TOKEN="" gh auth login
+  fi
+fi
+
