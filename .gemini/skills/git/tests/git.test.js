@@ -104,14 +104,14 @@ test('git skill - readIgnoredFile with line slicing', async (t) => {
   });
 
   await t.test('reads full file content when no lines are specified', async () => {
-    const content = await readIgnoredFile({ targetPath: 'package.json' });
+    const content = await readIgnoredFile({ targetPath: '.gemini/package.json' });
     const parsed = JSON.parse(content);
-    assert.ok(parsed.name, 'package.json should have a name field');
+    assert.ok(parsed.name, '.gemini/package.json should have a name field');
   });
 
   await t.test('slices specific lines when startLine and endLine are provided', async () => {
     const content = await readIgnoredFile({
-      targetPath: 'package.json',
+      targetPath: '.gemini/package.json',
       startLine: 1,
       endLine: 3,
     });
@@ -128,23 +128,23 @@ test('git skill - readIgnoredFile with line slicing', async (t) => {
 
   await t.test('throws when startLine is greater than endLine', async () => {
     await assert.rejects(async () => {
-      await readIgnoredFile({ targetPath: 'package.json', startLine: 10, endLine: 5 });
+      await readIgnoredFile({ targetPath: '.gemini/package.json', startLine: 10, endLine: 5 });
     }, /startLine .* cannot be greater than endLine/);
   });
 
   await t.test('throws when targetPath is a directory', async () => {
     await assert.rejects(async () => {
-      await readIgnoredFile({ targetPath: 'internal' });
+      await readIgnoredFile({ targetPath: '.gemini' });
     }, /is a directory, not a file/);
   });
 
   await t.test('throws when startLine or endLine is NaN', async () => {
     await assert.rejects(async () => {
-      await readIgnoredFile({ targetPath: 'package.json', startLine: 'invalid' });
+      await readIgnoredFile({ targetPath: '.gemini/package.json', startLine: 'invalid' });
     }, /Invalid startLine: 'invalid'/);
 
     await assert.rejects(async () => {
-      await readIgnoredFile({ targetPath: 'package.json', startLine: 1, endLine: 'invalid' });
+      await readIgnoredFile({ targetPath: '.gemini/package.json', startLine: 1, endLine: 'invalid' });
     }, /Invalid endLine: 'invalid'/);
   });
 
@@ -292,12 +292,12 @@ test('git skill - stageFiles unit tests', async (t) => {
       },
     };
 
-    // 'package.json' exists in process.cwd(), 'deleted.txt' does not
-    const staged = await stageFiles({ git: mockGit, files: ['package.json', 'deleted.txt'] });
-    assert.deepStrictEqual(staged, ['package.json', 'deleted.txt']);
+    // '.gemini/package.json' exists in process.cwd(), 'deleted.txt' does not
+    const staged = await stageFiles({ git: mockGit, files: ['.gemini/package.json', 'deleted.txt'] });
+    assert.deepStrictEqual(staged, ['.gemini/package.json', 'deleted.txt']);
     assert.strictEqual(addCalls.length, 2);
-    assert.deepStrictEqual(addCalls[0], ['package.json', 'deleted.txt']);
-    assert.deepStrictEqual(addCalls[1], ['package.json']);
+    assert.deepStrictEqual(addCalls[0], ['.gemini/package.json', 'deleted.txt']);
+    assert.deepStrictEqual(addCalls[1], ['.gemini/package.json']);
     assert.strictEqual(rawCalls.length, 1);
     assert.deepStrictEqual(rawCalls[0], ['rm', '--ignore-unmatch', '--', 'deleted.txt']);
   });

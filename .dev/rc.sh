@@ -41,4 +41,3 @@ if [[ -t 0 && -z "${DIRENV_IN_ENVRC:-}" ]] && command -v gh >/dev/null 2>&1; the
     read -r -p "Would you like to authenticate the gh cli? (Y/n) " auth_gh && [[ "${auth_gh:-Y}" =~ ^[Yy]([Ee][Ss])?$ ]] && GH_TOKEN="" GITHUB_TOKEN="" gh auth login
   fi
 fi
-

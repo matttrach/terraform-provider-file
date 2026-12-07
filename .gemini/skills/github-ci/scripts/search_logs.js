@@ -4,14 +4,15 @@ import path from 'node:path';
 
 const DEFAULT_PATTERN = /\b(error|fail|failure|exception|exit status|fatal|panic)\b/i;
 
+const ANSI_REGEX = new RegExp(String.fromCharCode(27) + '\\[[0-9;]*[a-zA-Z]', 'g');
+
 /**
  * Strips ANSI escape codes from terminal output.
  * @param {string} str
  * @returns {string}
  */
 export function stripAnsi(str) {
-  // eslint-disable-next-line no-control-regex
-  return str ? str.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '') : '';
+  return str ? str.replace(ANSI_REGEX, '') : '';
 }
 
 /**

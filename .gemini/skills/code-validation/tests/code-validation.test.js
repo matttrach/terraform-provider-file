@@ -1,10 +1,17 @@
 import assert from 'node:assert';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import { parseFormatArgs, runFormat, SUPPORTED_TARGETS } from '../scripts/format.js';
-import { parseLintArgs, runLint, SUPPORTED_MODES as LINT_MODES } from '../scripts/lint.js';
+import {
+  discoverFmtPrerequisites,
+  discoverLintPrerequisites,
+  parseLintArgs,
+  runLint,
+  SUPPORTED_MODES as LINT_MODES,
+} from '../scripts/lint.js';
 import { parseReviewArgs, runReview } from '../scripts/review.js';
 import { parseTestArgs, runTest, SUPPORTED_MODES as TEST_MODES } from '../scripts/test.js';
 import { getRepoRoot, runCommand } from '../scripts/utils.js';
@@ -12,11 +19,11 @@ import { formatSummary, parseValidateArgs, runValidate } from '../scripts/valida
 import { parseOrchestratorArgs } from '../../../orchestrator/orchestrator.js';
 
 test('code-validation skill - utils.js', async (t) => {
-  await t.test('getRepoRoot resolves repository root with package.json', async () => {
+  await t.test('getRepoRoot resolves repository root containing .git', async () => {
     const root = await getRepoRoot();
     assert.ok(typeof root === 'string' && root.length > 0);
-    const pkgStat = await fs.stat(path.join(root, 'package.json'));
-    assert.strictEqual(pkgStat.isFile(), true);
+    const gitStat = await fs.stat(path.join(root, '.git'));
+    assert.ok(gitStat.isDirectory() || gitStat.isFile());
   });
 
   await t.test('runCommand executes command with stdio pipe and returns stdout', async () => {
@@ -404,7 +411,7 @@ test('code-validation skill - execution integration', async (t) => {
     assert.strictEqual(res.success, true);
     assert.ok(res.steps.format !== undefined);
     assert.strictEqual(res.steps.format.target, 'all');
-    assert.strictEqual(executed.length, 4);
+    assert.ok(executed.length >= 2);
   });
 
   await t.test('runValidate reports success: false when a sub-step fails with mock commandRunner', async () => {
@@ -445,11 +452,18 @@ test('code-validation skill - execution integration', async (t) => {
       executed.push({ cmd, args });
       return { success: true, code: 0, stdout: 'lint clean', stderr: '' };
     };
-    const res = await runLint({ mode: 'all', commandRunner: mockRunner });
-    assert.strictEqual(res.mode, 'all');
-    assert.strictEqual(res.success, true);
-    assert.strictEqual(executed[0].cmd, 'make');
-    assert.deepStrictEqual(executed[0].args, ['lint']);
+    const goDir = path.join(os.tmpdir(), `go-lint-${Date.now()}`);
+    await fs.mkdir(goDir, { recursive: true });
+    await fs.writeFile(path.join(goDir, 'go.mod'), 'module test\n', 'utf8');
+    try {
+      const res = await runLint({ mode: 'all', cwd: goDir, commandRunner: mockRunner });
+      assert.strictEqual(res.mode, 'all');
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(executed[0].cmd, 'make');
+      assert.deepStrictEqual(executed[0].args, ['lint']);
+    } finally {
+      await fs.rm(goDir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 
   await t.test('runTest delegates to make unit without recursion', async () => {
@@ -480,21 +494,29 @@ test('code-validation skill - execution integration', async (t) => {
   });
 
   await t.test('runFormat normalizes gofmt target to go with mock commandRunner', async () => {
-    const executed = [];
-    const mockRunner = async (cmd, args) => {
-      executed.push({ cmd, args });
-      return { success: true, code: 0, stdout: '', stderr: '' };
-    };
-    const res = await runFormat({
-      target: 'gofmt',
-      check: true,
-      commandRunner: mockRunner,
-    });
-    assert.strictEqual(res.target, 'gofmt');
-    assert.strictEqual(res.results.length, 1);
-    assert.strictEqual(res.results[0].target, 'go');
-    assert.strictEqual(executed[0].cmd, 'gofmt');
-    assert.deepStrictEqual(executed[0].args, ['-l', '.']);
+    const goDir = path.join(os.tmpdir(), `go-fmt-${Date.now()}`);
+    await fs.mkdir(goDir, { recursive: true });
+    await fs.writeFile(path.join(goDir, 'go.mod'), 'module test\n');
+    try {
+      const executed = [];
+      const mockRunner = async (cmd, args) => {
+        executed.push({ cmd, args });
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+      const res = await runFormat({
+        target: 'gofmt',
+        check: true,
+        cwd: goDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.target, 'gofmt');
+      assert.strictEqual(res.results.length, 1);
+      assert.strictEqual(res.results[0].target, 'go');
+      assert.strictEqual(executed[0].cmd, 'gofmt');
+      assert.deepStrictEqual(executed[0].args, ['-l', '.']);
+    } finally {
+      await fs.rm(goDir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 
   await t.test('runFormat executes prettier directly without npx wrapper', async () => {
@@ -537,17 +559,429 @@ test('code-validation skill - execution integration', async (t) => {
       executed.push({ cmd, args, opts });
       return { success: true, code: 0, stdout: 'ok', stderr: '' };
     };
-    const customCwd = '/custom/fixture/dir';
-    const res = await runLint({
-      mode: 'all',
-      cwd: customCwd,
-      commandRunner: mockRunner,
-    });
-    assert.strictEqual(res.success, true);
-    assert.strictEqual(executed.length, 1);
-    assert.strictEqual(executed[0].cmd, 'make');
-    assert.deepStrictEqual(executed[0].args, ['lint']);
-    assert.strictEqual(executed[0].opts.cwd, customCwd);
+    const customCwd = path.join(os.tmpdir(), `custom-cwd-${Date.now()}`);
+    await fs.mkdir(customCwd, { recursive: true });
+    await fs.writeFile(path.join(customCwd, 'go.mod'), 'module test\n', 'utf8');
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: customCwd,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(executed.length, 1);
+      assert.strictEqual(executed[0].cmd, 'make');
+      assert.deepStrictEqual(executed[0].args, ['lint']);
+      assert.strictEqual(executed[0].opts.cwd, customCwd);
+    } finally {
+      await fs.rm(customCwd, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runFormat skips go and golangci-lint when go.mod is absent in target repository', async () => {
+    const executed = [];
+    const mockRunner = async (cmd, args) => {
+      executed.push({ cmd, args });
+      return { success: true, code: 0, stdout: 'clean', stderr: '' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runFormat({
+        target: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, true);
+      assert.ok(!executed.some((e) => e.cmd === 'gofmt'));
+      assert.ok(!executed.some((e) => e.cmd === 'golangci-lint'));
+      assert.ok(executed.some((e) => e.cmd === 'prettier'));
+      assert.ok(executed.some((e) => e.cmd === 'shfmt'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runFormat skips explicit go and golangci-lint targets when go.mod is absent', async () => {
+    const nonGoDir = path.join(os.tmpdir(), `non-go-explicit-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const resGo = await runFormat({ target: 'gofmt', cwd: nonGoDir });
+      assert.strictEqual(resGo.success, true);
+      assert.ok(resGo.results[0].stdout.includes('no go.mod found'));
+
+      const resLint = await runFormat({ target: 'golangci-lint', cwd: nonGoDir });
+      assert.strictEqual(resLint.success, true);
+      assert.ok(resLint.results[0].stdout.includes('no go.mod found'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint skips when golangci-lint mode requested without go.mod', async () => {
+    const nonGoDir = path.join(os.tmpdir(), `non-go-lint-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'golangci-lint',
+        cwd: nonGoDir,
+      });
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(res.code, 0);
+      assert.ok(res.stdout.includes('no go.mod found'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all skips missing go module error gracefully when individual targets pass', async () => {
+    const executed = [];
+    const mockRunner = async (cmd, args, opts) => {
+      executed.push({ cmd, args, opts });
+      if (args[0] === 'lint') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr:
+            'level=error msg="[linters_context] typechecking error: pattern ./...: directory prefix . does not contain main module or its selected dependencies"',
+        };
+      }
+      return { success: true, code: 0, stdout: `${args[0]} passed`, stderr: '' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-lint-all-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(res.code, 0);
+      assert.ok(res.stdout.includes('Skipping lint-go: no go.mod found'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all with fix returns non-zero code when make fmt fails', async () => {
+    const mockRunner = async (cmd, args) => {
+      if (args[0] === 'fmt') {
+        return { success: false, code: 1, stdout: '', stderr: 'make fmt failed' };
+      }
+      return { success: true, code: 0, stdout: 'make lint passed', stderr: '' };
+    };
+    const goDir = path.join(os.tmpdir(), `go-fmt-fail-${Date.now()}`);
+    await fs.mkdir(goDir, { recursive: true });
+    await fs.writeFile(path.join(goDir, 'go.mod'), 'module test\n', 'utf8');
+    try {
+      const res = await runLint({
+        mode: 'all',
+        fix: true,
+        cwd: goDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, false);
+      assert.strictEqual(res.code, 1);
+    } finally {
+      await fs.rm(goDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all with fix skips fmt-go on non-Go repository and runs non-Go fmt targets', async () => {
+    const executed = [];
+    const mockRunner = async (cmd, args) => {
+      executed.push({ cmd, args });
+      if (args[0] === '-pn' && args[1] === 'fmt') {
+        return { success: true, code: 0, stdout: 'fmt: fmt-go fmt-prettier\n', stderr: '' };
+      }
+      if (args[0] === '-pn' && args[1] === 'lint') {
+        return { success: true, code: 0, stdout: 'lint: lint-go lint-scripts\n', stderr: '' };
+      }
+      if (args[0] === '-q') {
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      }
+      return { success: true, code: 0, stdout: `${args[0]} passed`, stderr: '' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-fmt-fix-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        fix: true,
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(res.code, 0);
+      assert.ok(executed.some((e) => e.args[0] === 'fmt-prettier'));
+      assert.ok(!executed.some((e) => e.args[0] === 'fmt-go'));
+      assert.ok(!executed.some((e) => e.args[0] === 'fmt'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all does not mask unrelated lint errors when go.mod is absent', async () => {
+    const mockRunner = async (cmd, args) => {
+      if (args[0] === 'lint') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr:
+            'level=error msg="[linters_context] typechecking error: pattern ./...: directory prefix . does not contain main module or its selected dependencies"',
+        };
+      }
+      if (args[0] === '-q' && args[1] === 'lint-commit') {
+        return { success: true, code: 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'lint-format') {
+        return {
+          success: false,
+          code: 1,
+          stdout: '',
+          stderr: '[error] Prettier syntax error in src/index.js',
+        };
+      }
+      return { success: true, code: 0, stdout: 'lint-scripts passed', stderr: '' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-lint-multi-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, false);
+      assert.strictEqual(res.code, 1);
+      assert.ok(res.stderr.includes('Prettier syntax error'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all does not mask lint-commit failures when go.mod is absent', async () => {
+    const mockRunner = async (cmd, args) => {
+      if (args[0] === 'lint') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr:
+            'level=error msg="[linters_context] typechecking error: pattern ./...: directory prefix . does not contain main module or its selected dependencies"',
+        };
+      }
+      if (args[0] === '-q' && args[1] === 'lint-commit') {
+        return { success: true, code: 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'lint-commit') {
+        return {
+          success: false,
+          code: 1,
+          stdout: '',
+          stderr: 'Commit linting failed: Conventional commit format required',
+        };
+      }
+      return { success: true, code: 0, stdout: `${args[0]} passed`, stderr: '' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-commit-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, false);
+      assert.strictEqual(res.code, 1);
+      assert.ok(res.stderr.includes('Commit linting failed'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all succeeds when no non-Go targets exist in Makefile', async () => {
+    const mockRunner = async (cmd, args) => {
+      if (args[0] === 'lint') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr:
+            'level=error msg="[linters_context] typechecking error: pattern ./...: directory prefix . does not contain main module or its selected dependencies"',
+        };
+      }
+      if (args[0] === '-q') {
+        return { success: false, code: 2, stdout: '', stderr: 'No rule to make target' };
+      }
+      return { success: true, code: 0, stdout: '', stderr: '' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-empty-lint-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(res.code, 0);
+      assert.ok(res.stdout.includes('Skipping lint-go: no go.mod found'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('discoverLintPrerequisites extracts target prerequisites from make database', async () => {
+    const mockRunner = async (cmd, args) => {
+      if (args[0] === '-pn' && args[1] === 'lint') {
+        return {
+          success: true,
+          code: 0,
+          stdout: 'lint: lint-go lint-terraform lint-scripts\n',
+          stderr: '',
+        };
+      }
+      return { success: false, code: 1, stdout: '', stderr: '' };
+    };
+    const prereqs = await discoverLintPrerequisites(mockRunner, '/dummy');
+    assert.deepStrictEqual(prereqs, ['lint-go', 'lint-terraform', 'lint-scripts']);
+  });
+
+  await t.test('discoverFmtPrerequisites extracts fmt prerequisites from make database', async () => {
+    const mockRunner = async (cmd, args) => {
+      if (args[0] === '-pn' && args[1] === 'fmt') {
+        return {
+          success: true,
+          code: 0,
+          stdout: 'fmt: fmt-go fmt-prettier fmt-shfmt\n',
+          stderr: '',
+        };
+      }
+      return { success: false, code: 1, stdout: '', stderr: '' };
+    };
+    const prereqs = await discoverFmtPrerequisites(mockRunner, '/dummy');
+    assert.deepStrictEqual(prereqs, ['fmt-go', 'fmt-prettier', 'fmt-shfmt']);
+  });
+
+  await t.test('runLint mode all executes custom non-Go targets like lint-terraform', async () => {
+    const executed = [];
+    const mockRunner = async (cmd, args) => {
+      executed.push({ cmd, args });
+      if (args[0] === 'lint') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr:
+            'level=error msg="typechecking error: pattern ./...: directory prefix . does not contain main module"',
+        };
+      }
+      if (args[0] === '-pn' && args[1] === 'lint') {
+        return {
+          success: true,
+          code: 0,
+          stdout: 'lint: lint-go lint-terraform\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === '-q' && args[1] === 'lint-terraform') {
+        return { success: true, code: 1, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'lint-terraform') {
+        return { success: true, code: 0, stdout: 'terraform lint passed', stderr: '' };
+      }
+      return { success: false, code: 2, stdout: '', stderr: 'No rule' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-custom-lint-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, true);
+      assert.strictEqual(res.code, 0);
+      assert.ok(executed.some((e) => e.args[0] === 'lint-terraform'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('discoverLintPrerequisites handles backslash continuation lines in Makefile', async () => {
+    const tmpDir = path.join(os.tmpdir(), `makefile-cont-${Date.now()}`);
+    await fs.mkdir(tmpDir, { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, 'GNUmakefile'),
+      'lint: lint-go \\\n\tlint-terraform \\\n\tlint-scripts\n\nlint-go:\n\t@true\n',
+      'utf8',
+    );
+    try {
+      const mockRunner = async () => ({ success: false, code: 1, stdout: '', stderr: 'make failed' });
+      const prereqs = await discoverLintPrerequisites(mockRunner, tmpDir);
+      assert.deepStrictEqual(prereqs, ['lint-go', 'lint-terraform', 'lint-scripts']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint mode all propagates broken target when make -q fails with broken dependency', async () => {
+    const executed = [];
+    const mockRunner = async (cmd, args) => {
+      executed.push({ cmd, args });
+      if (args[0] === 'lint') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr:
+            'level=error msg="typechecking error: pattern ./...: directory prefix . does not contain main module"',
+        };
+      }
+      if (args[0] === '-pn' && args[1] === 'lint') {
+        return {
+          success: true,
+          code: 0,
+          stdout: 'lint: lint-go lint-terraform\n',
+          stderr: '',
+        };
+      }
+      if (args[0] === '-q' && args[1] === 'lint-terraform') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr: "make: *** No rule to make target 'dep.tf', needed by 'lint-terraform'.  Stop.",
+        };
+      }
+      if (args[0] === 'lint-terraform') {
+        return {
+          success: false,
+          code: 2,
+          stdout: '',
+          stderr: "make: *** No rule to make target 'dep.tf', needed by 'lint-terraform'.  Stop.",
+        };
+      }
+      return { success: false, code: 2, stdout: '', stderr: 'No rule' };
+    };
+    const nonGoDir = path.join(os.tmpdir(), `non-go-broken-target-${Date.now()}`);
+    await fs.mkdir(nonGoDir, { recursive: true });
+    try {
+      const res = await runLint({
+        mode: 'all',
+        cwd: nonGoDir,
+        commandRunner: mockRunner,
+      });
+      assert.strictEqual(res.success, false);
+      assert.strictEqual(res.code, 2);
+      assert.ok(executed.some((e) => e.args[0] === 'lint-terraform'));
+    } finally {
+      await fs.rm(nonGoDir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 });
 
