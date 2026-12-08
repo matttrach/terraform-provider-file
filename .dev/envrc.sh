@@ -110,6 +110,9 @@ IN_NIX_SHELL=1 nf develop "${DEV_DIR}#default" \
   --keep AWS_ACCESS_KEY_ID \
   --keep AWS_SECRET_ACCESS_KEY \
   --keep AWS_SESSION_TOKEN \
+  --keep AWS_PROFILE \
+  --keep AWS_CONFIG_FILE \
+  --keep AWS_SHARED_CREDENTIALS_FILE \
   --keep KUBE_CONFIG_PATH \
   --keep KUBECONFIG \
   --profile "${profile}" \
