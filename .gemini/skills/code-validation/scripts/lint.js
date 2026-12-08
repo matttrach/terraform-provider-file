@@ -96,21 +96,34 @@ export function parseLintArgs(rawArgs = []) {
   return { mode, fix };
 }
 
+/**
+ * Extracts the prerequisites declared on a target's rule line.
+ * Only horizontal whitespace is permitted around the colon so that a rule with no prerequisites
+ * never captures its recipe (on the following line) as prerequisite tokens.
+ * @param {string} content - Makefile text or `make -p` database output
+ * @param {string} targetName
+ * @returns {Array<string>}
+ */
+function parseRulePrerequisites(content, targetName) {
+  const joined = content.replace(/\\\r?\n[ \t]*/g, ' ');
+  const ruleRegex = new RegExp(`^${targetName}[ \\t]*:[ \\t]*([^#\\r\\n]+)`, 'm');
+  const match = joined.match(ruleRegex);
+  if (!match || !match[1]) {
+    return [];
+  }
+  return match[1]
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t && t !== '\\');
+}
+
 export async function discoverPrerequisites(commandRunner, workingDir, targetName) {
   // First attempt: probe make database for rule prerequisites
   try {
     const dbRes = await commandRunner('make', ['-pn', targetName], { cwd: workingDir, stdio: 'pipe' });
-    const output = `${dbRes.stdout || ''}\n${dbRes.stderr || ''}`.replace(/\\\r?\n[ \t]*/g, ' ');
-    const ruleRegex = new RegExp(`^${targetName}\\s*:\\s*([^#\\n]+)`, 'm');
-    const match = output.match(ruleRegex);
-    if (match && match[1]) {
-      const tokens = match[1]
-        .trim()
-        .split(/\s+/)
-        .filter((t) => t && t !== '\\');
-      if (tokens.length > 0) {
-        return tokens;
-      }
+    const tokens = parseRulePrerequisites(`${dbRes.stdout || ''}\n${dbRes.stderr || ''}`, targetName);
+    if (tokens.length > 0) {
+      return tokens;
     }
   } catch {
     // Fall back to reading makefile directly
@@ -120,25 +133,18 @@ export async function discoverPrerequisites(commandRunner, workingDir, targetNam
   for (const filename of ['GNUmakefile', 'Makefile', 'makefile']) {
     try {
       const rawContent = await fs.readFile(path.join(workingDir, filename), 'utf8');
-      const content = rawContent.replace(/\\\r?\n[ \t]*/g, ' ');
-      const ruleRegex = new RegExp(`^${targetName}\\s*:\\s*([^#\\n]+)`, 'm');
-      const match = content.match(ruleRegex);
-      if (match && match[1]) {
-        const tokens = match[1]
-          .trim()
-          .split(/\s+/)
-          .filter((t) => t && t !== '\\');
-        if (tokens.length > 0) {
-          return tokens;
-        }
+      const tokens = parseRulePrerequisites(rawContent, targetName);
+      if (tokens.length > 0) {
+        return tokens;
       }
     } catch {
       // Continue to next file
     }
   }
 
-  // Fallback default targets
-  return targetName === 'lint' ? ['lint-scripts', 'lint-format', 'lint-commit'] : ['fmt-prettier'];
+  // No prerequisites discovered: the target either has a direct recipe or does not exist.
+  // Callers must still invoke the target itself so its recipe (or a missing-rule error) surfaces.
+  return [];
 }
 
 export const discoverLintPrerequisites = (commandRunner, workingDir) =>
@@ -147,61 +153,37 @@ export const discoverLintPrerequisites = (commandRunner, workingDir) =>
 export const discoverFmtPrerequisites = (commandRunner, workingDir) =>
   discoverPrerequisites(commandRunner, workingDir, 'fmt');
 
-async function runNonGoTargets(commandRunner, workingDir, targetName, stdio) {
+const GO_TARGET_PATTERN = /\bgo\b|lint-go|fmt-go/i;
+
+/**
+ * Builds the make arguments that run an aggregate target while skipping its Go-specific prerequisites.
+ *
+ * Go prerequisites are passed to make via `-o` (`--assume-old`), which marks them as already up to date
+ * so neither their recipes nor their own prerequisites execute. The aggregate target itself is always
+ * invoked, preserving any recipe attached directly to it and surfacing a missing-rule error when the
+ * target does not exist.
+ *
+ * @param {Function} commandRunner
+ * @param {string} workingDir
+ * @param {string} targetName
+ * @returns {Promise<{args: Array<string>, skipped: Array<string>}>}
+ */
+export async function buildNonGoMakeArgs(commandRunner, workingDir, targetName) {
   const allPrereqs = await discoverPrerequisites(commandRunner, workingDir, targetName);
-  // Exclude Go-specific checks
-  const nonGoTargets = allPrereqs.filter((t) => !/\bgo\b|lint-go|fmt-go/i.test(t));
+  const skipped = [...new Set(allPrereqs.filter((t) => GO_TARGET_PATTERN.test(t)))];
+  const args = [...skipped.flatMap((t) => ['-o', t]), targetName];
+  return { args, skipped };
+}
 
-  const targets = [];
-  for (const t of nonGoTargets) {
-    const checkRes = await commandRunner('make', ['-q', t], { cwd: workingDir, stdio: 'pipe' }).catch((err) => ({
-      code: err.code || 2,
-      stderr: err.message,
-      stdout: '',
-    }));
-
-    if (checkRes.code === 0 || checkRes.code === 1) {
-      targets.push(t);
-    } else if (checkRes.code === 2) {
-      const isMissing = new RegExp(`No rule to make target ['\`"]?${t}['\`"]?\\.`, 'i').test(
-        `${checkRes.stderr || ''} ${checkRes.stdout || ''}`,
-      );
-      if (!isMissing) {
-        targets.push(t);
-      }
-    } else {
-      targets.push(t);
-    }
-  }
-
-  if (targets.length === 0) {
-    return {
-      success: true,
-      code: 0,
-      stdout: `No non-Go ${targetName} targets found in Makefile`,
-      stderr: '',
-    };
-  }
-
-  const results = [];
-  for (const target of targets) {
-    const res = await commandRunner('make', [target], { cwd: workingDir, stdio });
-    results.push(res);
-  }
-
-  const allSuccess = results.every((r) => r.success);
-  const failure = results.find((r) => !r.success);
+async function runNonGoTargets(commandRunner, workingDir, targetName, stdio) {
+  const { args, skipped } = await buildNonGoMakeArgs(commandRunner, workingDir, targetName);
+  const res = await commandRunner('make', args, { cwd: workingDir, stdio });
+  const skipNote = skipped.length > 0 ? `Skipped Go ${targetName} prerequisites: ${skipped.join(', ')}` : '';
   return {
-    success: allSuccess,
-    code: allSuccess ? 0 : failure?.code || 1,
-    stdout: results
-      .map((r) => r.stdout)
-      .filter(Boolean)
-      .join('\n'),
-    stderr: results
-      .map((r) => r.stderr)
-      .filter(Boolean)
-      .join('\n'),
+    success: res.success,
+    code: res.success ? 0 : res.code || 1,
+    stdout: [skipNote, res.stdout].filter(Boolean).join('\n'),
+    stderr: res.stderr || '',
   };
 }
 
