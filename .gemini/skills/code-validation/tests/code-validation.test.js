@@ -6,8 +6,11 @@ import test from 'node:test';
 
 import { parseFormatArgs, runFormat, SUPPORTED_TARGETS } from '../scripts/format.js';
 import {
+  buildNonGoMakeArgs,
   discoverFmtPrerequisites,
   discoverLintPrerequisites,
+  isGoTarget,
+  parseRulePrerequisites,
   parseLintArgs,
   runLint,
   SUPPORTED_MODES as LINT_MODES,
@@ -730,7 +733,7 @@ test('code-validation skill - execution integration', async (t) => {
       const res = await runLint({ mode: 'all', cwd: nonGoDir, commandRunner: fake.runner });
       assert.strictEqual(res.success, true);
       assert.strictEqual(res.code, 0);
-      assert.ok(res.stdout.includes('Skipping lint-go: no go.mod found'));
+      assert.ok(res.stdout.includes('Skipping Go lint prerequisites (no go.mod found): lint-go'));
       const runs = fake.calls.filter((c) => c.args[0] !== '-pn');
       assert.deepStrictEqual(
         runs.map((c) => c.args),
@@ -1024,6 +1027,134 @@ test('code-validation skill - execution integration', async (t) => {
       });
     },
   );
+
+  await t.test(
+    'runLint mode all with real make skips Go tool targets declared across split rules',
+    { skip: !makeAvailable && 'make not available' },
+    async () => {
+      await withNonGoDir('real-make-go-tools', async (dir) => {
+        await fs.writeFile(
+          path.join(dir, 'GNUmakefile'),
+          [
+            'lint: GOFLAGS = -mod=mod',
+            'lint: golangci-lint',
+            'lint: lint-scripts',
+            '\t@echo aggregate-recipe-ran',
+            '',
+            'fmt: gofmt fmt-prettier',
+            '',
+            'golangci-lint:',
+            '\t@false',
+            '',
+            'gofmt:',
+            '\t@false',
+            '',
+            'fmt-prettier:',
+            '\t@echo fmt-prettier-ran',
+            '',
+            'lint-scripts:',
+            '\t@echo lint-scripts-ran',
+            '',
+            '.PHONY: lint fmt golangci-lint gofmt fmt-prettier lint-scripts',
+            '',
+          ].join('\n'),
+          'utf8',
+        );
+        const res = await runLint({ mode: 'all', fix: true, cwd: dir, stdio: 'pipe' });
+        assert.strictEqual(res.success, true, res.stderr);
+        assert.ok(res.stdout.includes('fmt-prettier-ran'));
+        assert.ok(res.stdout.includes('lint-scripts-ran'));
+        assert.ok(res.stdout.includes('aggregate-recipe-ran'));
+        assert.ok(res.stdout.includes('Skipping Go fmt prerequisites (no go.mod found): gofmt'));
+        assert.ok(res.stdout.includes('Skipping Go lint prerequisites (no go.mod found): golangci-lint'));
+      });
+    },
+  );
+
+  await t.test('isGoTarget matches Go targets and tools by name segment', () => {
+    for (const name of [
+      'lint-go',
+      'fmt-go',
+      'go',
+      'gofmt',
+      'golangci-lint',
+      'lint-golangci',
+      'fmt-goimports',
+      'go_vet',
+      'lint-golang',
+      'staticcheck',
+      '/home/user/go/bin/golangci-lint',
+    ]) {
+      assert.strictEqual(isGoTarget(name), true, name);
+    }
+    for (const name of ['lint-scripts', 'lint-format', 'lint-cargo', 'mongo-check', 'fmt-prettier', 'google-lint']) {
+      assert.strictEqual(isGoTarget(name), false, name);
+    }
+  });
+
+  await t.test('buildNonGoMakeArgs assumes Go tool prerequisites old', async () => {
+    const fake = createFakeMake({
+      lint: { prereqs: ['golangci-lint', 'lint-scripts', 'lint-go'] },
+      fmt: { prereqs: ['gofmt', 'fmt-prettier'] },
+    });
+    const lint = await buildNonGoMakeArgs(fake.runner, '/dummy', 'lint');
+    assert.deepStrictEqual(lint.args, ['-o', 'golangci-lint', '-o', 'lint-go', 'lint']);
+    assert.deepStrictEqual(lint.skipped, ['golangci-lint', 'lint-go']);
+    const fmt = await buildNonGoMakeArgs(fake.runner, '/dummy', 'fmt');
+    assert.deepStrictEqual(fmt.args, ['-o', 'gofmt', 'fmt']);
+  });
+
+  await t.test('buildNonGoMakeArgs terminates on circular prerequisites', async () => {
+    const mockRunner = async () => ({
+      success: true,
+      code: 0,
+      stdout: 'lint: lint-a\nlint-a: lint-b lint\nlint-b: lint-a lint-go\n',
+      stderr: '',
+    });
+    const res = await buildNonGoMakeArgs(mockRunner, '/dummy', 'lint');
+    assert.deepStrictEqual(res.args, ['-o', 'lint-go', 'lint']);
+  });
+
+  await t.test('runLint mode all skips Go targets nested under intermediate aggregates', async () => {
+    const fake = createFakeMake({
+      lint: { prereqs: ['lint-all'], recipe: { success: true, stdout: 'aggregate-recipe-ran' } },
+      'lint-all': { prereqs: ['lint-static', 'lint-scripts'] },
+      'lint-static': { prereqs: ['lint-go'] },
+      'lint-go': { recipe: { success: false, stderr: GOLANGCI_NO_MODULE_ERROR } },
+      'lint-scripts': { recipe: { success: true, stdout: 'lint-scripts-ran' } },
+    });
+    await withNonGoDir('non-go-nested', async (nonGoDir) => {
+      const res = await runLint({ mode: 'all', cwd: nonGoDir, stdio: 'pipe', commandRunner: fake.runner });
+      assert.strictEqual(res.success, true, res.stderr);
+      assert.ok(!fake.ran.includes('lint-go'));
+      assert.ok(fake.ran.includes('lint-scripts'));
+      assert.ok(fake.ran.includes('lint'));
+      const runs = fake.calls.filter((c) => c.args[0] !== '-pn');
+      assert.deepStrictEqual(
+        runs.map((c) => c.args),
+        [['-o', 'lint-go', 'lint']],
+      );
+    });
+  });
+
+  await t.test('parseRulePrerequisites merges split rules and ignores variables and recipes', () => {
+    const content = [
+      'lint: GOFLAGS = -mod=mod',
+      'lint: lint-go \\',
+      '\tlint-a',
+      'lint:: lint-b | lint-order',
+      'lint: lint-a # duplicate',
+      '\tgo vet ./...',
+      'lint-go:',
+      'lint := not-a-rule',
+      'linter: lint-c',
+      'fmt:',
+      '\tgofmt -w .',
+    ].join('\n');
+    assert.deepStrictEqual(parseRulePrerequisites(content, 'lint'), ['lint-go', 'lint-a', 'lint-b', 'lint-order']);
+    assert.deepStrictEqual(parseRulePrerequisites(content, 'fmt'), []);
+    assert.deepStrictEqual(parseRulePrerequisites('lint.x: a\nlintqx: b\n', 'lint.x'), ['a']);
+  });
 });
 
 test('code-validation skill - review.js and orchestrator CLI parsing', async (t) => {

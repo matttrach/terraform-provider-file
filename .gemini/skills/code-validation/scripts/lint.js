@@ -97,33 +97,63 @@ export function parseLintArgs(rawArgs = []) {
 }
 
 /**
- * Extracts the prerequisites declared on a target's rule line.
- * Only horizontal whitespace is permitted around the colon so that a rule with no prerequisites
- * never captures its recipe (on the following line) as prerequisite tokens.
+ * Extracts the prerequisites declared on a target's rule lines.
+ *
+ * - Only horizontal whitespace is permitted around the colon so that a rule with no prerequisites
+ *   never captures its recipe (on the following line) as prerequisite tokens.
+ * - Every rule line for the target is merged, matching make semantics for split rule declarations.
+ * - Target-specific variable assignments (e.g. `lint: GOFLAGS = -mod=mod`) are ignored.
+ * - The order-only separator (`|`) is dropped; order-only prerequisites are still returned.
+ *
  * @param {string} content - Makefile text or `make -p` database output
  * @param {string} targetName
  * @returns {Array<string>}
  */
-function parseRulePrerequisites(content, targetName) {
+export function parseRulePrerequisites(content, targetName) {
   const joined = content.replace(/\\\r?\n[ \t]*/g, ' ');
-  const ruleRegex = new RegExp(`^${targetName}[ \\t]*:[ \\t]*([^#\\r\\n]+)`, 'm');
-  const match = joined.match(ruleRegex);
-  if (!match || !match[1]) {
-    return [];
+  const escapedTarget = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const ruleRegex = new RegExp(`^${escapedTarget}[ \\t]*::?(?!=)[ \\t]*([^#\\r\\n]*)`, 'gm');
+  const tokens = [];
+  for (const match of joined.matchAll(ruleRegex)) {
+    const body = match[1].trim();
+    if (!body || body.includes('=')) {
+      continue;
+    }
+    for (const token of body.split(/\s+/)) {
+      if (token && token !== '\\' && token !== '|' && !tokens.includes(token)) {
+        tokens.push(token);
+      }
+    }
   }
-  return match[1]
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t && t !== '\\');
+  return tokens;
 }
 
-export async function discoverPrerequisites(commandRunner, workingDir, targetName) {
+/**
+ * Reports whether the content declares a rule (not a variable assignment) for the target.
+ * @param {string} content
+ * @param {string} targetName
+ * @returns {boolean}
+ */
+function hasRule(content, targetName) {
+  const escapedTarget = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${escapedTarget}[ \\t]*::?(?!=)`, 'm').test(content);
+}
+
+/**
+ * Loads the rule definitions used to resolve a target's prerequisites.
+ * Prefers the evaluated make database (`make -pn`), falling back to the raw makefile text.
+ * @param {Function} commandRunner
+ * @param {string} workingDir
+ * @param {string} targetName
+ * @returns {Promise<string>} Rule content, or an empty string when no rule source is available
+ */
+async function loadMakeRules(commandRunner, workingDir, targetName) {
   // First attempt: probe make database for rule prerequisites
   try {
     const dbRes = await commandRunner('make', ['-pn', targetName], { cwd: workingDir, stdio: 'pipe' });
-    const tokens = parseRulePrerequisites(`${dbRes.stdout || ''}\n${dbRes.stderr || ''}`, targetName);
-    if (tokens.length > 0) {
-      return tokens;
+    const output = `${dbRes.stdout || ''}\n${dbRes.stderr || ''}`;
+    if (hasRule(output, targetName)) {
+      return output;
     }
   } catch {
     // Fall back to reading makefile directly
@@ -133,18 +163,22 @@ export async function discoverPrerequisites(commandRunner, workingDir, targetNam
   for (const filename of ['GNUmakefile', 'Makefile', 'makefile']) {
     try {
       const rawContent = await fs.readFile(path.join(workingDir, filename), 'utf8');
-      const tokens = parseRulePrerequisites(rawContent, targetName);
-      if (tokens.length > 0) {
-        return tokens;
+      if (hasRule(rawContent, targetName)) {
+        return rawContent;
       }
     } catch {
       // Continue to next file
     }
   }
 
-  // No prerequisites discovered: the target either has a direct recipe or does not exist.
+  return '';
+}
+
+export async function discoverPrerequisites(commandRunner, workingDir, targetName) {
+  // Returns an empty list when the target has a direct recipe only or does not exist.
   // Callers must still invoke the target itself so its recipe (or a missing-rule error) surfaces.
-  return [];
+  const content = await loadMakeRules(commandRunner, workingDir, targetName);
+  return parseRulePrerequisites(content, targetName);
 }
 
 export const discoverLintPrerequisites = (commandRunner, workingDir) =>
@@ -153,11 +187,43 @@ export const discoverLintPrerequisites = (commandRunner, workingDir) =>
 export const discoverFmtPrerequisites = (commandRunner, workingDir) =>
   discoverPrerequisites(commandRunner, workingDir, 'fmt');
 
-const GO_TARGET_PATTERN = /\bgo\b|lint-go|fmt-go/i;
+/**
+ * Name segments that identify a Go-specific make target or tool, e.g. `lint-go`, `fmt-go`,
+ * `gofmt`, `golangci-lint`, `fmt-goimports`, `$(GOBIN)/golangci-lint`.
+ */
+const GO_TARGET_SEGMENTS = new Set([
+  'go',
+  'golang',
+  'gofmt',
+  'gofumpt',
+  'goimports',
+  'golangci',
+  'golint',
+  'govet',
+  'gosec',
+  'govulncheck',
+  'staticcheck',
+]);
+
+/**
+ * Reports whether a make target name refers to a Go-specific check or tool.
+ * The name is split on common separators (`-`, `_`, `.`, `/`, `:`) and matched segment by segment,
+ * so unrelated names that merely contain "go" (e.g. `lint-cargo`, `mongo-check`) are not matched.
+ * @param {string} targetName
+ * @returns {boolean}
+ */
+export function isGoTarget(targetName) {
+  return targetName
+    .toLowerCase()
+    .split(/[-_./:]+/)
+    .some((segment) => GO_TARGET_SEGMENTS.has(segment));
+}
 
 /**
  * Builds the make arguments that run an aggregate target while skipping its Go-specific prerequisites.
  *
+ * The prerequisite graph is walked from the aggregate target through non-Go targets so that Go targets
+ * nested under intermediate aggregates (e.g. `lint: lint-all`, `lint-all: lint-go`) are found too.
  * Go prerequisites are passed to make via `-o` (`--assume-old`), which marks them as already up to date
  * so neither their recipes nor their own prerequisites execute. The aggregate target itself is always
  * invoked, preserving any recipe attached directly to it and surfacing a missing-rule error when the
@@ -169,16 +235,35 @@ const GO_TARGET_PATTERN = /\bgo\b|lint-go|fmt-go/i;
  * @returns {Promise<{args: Array<string>, skipped: Array<string>}>}
  */
 export async function buildNonGoMakeArgs(commandRunner, workingDir, targetName) {
-  const allPrereqs = await discoverPrerequisites(commandRunner, workingDir, targetName);
-  const skipped = [...new Set(allPrereqs.filter((t) => GO_TARGET_PATTERN.test(t)))];
+  const content = await loadMakeRules(commandRunner, workingDir, targetName);
+  const skipped = [];
+  const visited = new Set([targetName]);
+  const queue = [targetName];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    for (const prereq of parseRulePrerequisites(content, current)) {
+      if (isGoTarget(prereq)) {
+        if (!skipped.includes(prereq)) {
+          skipped.push(prereq);
+        }
+      } else if (!visited.has(prereq)) {
+        visited.add(prereq);
+        queue.push(prereq);
+      }
+    }
+  }
   const args = [...skipped.flatMap((t) => ['-o', t]), targetName];
   return { args, skipped };
 }
 
 async function runNonGoTargets(commandRunner, workingDir, targetName, stdio) {
   const { args, skipped } = await buildNonGoMakeArgs(commandRunner, workingDir, targetName);
+  const skipNote =
+    skipped.length > 0 ? `Skipping Go ${targetName} prerequisites (no go.mod found): ${skipped.join(', ')}` : '';
+  if (skipNote && stdio === 'inherit') {
+    console.log(skipNote);
+  }
   const res = await commandRunner('make', args, { cwd: workingDir, stdio });
-  const skipNote = skipped.length > 0 ? `Skipped Go ${targetName} prerequisites: ${skipped.join(', ')}` : '';
   return {
     success: res.success,
     code: res.success ? 0 : res.code || 1,
@@ -229,7 +314,7 @@ export async function runLint({
       return {
         success: overallSuccess,
         code: overallSuccess ? 0 : lintRes.code || fmtRes.code || 1,
-        stdout: [fmtRes.stdout, lintRes.stdout, 'Skipping lint-go: no go.mod found'].filter(Boolean).join('\n'),
+        stdout: [fmtRes.stdout, lintRes.stdout].filter(Boolean).join('\n'),
         stderr: [fmtRes.stderr, lintRes.stderr].filter(Boolean).join('\n'),
         mode,
         fix,

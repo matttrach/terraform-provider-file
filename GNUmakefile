@@ -8,7 +8,7 @@ fmt-go:
 	@if [ -f go.mod ]; then gofmt -s -w -e .; else echo "Skipping fmt-go: no go.mod found"; fi
 
 fmt-prettier:
-	npx --prefix .gemini prettier --write .
+	npx --no-install --prefix .gemini prettier --write .
 
 lint: lint-go lint-scripts lint-format lint-commit
 
@@ -16,14 +16,14 @@ lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
-	npx eslint .github/workflows/scripts/ .gemini/hooks/ .gemini/orchestrator/ .gemini/skills/ tools/
+	npx --no-install eslint .github/workflows/scripts/ .gemini/hooks/ .gemini/orchestrator/ .gemini/skills/ tools/
 
 export COMMIT_MSG
 export COMMIT_RANGE
 export COMMIT_BASE
 
 lint-format:
-	npx --prefix .gemini prettier --check .
+	npx --no-install --prefix .gemini prettier --check .
 
 lint-commit:
 	node tools/validate-commit.js $(if $(AFFECTS_PRODUCT),--affects-product) $(if $(NO_AFFECTS_PRODUCT),--no-affects-product)
