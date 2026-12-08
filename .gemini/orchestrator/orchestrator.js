@@ -16,7 +16,7 @@ import { PREFERRED_DEFAULT_BRANCHES } from '../skills/git/scripts/create-branch.
 import { flushLogs, initializeAgentRunner, isAbortError, runAgentSession } from './lib/agent-runner.js';
 import { stripDiffMetadata, validateMessage } from './lib/git-release.js';
 import { getPRComments } from './lib/github-context.js';
-import { runQAPipeline } from './lib/qa-runner.js';
+import { DEFAULT_QA_COMMANDS, runQAPipeline } from './lib/qa-runner.js';
 import { DEFAULT_IMPLEMENTER_INSTRUCTIONS, captureGitState, runReviewRalphLoop } from './lib/ralph-loop.js';
 import { exists, getRepoRoot, loadAgentInstructions, savePlanFromJSON, validateAgentOutput } from './lib/utils.js';
 
@@ -1024,13 +1024,13 @@ ${activePlanContent}
           : DEFAULT_IMPLEMENTER_INSTRUCTIONS,
       sessionRunner: runAgentSession,
       validator: (args) =>
+        // DEFAULT_QA_COMMANDS run lint.js/test.js all with process.execPath rather than
+        // whichever `node` is first on PATH. validationCommands below is only prompt text
+        // for the agent, which runs the commands in its own shell.
         runQAPipeline({
           ...args,
           fix: false,
-          commands: [
-            'node .gemini/skills/code-validation/scripts/lint.js all',
-            'node .gemini/skills/code-validation/scripts/test.js all',
-          ],
+          commands: [...DEFAULT_QA_COMMANDS],
         }),
       validationCommands: [
         'node .gemini/skills/code-validation/scripts/lint.js all',

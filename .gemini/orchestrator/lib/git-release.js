@@ -3,10 +3,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileAffectsProduct, resolveProductRoots } from '../../skills/git/scripts/product-roots.js';
 import { validateCommitMessage } from '../../skills/git/scripts/commit.js';
+import { chunkPaths } from '../../skills/git/scripts/stage-files.js';
 import { getRepoRoot } from './utils.js';
 
 const MAX_BUFFER = 10 * 1024 * 1024;
-const STAGE_CHUNK_SIZE = 100;
 
 /** Branches that must never receive direct commits. */
 export const PROTECTED_BRANCHES = ['main', 'master'];
@@ -130,9 +130,10 @@ export async function stageAndCommit(commitMessage, filesToStage = null, { repoR
     throw new Error(`Commit message validation failed: ${validation.reason}`);
   }
 
-  // Stage in chunks to avoid E2BIG; `--` keeps paths beginning with `-` from being parsed as options.
-  for (let i = 0; i < paths.length; i += STAGE_CHUNK_SIZE) {
-    await git(root, ['add', '--', ...paths.slice(i, i + STAGE_CHUNK_SIZE)]);
+  // Stage in chunks bounded by count and argv bytes to avoid E2BIG; `--` keeps paths
+  // beginning with `-` from being parsed as options.
+  for (const chunk of chunkPaths(paths)) {
+    await git(root, ['add', '--', ...chunk]);
   }
 
   const commitArgs = ['commit', '-s', '-S', '-m', commitMessage];

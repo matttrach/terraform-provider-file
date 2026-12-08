@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +36,13 @@ import {
 } from '../scripts/push.js';
 import { detectProductRoots, readConfiguredProductRoots, resolveProductRoots } from '../scripts/product-roots.js';
 import { isExcludedByAIExclude, readIgnoredFile } from '../scripts/read-ignored-file.js';
-import { parseStageArgs as parseStageFilesArgs, STAGE_CHUNK_SIZE, stageFiles } from '../scripts/stage-files.js';
+import {
+  chunkPaths,
+  parseStageArgs as parseStageFilesArgs,
+  STAGE_CHUNK_MAX_BYTES,
+  STAGE_CHUNK_SIZE,
+  stageFiles,
+} from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
 import { unstageFiles } from '../scripts/unstage-files.js';
 
@@ -325,6 +332,25 @@ test('git skill - stageFiles unit tests', async (t) => {
       addCalls.flatMap((c) => c.slice(2)),
       files,
     );
+  });
+
+  await t.test('chunkPaths bounds chunks by argv bytes as well as count', () => {
+    assert.strictEqual(STAGE_CHUNK_MAX_BYTES, 64 * 1024);
+    // 50 paths of 2000 bytes each: well under the count limit but ~100 KiB of argv.
+    const longPaths = Array.from({ length: 50 }, (_, i) => `${'d/'.repeat(995)}f${String(i).padStart(2, '0')}`);
+    const chunks = chunkPaths(longPaths);
+    assert.ok(chunks.length > 1, 'long paths must be split by byte budget');
+    for (const chunk of chunks) {
+      const bytes = chunk.reduce((sum, p) => sum + Buffer.byteLength(p) + 1 + 8, 0);
+      assert.ok(bytes <= STAGE_CHUNK_MAX_BYTES, `chunk uses ${bytes} bytes`);
+    }
+    assert.deepStrictEqual(chunks.flat(), longPaths);
+  });
+
+  await t.test('chunkPaths gives an oversized path its own chunk and handles empty input', () => {
+    assert.deepStrictEqual(chunkPaths([]), []);
+    assert.deepStrictEqual(chunkPaths(['a', 'bbbbbbbb', 'c'], { maxBytes: 12 }), [['a'], ['bbbbbbbb'], ['c']]);
+    assert.deepStrictEqual(chunkPaths(['a', 'b', 'c'], { maxCount: 2 }), [['a', 'b'], ['c']]);
   });
 
   await t.test('applies the missing-path fallback only to the chunk that failed', async () => {
