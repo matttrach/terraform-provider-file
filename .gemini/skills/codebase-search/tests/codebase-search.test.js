@@ -58,17 +58,17 @@ async function withAIExclude(root, content, fn) {
 }
 
 test('codebase-search skill - utils.js', async (t) => {
-  await t.test('getRepoRoot resolves repository root containing package.json', async () => {
+  await t.test('getRepoRoot resolves repository root containing .git', async () => {
     const root = await getRepoRoot();
     assert.ok(root, 'Repository root should not be empty');
-    const pkgPath = path.join(root, 'package.json');
-    const exists = await fileExists(pkgPath);
-    assert.strictEqual(exists, true, 'package.json must exist in repo root');
+    const gitPath = path.join(root, '.git');
+    const exists = await fileExists(gitPath);
+    assert.strictEqual(exists, true, '.git must exist in repo root');
   });
 
   await t.test('fileExists identifies existing and missing files', async () => {
     const root = await getRepoRoot();
-    assert.strictEqual(await fileExists(path.join(root, 'package.json')), true);
+    assert.strictEqual(await fileExists(path.join(root, '.gemini/system.md')), true);
     assert.strictEqual(await fileExists(path.join(root, 'non-existent-file-xyz.abc')), false);
   });
 
@@ -439,8 +439,8 @@ test('codebase-search skill - find-files.js', async (t) => {
   });
 
   await t.test('findFiles integration test with real binary finds repository files', async () => {
-    const res = await findFiles({ pattern: 'main.go', limit: 10 });
-    assert.ok(res.files.some((f) => f.includes('main.go')));
+    const res = await findFiles({ pattern: 'README.md', limit: 10 });
+    assert.ok(res.files.some((f) => f.includes('README.md')));
   });
 
   await t.test('findFiles detects bracket-based globs and passes -g to rga without substring filtering', async () => {
@@ -1233,7 +1233,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
     const lines = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join('\n');
     const mockFsRead = async () => lines;
     const res = await extractText(
-      'package.json',
+      '.gemini/system.md',
       { startLine: 10, endLine: 20, limit: 5 },
       { preprocBinary: null, fsRead: mockFsRead },
     );
@@ -1251,7 +1251,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
 
   await t.test('extractText returns zero lines and empty text for empty file', async () => {
     const mockFsRead = async () => '';
-    const res = await extractText('package.json', {}, { preprocBinary: null, fsRead: mockFsRead });
+    const res = await extractText('.gemini/system.md', {}, { preprocBinary: null, fsRead: mockFsRead });
     assert.strictEqual(res.text, '');
     assert.deepStrictEqual(res.lines, []);
     assert.strictEqual(res.totalLines, 0);
@@ -1282,7 +1282,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
   await t.test('extractText slices lines correctly with fallback fs reader', async () => {
     const mockFsRead = async () => 'line1\nline2\nline3\nline4\nline5\n';
     const res = await extractText(
-      'package.json',
+      '.gemini/system.md',
       { startLine: 2, endLine: 4 },
       { preprocBinary: null, fsRead: mockFsRead },
     );
@@ -1309,7 +1309,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
     });
 
     const res = await extractText(
-      'package.json',
+      '.gemini/system.md',
       {},
       { preprocBinary: 'rga-preproc', runCmd: mockRunCmd, fsRead: mockFsRead, isAvailable: async () => true },
     );
@@ -1333,7 +1333,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
     });
 
     const res = await extractText(
-      'package.json',
+      '.gemini/system.md',
       {},
       { preprocBinary: 'rga-preproc', runCmd: mockRunCmd, fsRead: mockFsRead, isAvailable: async () => true },
     );
@@ -1367,7 +1367,7 @@ test('codebase-search skill - extract-text.js', async (t) => {
   await t.test('extractText truncates output when exceeding maxBytes', async () => {
     const longLine = 'a'.repeat(200);
     const mockFsRead = async () => `${longLine}\n${longLine}\n${longLine}\n`;
-    const res = await extractText('package.json', { maxBytes: 250 }, { fsRead: mockFsRead, preprocBinary: null });
+    const res = await extractText('.gemini/system.md', { maxBytes: 250 }, { fsRead: mockFsRead, preprocBinary: null });
     assert.strictEqual(res.totalLines, 4);
     assert.strictEqual(res.lines.length, 1);
     assert.strictEqual(res.truncated, true);

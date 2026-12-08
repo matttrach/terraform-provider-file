@@ -737,6 +737,53 @@ export async function runInstallDependencies(
 }
 
 /**
+ * Formats .gemini files using Prettier to ensure formatting compliance.
+ * @param {string} targetRoot
+ * @param {object} [options]
+ * @returns {Promise<{success: boolean, skipped?: boolean}>}
+ */
+export async function formatGeminiFiles(
+  targetRoot,
+  { dryRun = false, log = console.log, runCmd = execFileAsync } = {},
+) {
+  if (dryRun) {
+    log(`⏩ [Format] Dry run: skipping Prettier formatting`);
+    return { success: true, skipped: true };
+  }
+
+  const formatTargets = ['.gemini/**'];
+  if (await pathExists(path.join(targetRoot, 'gemini-dir-update.js'))) {
+    formatTargets.push('gemini-dir-update.js');
+  }
+
+  const localPrettierDir = path.join(targetRoot, '.gemini', 'node_modules', 'prettier');
+  if (runCmd === execFileAsync && !(await pathExists(localPrettierDir))) {
+    const errMsg = `Local Prettier installation not found at '${localPrettierDir}'. Ensure dependencies are installed before formatting.`;
+    log(`❌ [Format] ${errMsg}`);
+    throw new Error(errMsg);
+  }
+
+  log(
+    `💅 [Format] Formatting platform files (npx --no-install --prefix .gemini prettier ${formatTargets.join(' ')} --write)...`,
+  );
+  try {
+    await runCmd(
+      'npx',
+      ['--no-install', '--prefix', '.gemini', 'prettier', ...formatTargets, '--write', '--ignore-unknown'],
+      {
+        cwd: targetRoot,
+        maxBuffer: 5 * 1024 * 1024,
+      },
+    );
+  } catch (err) {
+    log(`❌ [Format] Prettier formatting failed: ${err.stderr || err.message}`);
+    throw new Error(`Prettier formatting failed on platform files: ${err.message}`, { cause: err });
+  }
+
+  return { success: true, skipped: false };
+}
+
+/**
  * Runs code-validation pipeline in target repository.
  * @param {string} targetRoot
  * @param {object} [options]
@@ -758,10 +805,33 @@ export async function runValidation(targetRoot, { dryRun = false, log = console.
   try {
     await runCmd(process.execPath, [validateScript, '--lint-mode', 'all', '--test-mode', 'agent-scripts'], {
       cwd: targetRoot,
+      maxBuffer: 20 * 1024 * 1024,
     });
   } catch (err) {
-    log(`❌ [Validation] Error: platform validation failed: ${err.message}`);
-    throw new Error(`Platform validation failed after update: ${err.message}`, { cause: err });
+    const isFormatFailure =
+      /code style issues found|run prettier with --write|Prettier code style issues|Format:\s*❌|lint-format.*failed/i.test(
+        `${err.message} ${err.stderr || ''} ${err.stdout || ''}`,
+      );
+    if (!isFormatFailure) {
+      const errDetails = [err.stderr, err.stdout].filter(Boolean).join('\n') || err.message;
+      log(`❌ [Validation] Error: platform validation failed: ${errDetails}`);
+      throw new Error(`Platform validation failed after update: ${errDetails}`, { cause: err });
+    }
+
+    log(
+      `⚠️ [Validation] Platform validation encountered formatting errors (${err.message}); attempting Prettier format auto-remediation...`,
+    );
+    try {
+      await formatGeminiFiles(targetRoot, { dryRun, log, runCmd });
+      await runCmd(process.execPath, [validateScript, '--lint-mode', 'all', '--test-mode', 'agent-scripts'], {
+        cwd: targetRoot,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+    } catch (retryErr) {
+      const retryDetails = [retryErr.stderr, retryErr.stdout].filter(Boolean).join('\n') || retryErr.message;
+      log(`❌ [Validation] Error: platform validation failed: ${retryDetails}`);
+      throw new Error(`Platform validation failed after update: ${retryDetails}`, { cause: retryErr });
+    }
   }
 
   return { success: true, skipped: false };
@@ -824,7 +894,10 @@ export async function updateGemini(options, deps = {}) {
     log(`⏩ [Install] Skipped via --skip-install flag`);
   }
 
-  // 8. Validate installation
+  // 8. Format .gemini files
+  await formatGeminiFiles(targetRoot, { dryRun: options.dryRun, log, runCmd });
+
+  // 9. Validate installation
   let validationRes = { success: true, skipped: true, reason: 'flag' };
   if (!options.skipValidation) {
     validationRes = await runValidation(targetRoot, { dryRun: options.dryRun, log, runCmd });

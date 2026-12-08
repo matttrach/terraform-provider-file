@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getRepoRoot, runCommand } from './utils.js';
+import { fileExists, getRepoRoot, runCommand } from './utils.js';
 
 export const SUPPORTED_TARGETS = ['all', 'go', 'gofmt', 'prettier', 'shfmt', 'golangci-lint'];
 
@@ -105,6 +105,7 @@ export async function runFormat({
 
   const repoRoot = await getRepoRoot();
   const workingDir = cwd || repoRoot;
+  const hasGo = await fileExists(path.join(workingDir, 'go.mod'));
 
   const normalized = target === 'gofmt' ? 'go' : target;
   const toolsToRun = normalized === 'all' ? ['go', 'prettier', 'shfmt', 'golangci-lint'] : [normalized];
@@ -113,6 +114,17 @@ export async function runFormat({
   let overallSuccess = true;
 
   for (const tool of toolsToRun) {
+    if ((tool === 'go' || tool === 'golangci-lint') && !hasGo) {
+      results.push({
+        target: tool,
+        success: true,
+        code: 0,
+        stdout: `Skipping ${tool}: no go.mod found in '${workingDir}'`,
+        stderr: '',
+      });
+      continue;
+    }
+
     let res;
     if (tool === 'go') {
       if (check) {

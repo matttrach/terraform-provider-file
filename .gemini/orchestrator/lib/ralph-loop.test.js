@@ -266,7 +266,7 @@ test('captureGitState mock execution', async (t) => {
     const mockExec = async (cmd, args) => {
       const fullCmd = `${cmd} ${args.join(' ')}`;
       if (fullCmd.includes('--name-only')) {
-        return { stdout: 'package.json\n' };
+        return { stdout: '.gemini/system.md\n' };
       }
       return { stdout: '' };
     };
@@ -278,10 +278,10 @@ test('captureGitState mock execution', async (t) => {
       execFn: mockExec,
     });
 
-    assert.deepStrictEqual(state.changedFiles, ['package.json']);
+    assert.deepStrictEqual(state.changedFiles, ['.gemini/system.md']);
     assert.ok(state.modifiedFilesContext.includes('[File content omitted: size ('));
     assert.ok(state.modifiedFilesContext.includes('exceeds limit of 50 bytes'));
-    assert.ok(state.modifiedFilesContext.includes("Inspect 'package.json' with read_file"));
+    assert.ok(state.modifiedFilesContext.includes("Inspect '.gemini/system.md' with read_file"));
   });
 
   await t.test('enforces maxTotalContextBytes across multiple modified files', async () => {
@@ -339,7 +339,7 @@ test('captureGitState mock execution', async (t) => {
 
   await t.test('caps omitted file placeholders at 50 and outputs summary for remaining files', async () => {
     // Generate 75 files that point to an existing file so stat/exists succeed
-    const fakeFiles = Array.from({ length: 75 }, () => 'package.json');
+    const fakeFiles = Array.from({ length: 75 }, () => '.gemini/system.md');
     const mockExec = async (cmd, args) => {
       const fullCmd = `${cmd} ${args.join(' ')}`;
       if (fullCmd.includes('--name-only')) {
@@ -364,7 +364,7 @@ test('captureGitState mock execution', async (t) => {
 
   await t.test('caps omitted file placeholders globally when many individual files are oversized', async () => {
     // Generate 75 files where each file size exceeds maxFileSizeBytes
-    const fakeFiles = Array.from({ length: 75 }, () => 'package.json');
+    const fakeFiles = Array.from({ length: 75 }, () => '.gemini/system.md');
     const mockExec = async (cmd, args) => {
       const fullCmd = `${cmd} ${args.join(' ')}`;
       if (fullCmd.includes('--name-only')) {
@@ -393,7 +393,7 @@ test('captureGitState mock execution', async (t) => {
     const mockExec = async (cmd, args) => {
       const fullCmd = `${cmd} ${args.join(' ')}`;
       if (fullCmd.includes('--name-only')) {
-        return { stdout: '../escaping.go\n/etc/passwd\npackage.json\n' };
+        return { stdout: '../escaping.go\n/etc/passwd\n.gemini/system.md\n' };
       }
       return { stdout: '' };
     };
@@ -406,7 +406,7 @@ test('captureGitState mock execution', async (t) => {
 
     assert.ok(!state.modifiedFilesContext.includes('<file path="../escaping.go">'));
     assert.ok(!state.modifiedFilesContext.includes('<file path="/etc/passwd">'));
-    assert.ok(state.modifiedFilesContext.includes('<file path="package.json">'));
+    assert.ok(state.modifiedFilesContext.includes('<file path=".gemini/system.md">'));
   });
 
   await t.test('logs debug notice when falling back to empty tree diff', async () => {

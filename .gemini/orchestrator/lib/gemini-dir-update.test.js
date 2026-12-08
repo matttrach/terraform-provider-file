@@ -10,6 +10,7 @@ import {
   ensureMakefileTargets,
   ensurePlansDir,
   ensureRootWrapper,
+  formatGeminiFiles,
   parseArgs,
   pathExists,
   pruneStaleEntries,
@@ -881,6 +882,129 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(dryRunRes.skipped, true);
   });
 
+  await t.test('formatGeminiFiles: executes prettier formatting and propagates failures', async () => {
+    const repoDir = path.join(tmpBase, 'format-test');
+    await fs.mkdir(path.join(repoDir, '.gemini', 'node_modules', 'prettier'), { recursive: true });
+
+    const commandsRun = [];
+    const mockRunCmd = async (bin, args, opts) => {
+      commandsRun.push({ bin, args, opts });
+      return { stdout: '', stderr: '', success: true };
+    };
+
+    const res = await formatGeminiFiles(repoDir, { log: () => {}, runCmd: mockRunCmd });
+    assert.strictEqual(res.success, true);
+    assert.strictEqual(res.skipped, false);
+    assert.strictEqual(commandsRun.length, 1);
+    assert.strictEqual(commandsRun[0].bin, 'npx');
+    assert.deepStrictEqual(commandsRun[0].args, [
+      '--no-install',
+      '--prefix',
+      '.gemini',
+      'prettier',
+      '.gemini/**',
+      '--write',
+      '--ignore-unknown',
+    ]);
+    assert.strictEqual(commandsRun[0].opts.cwd, repoDir);
+
+    // Also formats gemini-dir-update.js when wrapper script exists at root
+    await fs.writeFile(path.join(repoDir, 'gemini-dir-update.js'), '// wrapper\n');
+    commandsRun.length = 0;
+    const resWithWrapper = await formatGeminiFiles(repoDir, { log: () => {}, runCmd: mockRunCmd });
+    assert.strictEqual(resWithWrapper.success, true);
+    assert.deepStrictEqual(commandsRun[0].args, [
+      '--no-install',
+      '--prefix',
+      '.gemini',
+      'prettier',
+      '.gemini/**',
+      'gemini-dir-update.js',
+      '--write',
+      '--ignore-unknown',
+    ]);
+
+    // Fails fast if local Prettier is missing
+    const noPrettierDir = path.join(tmpBase, 'no-prettier-repo');
+    await fs.mkdir(noPrettierDir, { recursive: true });
+    await assert.rejects(
+      async () => formatGeminiFiles(noPrettierDir, { log: () => {} }),
+      /Local Prettier installation not found/,
+    );
+
+    // Dry run
+    const dryRunRes = await formatGeminiFiles(repoDir, {
+      dryRun: true,
+      log: () => {},
+      runCmd: () => {
+        throw new Error('should not be called');
+      },
+    });
+    assert.strictEqual(dryRunRes.success, true);
+    assert.strictEqual(dryRunRes.skipped, true);
+
+    // Failure case: propagates formatting error
+    const failingRunCmd = async () => {
+      throw new Error('prettier syntax error');
+    };
+    await assert.rejects(async () => {
+      await formatGeminiFiles(repoDir, {
+        log: () => {},
+        runCmd: failingRunCmd,
+      });
+    }, /Prettier formatting failed on platform files/);
+  });
+
+  await t.test('runValidation: auto-remediates with formatGeminiFiles when validation initially fails', async () => {
+    const repoDir = path.join(tmpBase, 'validation-auto-remediation');
+    await fs.mkdir(path.join(repoDir, '.gemini', 'node_modules', 'prettier'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, '.gemini', 'skills', 'code-validation', 'scripts'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoDir, '.gemini', 'skills', 'code-validation', 'scripts', 'validate.js'),
+      'console.log("validating");',
+    );
+
+    let attempts = 0;
+    const commandsRun = [];
+    const mockRunCmd = async (bin, args, opts) => {
+      commandsRun.push({ bin, args, opts });
+      if (typeof bin === 'string' && (bin.includes('node') || (args[0] && args[0].endsWith('validate.js')))) {
+        attempts++;
+        if (attempts === 1) {
+          throw new Error('lint-format: code style issues found');
+        }
+      }
+      return { stdout: '', stderr: '', success: true };
+    };
+
+    const res = await runValidation(repoDir, { log: () => {}, runCmd: mockRunCmd });
+    assert.strictEqual(res.success, true);
+    assert.strictEqual(res.skipped, false);
+    assert.strictEqual(attempts, 2);
+    // Verified that prettier format was invoked between attempts
+    assert.ok(commandsRun.some((c) => c.bin === 'npx' && c.args.includes('prettier')));
+  });
+
+  await t.test('runValidation: does not retry when validation error is not formatting-related', async () => {
+    const repoDir = path.join(tmpBase, 'validation-no-retry');
+    await fs.mkdir(path.join(repoDir, '.gemini', 'skills', 'code-validation', 'scripts'), { recursive: true });
+    await fs.writeFile(
+      path.join(repoDir, '.gemini', 'skills', 'code-validation', 'scripts', 'validate.js'),
+      'console.log("validating");',
+    );
+
+    let attempts = 0;
+    const mockRunCmd = async () => {
+      attempts++;
+      throw new Error('Go compilation failed');
+    };
+
+    await assert.rejects(async () => {
+      await runValidation(repoDir, { log: () => {}, runCmd: mockRunCmd });
+    }, /Go compilation failed/);
+    assert.strictEqual(attempts, 1);
+  });
+
   await t.test('updateGemini: orchestrates end-to-end update with dry-run and skip flags', async () => {
     const sourceGemini = path.join(tmpBase, 'e2e-source', '.gemini');
     const targetRepo = path.join(tmpBase, 'e2e-target');
@@ -965,9 +1089,10 @@ test('gemini-dir-update unit tests', async (t) => {
     );
 
     assert.strictEqual(result.success, true);
-    // Should run npm ci, install-sdk.js, and validate.js
+    // Should run npm ci, install-sdk.js, prettier format, and validate.js
     assert.ok(commandsRun.some((c) => c.bin === 'npm' && c.args.includes('ci')));
     assert.ok(commandsRun.some((c) => c.args.some((a) => typeof a === 'string' && a.endsWith('install-sdk.js'))));
+    assert.ok(commandsRun.some((c) => c.bin === 'npx' && c.args.includes('prettier')));
     assert.ok(commandsRun.some((c) => c.args.some((a) => typeof a === 'string' && a.endsWith('validate.js'))));
   });
 });
