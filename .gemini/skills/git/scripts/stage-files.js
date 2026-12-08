@@ -4,6 +4,52 @@ import path from 'node:path';
 import { simpleGit } from 'simple-git';
 import { isExcludedByAIExclude } from './read-ignored-file.js';
 
+/** Maximum number of paths passed to a single `git add` invocation. */
+export const STAGE_CHUNK_SIZE = 100;
+
+/**
+ * Stages one chunk of paths. If git rejects a pathspec that no longer exists, the chunk is
+ * split into paths that exist (re-added, including broken symlinks) and paths that are gone
+ * (removed from the index with `git rm --ignore-unmatch`).
+ * @param {import('simple-git').SimpleGit} git
+ * @param {string} root
+ * @param {Array<string>} chunk
+ * @returns {Promise<void>}
+ */
+async function addChunk(git, root, chunk) {
+  try {
+    // `--` ends option parsing so paths beginning with `-` are never read as git flags.
+    await git.raw(['add', '--', ...chunk]);
+  } catch (err) {
+    if (!(err.message && err.message.includes('did not match any files'))) {
+      throw err;
+    }
+    const existing = [];
+    const missing = [];
+    await Promise.all(
+      chunk.map(async (file) => {
+        const fullPath = path.isAbsolute(file) ? file : path.resolve(root, file);
+        try {
+          await fs.lstat(fullPath);
+          existing.push(file);
+        } catch (statErr) {
+          if (statErr.code === 'ENOENT' || statErr.code === 'ENOTDIR') {
+            missing.push(file);
+          } else {
+            throw statErr;
+          }
+        }
+      }),
+    );
+    if (existing.length > 0) {
+      await git.raw(['add', '--', ...existing]);
+    }
+    if (missing.length > 0) {
+      await git.raw(['rm', '--ignore-unmatch', '--', ...missing]);
+    }
+  }
+}
+
 /**
  * Stages files safely, ensuring .aiexclude patterns are respected.
  * @param {object} params
@@ -50,37 +96,10 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
     }),
   );
 
-  try {
-    // `--` ends option parsing so paths beginning with `-` are never read as git flags.
-    await git.raw(['add', '--', ...targets]);
-  } catch (err) {
-    if (err.message && err.message.includes('did not match any files')) {
-      const existing = [];
-      const missing = [];
-      await Promise.all(
-        targets.map(async (file) => {
-          const fullPath = path.isAbsolute(file) ? file : path.resolve(root, file);
-          try {
-            await fs.lstat(fullPath);
-            existing.push(file);
-          } catch (statErr) {
-            if (statErr.code === 'ENOENT' || statErr.code === 'ENOTDIR') {
-              missing.push(file);
-            } else {
-              throw statErr;
-            }
-          }
-        }),
-      );
-      if (existing.length > 0) {
-        await git.raw(['add', '--', ...existing]);
-      }
-      if (missing.length > 0) {
-        await git.raw(['rm', '--ignore-unmatch', '--', ...missing]);
-      }
-    } else {
-      throw err;
-    }
+  // Stage in bounded chunks so large --all/--include-untracked changesets never exceed the
+  // OS argument-size limit. Chunks run sequentially because git holds a single index lock.
+  for (let i = 0; i < targets.length; i += STAGE_CHUNK_SIZE) {
+    await addChunk(git, root, targets.slice(i, i + STAGE_CHUNK_SIZE));
   }
   return targets;
 }

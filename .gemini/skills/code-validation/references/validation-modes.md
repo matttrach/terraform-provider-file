@@ -4,14 +4,14 @@ This document describes all static analysis modes, test suites, formatting tools
 
 ## Static Analysis Modes (`lint.js`)
 
-The static analysis suite wraps `.github/workflows/scripts/lint.sh` and supports the following modes:
+`lint.js` runs each tool directly from the repository root (the `eslint` mode prefers the repository's `lint-scripts` make target when not fixing) and supports the following modes:
 
 | Mode            | Tooling                   | Description                                                    | Fix Supported |
 | :-------------- | :------------------------ | :------------------------------------------------------------- | :------------ |
 | `all`           | All tools                 | Executes all static analysis suites sequentially               | Yes (`--fix`) |
 | `terraform`     | `terraform fmt`, `tflint` | Verifies Terraform configuration formatting and best practices | No            |
 | `actionlint`    | `actionlint`              | Validates GitHub Actions workflow YAML files                   | No            |
-| `eslint`        | `eslint`                  | Checks JavaScript and MJS codebase files and catch statements  | No            |
+| `eslint`        | `eslint`                  | Checks JavaScript and MJS codebase files and catch statements  | Yes (`--fix`) |
 | `shellcheck`    | `shellcheck`              | Lints POSIX and Bash shell scripts for syntax and safety       | No            |
 | `shfmt`         | `shfmt`                   | Validates shell script indentation and layout                  | Yes (`--fix`) |
 | `prettier`      | `prettier`                | Formats Markdown, JSON, and JavaScript files                   | Yes (`--fix`) |
@@ -23,17 +23,20 @@ The static analysis suite wraps `.github/workflows/scripts/lint.sh` and supports
 
 ## Test Suites (`test.js`)
 
-The test suite wraps `.github/workflows/scripts/test.sh` and supports the following modes:
+`test.js` runs the repository's make targets for the Go modes and the Node test runner for the script suites, and supports the following modes:
 
-| Mode               | Description                                                                | Command Executed                                                              |
-| :----------------- | :------------------------------------------------------------------------- | :---------------------------------------------------------------------------- |
-| `unit`             | Runs Go unit tests across root modules (default)                           | `gotestsum` with coverage                                                     |
-| `compile`          | Verifies test binaries compile cleanly                                     | `go test -c` in `test/`                                                       |
-| `workflow-scripts` | Runs Node unit tests for workflow automation                               | `node --test .github/workflows/scripts/tests/**/*.test.js`                    |
-| `agent-scripts`    | Runs Node unit tests for agents, hooks, and skills                         | `node --test agent-scripts/**/*.test.js .gemini/skills/**/tests/**/*.test.js` |
-| `acc`              | Runs standard acceptance tests (requires credentials)                      | `make testacc`                                                                |
-| `acc-relay`        | Runs AWS Test Relay acceptance tests                                       | `make testaccrelay`                                                           |
-| `all`              | Executes compile check, unit tests, workflow tests, and agent script tests | Full local verification pipeline                                              |
+| Mode               | Description                                                  | Command Executed                                                                                                                            |
+| :----------------- | :----------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unit`             | Runs Go unit tests (default)                                 | `make unit`, falling back to `make test`                                                                                                    |
+| `compile`          | Verifies the code and test binaries compile                  | `make compile`, falling back to `make build`                                                                                                |
+| `workflow-scripts` | Runs Node unit tests for workflow automation                 | `node --test` on every test file found recursively under `.github/workflows/scripts/`                                                       |
+| `agent-scripts`    | Runs Node unit tests for the orchestrator, hooks, and skills | `node --test` on every test file found recursively under `.gemini/orchestrator/`, `agent-scripts/`, `.gemini/hooks/`, and `.gemini/skills/` |
+| `release-scripts`  | Runs Node unit tests for release automation                  | `node --test` on every test file found recursively under `scripts/`                                                                         |
+| `acc`              | Runs standard acceptance tests (requires credentials)        | `make acc`, falling back to `make testacc`                                                                                                  |
+| `acc-relay`        | Runs AWS Test Relay acceptance tests                         | `make testaccrelay`, falling back to `make acc`, then `make testacc`                                                                        |
+| `all`              | Full local verification pipeline                             | `make test-all` when defined, otherwise `unit` plus every script suite that has test files                                                  |
+
+Script suites run with the active Node runtime (`process.execPath`) from the repository root. Test files match `*.test.{js,mjs,ts}` or `*.spec.{js,mjs,ts}`, skipping `node_modules` and `.git`. A script suite selected explicitly fails when it has no test files; `all` runs only the suites that have them.
 
 ## Automatic Code Formatters (`format.js`)
 

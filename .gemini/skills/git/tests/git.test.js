@@ -35,7 +35,7 @@ import {
 } from '../scripts/push.js';
 import { detectProductRoots, readConfiguredProductRoots, resolveProductRoots } from '../scripts/product-roots.js';
 import { isExcludedByAIExclude, readIgnoredFile } from '../scripts/read-ignored-file.js';
-import { parseStageArgs as parseStageFilesArgs, stageFiles } from '../scripts/stage-files.js';
+import { parseStageArgs as parseStageFilesArgs, STAGE_CHUNK_SIZE, stageFiles } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
 import { unstageFiles } from '../scripts/unstage-files.js';
 
@@ -305,6 +305,45 @@ test('git skill - stageFiles unit tests', async (t) => {
     // The retry path must keep the `--` delimiter too.
     assert.deepStrictEqual(addCalls[1], ['add', '--', '.gemini/package.json']);
     assert.deepStrictEqual(rawCalls, [['rm', '--ignore-unmatch', '--', 'deleted.txt']]);
+  });
+
+  await t.test('stages large changesets in bounded chunks, each with the -- separator', async () => {
+    const files = Array.from({ length: 250 }, (_, i) => `file-${i}.txt`);
+    const { git, addCalls } = makeStageGit({ lsFiles: files.join('\n') });
+    const staged = await stageFiles({ git, all: true, includeUntracked: true });
+    assert.strictEqual(STAGE_CHUNK_SIZE, 100);
+    assert.deepStrictEqual(staged, files);
+    assert.strictEqual(addCalls.length, 3);
+    assert.deepStrictEqual(
+      addCalls.map((c) => c.length - 2),
+      [100, 100, 50],
+    );
+    for (const call of addCalls) {
+      assert.deepStrictEqual(call.slice(0, 2), ['add', '--']);
+    }
+    assert.deepStrictEqual(
+      addCalls.flatMap((c) => c.slice(2)),
+      files,
+    );
+  });
+
+  await t.test('applies the missing-path fallback only to the chunk that failed', async () => {
+    const files = Array.from({ length: 150 }, (_, i) => `gone-${i}.txt`);
+    const { git, addCalls, rawCalls } = makeStageGit({
+      onAdd: (_args, n) => {
+        if (n === 2) {
+          throw new Error("fatal: pathspec 'gone-120.txt' did not match any files");
+        }
+      },
+    });
+    await stageFiles({ git, files });
+    // chunk 1 (100 paths) succeeds; chunk 2 (50 paths) fails and none exist, so only rm runs for it.
+    assert.strictEqual(addCalls.length, 2);
+    assert.strictEqual(addCalls[0].length - 2, 100);
+    assert.strictEqual(addCalls[1].length - 2, 50);
+    assert.strictEqual(rawCalls.length, 1);
+    assert.deepStrictEqual(rawCalls[0].slice(0, 3), ['rm', '--ignore-unmatch', '--']);
+    assert.deepStrictEqual(rawCalls[0].slice(3).sort(), files.slice(100).sort());
   });
 
   await t.test('recovers from git add failure by preserving broken symlinks as existing files', async () => {

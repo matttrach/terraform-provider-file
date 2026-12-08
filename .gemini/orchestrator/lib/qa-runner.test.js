@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import test from 'node:test';
 
 import { isFileInReviewScope, parseOrchestratorArgs } from '../orchestrator.js';
-import { runQAPipeline } from './qa-runner.js';
+import { DEFAULT_FIXER_COMMAND, DEFAULT_QA_COMMANDS, runQAPipeline, shellQuote } from './qa-runner.js';
 
 test('runQAPipeline execution flow and concurrency rules', async (t) => {
   await t.test('runs test suite and linter commands concurrently when fix is false', async () => {
@@ -16,10 +16,7 @@ test('runQAPipeline execution flow and concurrency rules', async (t) => {
     const result = await runQAPipeline({ fix: false, execFn: mockExec });
 
     assert.strictEqual(result.success, true);
-    assert.deepStrictEqual(executedCommands.sort(), [
-      'node .gemini/skills/code-validation/scripts/lint.js all',
-      'node .gemini/skills/code-validation/scripts/test.js all',
-    ]);
+    assert.deepStrictEqual(executedCommands.sort(), [...DEFAULT_QA_COMMANDS].sort());
   });
 
   await t.test('runs fixer sequentially before validation suites when fix is true', async () => {
@@ -39,7 +36,7 @@ test('runQAPipeline execution flow and concurrency rules', async (t) => {
     const result = await runQAPipeline({ fix: true, execFn: mockExec });
 
     assert.strictEqual(result.success, true);
-    assert.strictEqual(callOrder[0], 'node .gemini/skills/code-validation/scripts/lint.js all --fix');
+    assert.strictEqual(callOrder[0], DEFAULT_FIXER_COMMAND);
     assert.strictEqual(callOrder.length, 3);
     assert.ok(result.stdout.includes('fixed files'));
   });
@@ -218,5 +215,22 @@ test('runQAPipeline runs every command from the repository root', async (t) => {
     };
     await runQAPipeline({ fix: true, execFn: mockExec, cwd: '/some/repo' });
     assert.deepStrictEqual(seen, ['/some/repo', '/some/repo', '/some/repo']);
+  });
+});
+
+test('qa-runner default commands use the active Node runtime', async (t) => {
+  await t.test('defaults invoke process.execPath, shell-quoted, rather than a bare node', () => {
+    const prefix = `${shellQuote(process.execPath)} `;
+    for (const cmd of [...DEFAULT_QA_COMMANDS, DEFAULT_FIXER_COMMAND]) {
+      assert.ok(cmd.startsWith(prefix), `expected ${cmd} to start with ${prefix}`);
+      assert.ok(!cmd.startsWith('node '));
+    }
+    assert.ok(DEFAULT_FIXER_COMMAND.endsWith('lint.js all --fix'));
+  });
+
+  await t.test('shellQuote produces a single POSIX shell word', () => {
+    assert.strictEqual(shellQuote('/usr/bin/node'), "'/usr/bin/node'");
+    assert.strictEqual(shellQuote('/opt/my node/bin/node'), "'/opt/my node/bin/node'");
+    assert.strictEqual(shellQuote("/it's/node"), "'/it'\\''s/node'");
   });
 });
