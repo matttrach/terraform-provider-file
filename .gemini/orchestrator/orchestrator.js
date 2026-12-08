@@ -136,6 +136,23 @@ async function getWorkingTreePaths(targetRepoRoot) {
 }
 
 /**
+ * Builds the argv for invoking the git skill's stage-files.js. Explicit paths always follow
+ * a `--` separator so a reviewed path such as `-A` or `--force` is staged as a path and never
+ * parsed as a stage-files.js option. With no explicit paths, all modified and untracked files
+ * are staged.
+ * @param {string} root - Repository root
+ * @param {Array<string>|null} [filesToStage]
+ * @returns {Array<string>}
+ */
+export function buildStageFilesArgs(root, filesToStage = null) {
+  const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
+  if (Array.isArray(filesToStage) && filesToStage.length > 0) {
+    return [stageScript, '--', ...filesToStage];
+  }
+  return [stageScript, '--all', '--include-untracked'];
+}
+
+/**
  * Stages changes and executes a validated commit using git skill scripts.
  * @param {string} commitMessage
  * @param {string} [targetRepoRoot]
@@ -149,9 +166,7 @@ async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null
     throw new Error('No reviewed files available to stage. Aborting commit to prevent staging unrelated files.');
   }
 
-  const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-  const stageArgs = filesToStage && filesToStage.length > 0 ? filesToStage : ['--all', '--include-untracked'];
-  await execFileAsync(process.execPath, [stageScript, ...stageArgs], {
+  await execFileAsync(process.execPath, buildStageFilesArgs(root, filesToStage), {
     cwd: root,
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
@@ -1008,8 +1023,7 @@ ${activePlanContent}
                 for (const file of filesToStage) {
                   reviewScopeFiles.add(file);
                 }
-                const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-                await execFileAsync(process.execPath, [stageScript, ...filesToStage], { cwd: root });
+                await execFileAsync(process.execPath, buildStageFilesArgs(root, filesToStage), { cwd: root });
               }
             }
           : null,
@@ -1072,13 +1086,9 @@ ${activePlanContent}
           reviewScopeFiles.add(file);
         }
         try {
-          await execFileAsync(
-            process.execPath,
-            [path.join(repoRoot, '.gemini/skills/git/scripts/stage-files.js'), ...filesToStage],
-            {
-              cwd: repoRoot,
-            },
-          );
+          await execFileAsync(process.execPath, buildStageFilesArgs(repoRoot, filesToStage), {
+            cwd: repoRoot,
+          });
         } catch (err) {
           const errText = typeof err === 'string' ? err : `${err?.message || ''} ${err?.stderr || ''}`;
           if (errText.includes('No files specified to stage') || errText.includes('No files to stage')) {

@@ -1,8 +1,13 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, URL } from 'node:url';
 
-import { isFileInReviewScope, parseOrchestratorArgs } from '../orchestrator.js';
+import { buildStageFilesArgs, isFileInReviewScope, parseOrchestratorArgs } from '../orchestrator.js';
 import { DEFAULT_FIXER_COMMAND, DEFAULT_QA_COMMANDS, runQAPipeline, shellQuote } from './qa-runner.js';
 
 test('runQAPipeline execution flow and concurrency rules', async (t) => {
@@ -232,5 +237,48 @@ test('qa-runner default commands use the active Node runtime', async (t) => {
     assert.strictEqual(shellQuote('/usr/bin/node'), "'/usr/bin/node'");
     assert.strictEqual(shellQuote('/opt/my node/bin/node'), "'/opt/my node/bin/node'");
     assert.strictEqual(shellQuote("/it's/node"), "'/it'\\''s/node'");
+  });
+});
+
+test('buildStageFilesArgs keeps reviewed paths out of stage-files.js option parsing', async (t) => {
+  const script = path.join('/r', '.gemini/skills/git/scripts/stage-files.js');
+
+  await t.test('puts explicit paths after a -- separator', () => {
+    assert.deepStrictEqual(buildStageFilesArgs('/r', ['-A', '--force', 'a.txt']), [
+      script,
+      '--',
+      '-A',
+      '--force',
+      'a.txt',
+    ]);
+  });
+
+  await t.test('stages all modified and untracked files when no paths are given', () => {
+    assert.deepStrictEqual(buildStageFilesArgs('/r'), [script, '--all', '--include-untracked']);
+    assert.deepStrictEqual(buildStageFilesArgs('/r', []), [script, '--all', '--include-untracked']);
+  });
+
+  await t.test('stage-files.js CLI stages flag-like paths literally', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stage-cli-'));
+    const run = (cmd, args) => execFileSync(cmd, args, { cwd: dir, encoding: 'utf8' });
+    try {
+      run('git', ['init', '-q']);
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v1\n');
+      run('git', ['add', 'tracked.txt']);
+      run('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--no-gpg-sign', '-m', 'init']);
+      // A tracked modification that `--all` (-A) would stage if `-A` were parsed as an option.
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      await fs.writeFile(path.join(dir, '-A'), 'flag-like\n');
+      await fs.writeFile(path.join(dir, '--force'), 'flag-like\n');
+
+      const realScript = fileURLToPath(new URL('../../skills/git/scripts/stage-files.js', import.meta.url));
+      const [, ...args] = buildStageFilesArgs(dir, ['-A', '--force']);
+      run(process.execPath, [realScript, ...args]);
+
+      const staged = run('git', ['diff', '--cached', '--name-only']).split('\n').filter(Boolean).sort();
+      assert.deepStrictEqual(staged, ['--force', '-A']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
