@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileAffectsProduct, resolveProductRoots } from '../../skills/git/scripts/product-roots.js';
@@ -137,11 +139,23 @@ export async function stageAndCommit(commitMessage, filesToStage = null, { repoR
   }
 
   const commitArgs = ['commit', '-s', '-S', '-m', commitMessage];
-  if (explicit) {
-    commitArgs.push('--', ...filesToStage);
+  if (!explicit) {
+    const { stdout, stderr } = await sys.execFileAsync('git', commitArgs, { cwd: root, maxBuffer: MAX_BUFFER });
+    return { stdout, stderr };
   }
-  const { stdout, stderr } = await sys.execFileAsync('git', commitArgs, { cwd: root, maxBuffer: MAX_BUFFER });
-  return { stdout, stderr };
+
+  // Pass explicit paths through a NUL-separated pathspec file rather than argv, so a large
+  // set of long paths cannot exceed ARG_MAX (E2BIG) at commit time either.
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'git-release-'));
+  const pathspecFile = path.join(tmpDir, 'pathspec');
+  try {
+    await fs.writeFile(pathspecFile, filesToStage.map((p) => `${p}\0`).join(''));
+    commitArgs.push(`--pathspec-from-file=${pathspecFile}`, '--pathspec-file-nul');
+    const { stdout, stderr } = await sys.execFileAsync('git', commitArgs, { cwd: root, maxBuffer: MAX_BUFFER });
+    return { stdout, stderr };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /**
