@@ -4,22 +4,22 @@ This document describes all static analysis modes, test suites, formatting tools
 
 ## Static Analysis Modes (`lint.js`)
 
-`lint.js` runs each tool directly from the repository root (the `eslint` mode prefers the repository's `lint-scripts` make target when not fixing) and supports the following modes:
+`lint.js` runs from the repository root. The aggregate `all` mode is make-backed, so the repository's makefile controls which checks run: it executes `make lint` (with `--fix`, `make fmt` followed by `make lint`), and in repositories without a `go.mod` it skips Go-specific prerequisites of those targets. Modes without a dedicated tool invocation (`shellcheck`, `tests`) run `make lint-<mode>`. The remaining individual modes run their tool directly; the `eslint` mode prefers the repository's `lint-scripts` make target when not fixing. Supported modes:
 
-| Mode            | Tooling                   | Description                                                    | Fix Supported |
-| :-------------- | :------------------------ | :------------------------------------------------------------- | :------------ |
-| `all`           | All tools                 | Executes all static analysis suites sequentially               | Yes (`--fix`) |
-| `terraform`     | `terraform fmt`, `tflint` | Verifies Terraform configuration formatting and best practices | No            |
-| `actionlint`    | `actionlint`              | Validates GitHub Actions workflow YAML files                   | No            |
-| `eslint`        | `eslint`                  | Checks JavaScript and MJS codebase files and catch statements  | Yes (`--fix`) |
-| `shellcheck`    | `shellcheck`              | Lints POSIX and Bash shell scripts for syntax and safety       | No            |
-| `shfmt`         | `shfmt`                   | Validates shell script indentation and layout                  | Yes (`--fix`) |
-| `prettier`      | `prettier`                | Formats Markdown, JSON, and JavaScript files                   | Yes (`--fix`) |
-| `markdownlint`  | `markdownlint`            | Enforces Markdown formatting rules and link structure          | No            |
-| `golangci-lint` | `golangci-lint`           | Comprehensive Go static analysis (root and `test` modules)     | Yes (`--fix`) |
-| `tests`         | `golangci-lint`, `gofmt`  | Runs Go test-specific legacy checks in `test/` directory       | No            |
-| `gitleaks`      | `gitleaks`                | Scans workspace and git history for hardcoded credentials      | No            |
-| `cspell`        | `cspell`                  | Verifies code and documentation spelling against dictionary    | No            |
+| Mode            | Tooling                  | Description                                                     | Fix Supported |
+| :-------------- | :----------------------- | :-------------------------------------------------------------- | :------------ |
+| `all`           | `make lint` / `make fmt` | Runs the repository's aggregate lint (and format) make targets  | Yes (`--fix`) |
+| `terraform`     | `terraform fmt`          | Verifies Terraform configuration formatting                     | Yes (`--fix`) |
+| `actionlint`    | `actionlint`             | Validates GitHub Actions workflow YAML files                    | No            |
+| `eslint`        | `eslint`                 | Checks JavaScript and MJS codebase files and catch statements   | Yes (`--fix`) |
+| `shellcheck`    | `make lint-shellcheck`   | Lints POSIX and Bash shell scripts for syntax and safety        | No            |
+| `shfmt`         | `shfmt`                  | Validates shell script indentation and layout                   | Yes (`--fix`) |
+| `prettier`      | `prettier`               | Formats Markdown, JSON, and JavaScript files                    | Yes (`--fix`) |
+| `markdownlint`  | `markdownlint`           | Enforces Markdown formatting rules and link structure           | No            |
+| `golangci-lint` | `golangci-lint`          | Comprehensive Go static analysis (Go module in the working dir) | Yes (`--fix`) |
+| `tests`         | `make lint-tests`        | Runs Go test-specific legacy checks in `test/` directory        | No            |
+| `gitleaks`      | `gitleaks`               | Scans workspace and git history for hardcoded credentials       | No            |
+| `cspell`        | `cspell`                 | Verifies code and documentation spelling against dictionary     | No            |
 
 ## Test Suites (`test.js`)
 
@@ -45,12 +45,12 @@ Automated code formatting applies style rules across multiple languages:
 | Target          | Executable Command                             | Target Files                                   |
 | :-------------- | :--------------------------------------------- | :--------------------------------------------- |
 | `go` / `gofmt`  | `gofmt -s -w -e .`                             | All `.go` source files                         |
-| `prettier`      | `npx prettier --write .`                       | `.js`, `.mjs`, `.json`, `.md`, `.yml`, `.yaml` |
-| `shfmt`         | `shfmt -i 2 -ci -bn -w <files>`                | All shell scripts (`*.sh`)                     |
-| `golangci-lint` | `golangci-lint run --timeout=5m --fix`         | Go source files (root and `test/`)             |
-| `all`           | All above formatters in deterministic sequence | Entire repository                              |
+| `prettier`      | `prettier --write .`                           | `.js`, `.mjs`, `.json`, `.md`, `.yml`, `.yaml` |
+| `shfmt`         | `shfmt -i 2 -ci -bn -w .`                      | Shell scripts under the working directory      |
+| `golangci-lint` | `golangci-lint run --fix`                      | Go module in the working directory             |
+| `all`           | All above formatters in deterministic sequence | Entire working directory                       |
 
-Dry-run verification is supported using the `--check` flag on `format.js`.
+Dry-run verification is supported using the `--check` flag on `format.js` (`gofmt -l .`, `prettier --check .`, `shfmt -d .`, and `golangci-lint run` without `--fix`). The `go` and `golangci-lint` targets are skipped when no `go.mod` exists.
 
 ## Common Validation Failures & Remediation
 
