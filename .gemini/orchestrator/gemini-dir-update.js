@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { DEFAULT_PRODUCT_ROOTS, detectProductRoots } from '../skills/git/scripts/product-roots.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -12,6 +14,15 @@ Usage: gemini-dir-update.js [options] <source-path>
 
 Updates or installs the .gemini platform directory in the current repository from
 an up-to-date source location, performing all necessary migration and contract steps.
+
+Besides copying .gemini, the update:
+  - removes any nested .gemini/.gemini directory
+  - preserves the target's project.productPaths (or seeds a legacy repo-specific
+    DEFAULT_PRODUCT_ROOTS customization) in .gemini/settings.json
+  - mirrors the source .agents symlinks so Antigravity (agy) finds the platform
+  - warns when installed files are ignored by Git in the target
+  - adds missing make targets (acc delegates to testacc when present)
+  - formats with Prettier, then applies the target's own ESLint config (eslint --fix)
 
 Arguments:
   <source-path>             Path to source .gemini directory or repository containing .gemini
@@ -31,6 +42,19 @@ Examples:
 `.trim();
 
 export const REQUIRED_MAKE_TARGETS = ['build', 'unit', 'acc', 'test', 'lint', 'fmt'];
+
+/** ESLint flat-config file names that mark a target repository as ESLint-managed. */
+export const ESLINT_CONFIG_FILES = [
+  'eslint.config.js',
+  'eslint.config.mjs',
+  'eslint.config.cjs',
+  'eslint.config.ts',
+  'eslint.config.mts',
+  'eslint.config.cts',
+];
+
+/** Entries of the source `.agents` directory that are local-only and never synced. */
+export const AGENTS_LOCAL_ENTRIES = new Set(['node_modules', 'tmp']);
 
 export const OBSOLETE_TARGET_ARTIFACTS = [
   '.boilerplate-sync.json',
@@ -615,7 +639,10 @@ export async function ensureMakefileTargets(targetRoot, { dryRun = false, log = 
             appendBlock += 'unit:\n\t@$(MAKE) test\n\n';
             break;
           case 'acc':
-            appendBlock += 'acc:\n\t@echo "Error: make acc target not configured" && exit 1\n\n';
+            // Delegate to the conventional Terraform provider target when the repository has one.
+            appendBlock += existingTargets.has('testacc')
+              ? 'acc:\n\t@$(MAKE) testacc\n\n'
+              : 'acc:\n\t@echo "Error: make acc target not configured" && exit 1\n\n';
             break;
           case 'test':
             appendBlock += 'test:\n\t@echo "Error: make test target not configured" && exit 1\n\n';
@@ -674,7 +701,9 @@ import('./.gemini/orchestrator/gemini-dir-update.js')
   if (await pathExists(rootScriptPath)) {
     try {
       const existing = await fs.readFile(rootScriptPath, 'utf8');
-      if (existing.trim() === wrapperContent.trim()) {
+      // Downstream formatters may restyle quotes/indentation; only semantic changes need a rewrite.
+      const normalize = (text) => text.replace(/["'`]/g, "'").replace(/\s+/g, '');
+      if (normalize(existing) === normalize(wrapperContent)) {
         needsWrite = false;
       }
     } catch {
@@ -697,6 +726,427 @@ import('./.gemini/orchestrator/gemini-dir-update.js')
   }
 
   return { created: false };
+}
+
+/**
+ * Removes a nested `.gemini/.gemini` directory from the target. It is a transient
+ * artifact of tools that resolved their temp dir relative to `.gemini/` and is never
+ * part of the platform.
+ * @param {string} targetGemini
+ * @param {object} [options]
+ * @returns {Promise<{removed: boolean}>}
+ */
+export async function removeNestedGeminiDir(targetGemini, { dryRun = false, log = console.log } = {}) {
+  const nested = path.join(targetGemini, '.gemini');
+  let stat;
+  try {
+    stat = await fs.lstat(nested);
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+      return { removed: false };
+    }
+    throw err;
+  }
+  log(`🧹 [Clean] Removing nested ${stat.isDirectory() ? 'directory' : 'entry'}: .gemini/.gemini`);
+  if (!dryRun) {
+    await fs.rm(nested, { recursive: true, force: true });
+  }
+  return { removed: true };
+}
+
+/**
+ * Extracts the string entries of a `DEFAULT_PRODUCT_ROOTS = [...]` literal.
+ * @param {string} source - JavaScript source text
+ * @returns {Array<string>|null}
+ */
+export function parseProductRootsLiteral(source) {
+  const match = /DEFAULT_PRODUCT_ROOTS\s*=\s*\[([^\]]*)\]/.exec(source || '');
+  if (!match) {
+    return null;
+  }
+  const roots = [...match[1].matchAll(/(['"`])([^'"`]+)\1/g)].map((m) => m[2].trim()).filter(Boolean);
+  return roots.length > 0 ? roots : null;
+}
+
+function isCanonicalProductRoots(roots) {
+  return roots.length === DEFAULT_PRODUCT_ROOTS.length && roots.every((r, i) => r === DEFAULT_PRODUCT_ROOTS[i]);
+}
+
+async function readJsonFile(filePath) {
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function validProductPaths(value) {
+  return Array.isArray(value) && value.length > 0 && value.every((p) => typeof p === 'string' && p.trim());
+}
+
+/**
+ * Determines the product roots a target repository should keep after a sync.
+ * Order: existing `project.productPaths` in the target settings, then a repo-specific
+ * DEFAULT_PRODUCT_ROOTS customization from the target's commit.js (working tree, then
+ * Git history), then layout detection.
+ * @param {string} targetRoot
+ * @param {object} [options]
+ * @param {Function} [options.runCmd]
+ * @returns {Promise<{paths: Array<string>|null, source: 'settings'|'legacy'|'detected'|null}>}
+ */
+export async function resolveTargetProductPaths(targetRoot, { runCmd = execFileAsync } = {}) {
+  const settings = await readJsonFile(path.join(targetRoot, '.gemini', 'settings.json'));
+  if (validProductPaths(settings?.project?.productPaths)) {
+    return { paths: settings.project.productPaths, source: 'settings' };
+  }
+
+  const commitRel = '.gemini/skills/git/scripts/commit.js';
+  const candidates = [];
+  try {
+    candidates.push(await fs.readFile(path.join(targetRoot, commitRel), 'utf8'));
+  } catch {
+    // no working-tree copy
+  }
+  for (const text of candidates) {
+    const roots = parseProductRootsLiteral(text);
+    if (roots && !isCanonicalProductRoots(roots)) {
+      return { paths: roots, source: 'legacy' };
+    }
+  }
+
+  try {
+    const { stdout } = await runCmd('git', ['log', '--format=%H', '-n', '20', '--', commitRel], {
+      cwd: targetRoot,
+      maxBuffer: 1024 * 1024,
+    });
+    for (const sha of String(stdout || '')
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      try {
+        const { stdout: text } = await runCmd('git', ['show', `${sha}:${commitRel}`], {
+          cwd: targetRoot,
+          maxBuffer: 5 * 1024 * 1024,
+        });
+        const roots = parseProductRootsLiteral(String(text || ''));
+        if (roots && !isCanonicalProductRoots(roots)) {
+          return { paths: roots, source: 'legacy' };
+        }
+      } catch {
+        // file may not exist at that revision
+      }
+    }
+  } catch {
+    // not a git repository or git unavailable
+  }
+
+  const detected = detectProductRoots(targetRoot);
+  if (detected.length > 0) {
+    return { paths: detected, source: 'detected' };
+  }
+  return { paths: null, source: null };
+}
+
+/**
+ * Writes preserved or legacy product roots into the installed `.gemini/settings.json`.
+ * Detected roots are reported but not written, so commit validation keeps detecting
+ * new product directories automatically.
+ * @param {string} targetGemini
+ * @param {{paths: Array<string>|null, source: string|null}} resolved
+ * @param {object} [options]
+ * @returns {Promise<{seeded: Array<string>|null, source: string|null}>}
+ */
+export async function seedProductPaths(targetGemini, resolved, { dryRun = false, log = console.log } = {}) {
+  const { paths, source } = resolved || {};
+  if (!paths || (source !== 'settings' && source !== 'legacy')) {
+    if (source === 'detected') {
+      log(`🧭 [Settings] Commit validation will detect product roots: ${paths.join(', ')}`);
+    }
+    return { seeded: null, source: source || null };
+  }
+
+  const verb = source === 'settings' ? 'Preserving' : 'Seeding legacy';
+  log(`🧭 [Settings] ${verb} project.productPaths: ${JSON.stringify(paths)}`);
+  if (!dryRun) {
+    const settingsPath = path.join(targetGemini, 'settings.json');
+    const settings = (await readJsonFile(settingsPath)) || {};
+    const project = settings.project && typeof settings.project === 'object' ? settings.project : {};
+    settings.project = { ...project, productPaths: paths };
+    await fs.writeFile(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+  }
+  return { seeded: paths, source };
+}
+
+/**
+ * Mirrors the source repository's `.agents` symlinks (which point into `../.gemini`)
+ * into the target, so Antigravity (agy) discovers the same platform.
+ * Real files or directories in the target are never overwritten.
+ * @param {string} sourceGemini
+ * @param {string} targetRoot
+ * @param {object} [options]
+ * @returns {Promise<{skipped: boolean, links: string[], created: string[], updated: string[], pruned: string[], conflicts: string[]}>}
+ */
+export async function syncAgentsDir(sourceGemini, targetRoot, { dryRun = false, log = console.log } = {}) {
+  const result = { skipped: false, links: [], created: [], updated: [], pruned: [], conflicts: [] };
+  const sourceAgents = path.join(path.dirname(sourceGemini), '.agents');
+  const targetAgents = path.join(targetRoot, '.agents');
+
+  const isPlatformLink = (linkTarget) => {
+    const norm = path.posix.normalize(linkTarget.split(path.sep).join('/')).replace(/\/+$/, '');
+    return norm === '../.gemini' || norm.startsWith('../.gemini/');
+  };
+
+  let sourceEntries;
+  try {
+    sourceEntries = await fs.readdir(sourceAgents, { withFileTypes: true });
+  } catch {
+    log(`⏩ [Agents] Source has no .agents directory; skipping`);
+    return { ...result, skipped: true };
+  }
+
+  const desired = new Map();
+  for (const entry of sourceEntries) {
+    if (AGENTS_LOCAL_ENTRIES.has(entry.name) || !entry.isSymbolicLink()) {
+      continue;
+    }
+    const linkTarget = await fs.readlink(path.join(sourceAgents, entry.name));
+    if (isPlatformLink(linkTarget)) {
+      desired.set(entry.name, linkTarget);
+    }
+  }
+  if (desired.size === 0) {
+    return { ...result, skipped: true };
+  }
+  result.links = [...desired.keys()];
+
+  try {
+    const st = await fs.lstat(targetAgents);
+    if (!st.isDirectory()) {
+      log(`⚠️ [Agents] Target .agents exists but is not a directory; skipping`);
+      return { ...result, skipped: true, links: [], conflicts: ['.agents'] };
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      throw err;
+    }
+    if (!dryRun) {
+      await fs.mkdir(targetAgents, { recursive: true });
+    }
+  }
+
+  for (const [name, linkTarget] of desired) {
+    const linkPath = path.join(targetAgents, name);
+    let st = null;
+    try {
+      st = await fs.lstat(linkPath);
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+        throw err;
+      }
+    }
+    if (!st) {
+      log(`🔗 [Agents] Linking .agents/${name} -> ${linkTarget}`);
+      result.created.push(name);
+      if (!dryRun) {
+        await fs.symlink(linkTarget, linkPath);
+      }
+    } else if (!st.isSymbolicLink()) {
+      log(`⚠️ [Agents] .agents/${name} is a real file or directory; leaving it untouched`);
+      result.conflicts.push(name);
+    } else if ((await fs.readlink(linkPath)) !== linkTarget) {
+      log(`🔗 [Agents] Relinking .agents/${name} -> ${linkTarget}`);
+      result.updated.push(name);
+      if (!dryRun) {
+        await fs.rm(linkPath, { force: true });
+        await fs.symlink(linkTarget, linkPath);
+      }
+    }
+  }
+
+  let targetEntries = [];
+  try {
+    targetEntries = await fs.readdir(targetAgents, { withFileTypes: true });
+  } catch {
+    // target .agents not created in dry-run
+  }
+  for (const entry of targetEntries) {
+    if (desired.has(entry.name) || AGENTS_LOCAL_ENTRIES.has(entry.name) || !entry.isSymbolicLink()) {
+      continue;
+    }
+    const linkPath = path.join(targetAgents, entry.name);
+    if (isPlatformLink(await fs.readlink(linkPath))) {
+      log(`🗑️ [Agents] Pruning stale link: .agents/${entry.name}`);
+      result.pruned.push(entry.name);
+      if (!dryRun) {
+        await fs.rm(linkPath, { force: true });
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Lists the platform paths (relative to the target root) that a sync installs.
+ * @param {string} sourceGemini
+ * @param {Array<string>} [agentLinks] - `.agents` entry names installed alongside
+ * @returns {Promise<Array<string>>}
+ */
+export async function listInstalledPaths(sourceGemini, agentLinks = []) {
+  const files = [];
+  const walk = async (dir, rel) => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const entryRel = rel ? path.join(rel, entry.name) : entry.name;
+      if (isLocalOrExcluded(entryRel)) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await walk(path.join(dir, entry.name), entryRel);
+      } else {
+        files.push(`.gemini/${entryRel.split(path.sep).join('/')}`);
+      }
+    }
+  };
+  await walk(sourceGemini, '');
+  return [...files.sort(), ...agentLinks.map((name) => `.agents/${name}`)];
+}
+
+/**
+ * Runs `git check-ignore -v --stdin` in the target and returns raw stdout.
+ * Resolves to null when the target is not a Git repository.
+ * @param {string} targetRoot
+ * @param {Array<string>} relPaths
+ * @returns {Promise<string|null>}
+ */
+export function gitCheckIgnore(targetRoot, relPaths) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['check-ignore', '-v', '--stdin'], { cwd: targetRoot });
+    let stdout = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', () => {});
+    child.on('error', reject);
+    child.on('close', (code) => {
+      // 0: some paths ignored, 1: none ignored, 128: fatal (e.g. not a git repo)
+      resolve(code === 0 || code === 1 ? stdout : null);
+    });
+    child.stdin.end(relPaths.join('\n') + '\n');
+  });
+}
+
+/**
+ * Warns when installed platform files would be ignored by Git in the target
+ * (e.g. a local `.git/info/exclude` entry), so missing files cannot slip out of a commit silently.
+ * @param {string} targetRoot
+ * @param {Array<string>} relPaths
+ * @param {object} [options]
+ * @returns {Promise<{checked: boolean, ignored: Array<{path: string, source: string}>}>}
+ */
+export async function reportIgnoredInstalledFiles(
+  targetRoot,
+  relPaths,
+  { log = console.log, checkIgnore = gitCheckIgnore } = {},
+) {
+  if (relPaths.length === 0) {
+    return { checked: false, ignored: [] };
+  }
+  const stdout = await checkIgnore(targetRoot, relPaths);
+  if (stdout === null) {
+    log(`⏩ [GitIgnore] Target is not a Git repository; skipping ignored-file check`);
+    return { checked: false, ignored: [] };
+  }
+
+  const ignored = [];
+  for (const line of String(stdout).split('\n')) {
+    const tab = line.lastIndexOf('\t');
+    if (tab === -1) {
+      continue;
+    }
+    const source = line.slice(0, tab);
+    const pattern = source.split(':').slice(2).join(':');
+    if (pattern.startsWith('!')) {
+      continue; // matched a negation pattern, so the path is not ignored
+    }
+    ignored.push({ path: line.slice(tab + 1), source });
+  }
+
+  if (ignored.length > 0) {
+    const bySource = new Map();
+    for (const item of ignored) {
+      bySource.set(item.source, [...(bySource.get(item.source) || []), item.path]);
+    }
+    log(`⚠️ [GitIgnore] ${ignored.length} installed platform file(s) are ignored by Git and will not be committed:`);
+    for (const [source, paths] of bySource) {
+      const sample = paths.slice(0, 3).join(', ');
+      const more = paths.length > 3 ? `, ... (+${paths.length - 3} more)` : '';
+      log(`   ${source} -> ${paths.length} file(s): ${sample}${more}`);
+    }
+  }
+  return { checked: true, ignored };
+}
+
+/**
+ * Applies the target repository's own ESLint config to installed platform files with
+ * `eslint --fix`. Prettier output (switch-case and continuation indentation) conflicts
+ * with common downstream rules such as `indent: ["error", 2]`, so the target's linter
+ * gets the final say on style.
+ * @param {string} targetRoot
+ * @param {object} [options]
+ * @returns {Promise<{ran: boolean, skipped?: boolean, reason?: string}>}
+ */
+export async function runTargetEslint(targetRoot, { dryRun = false, log = console.log, runCmd = execFileAsync } = {}) {
+  let configFile = null;
+  for (const name of ESLINT_CONFIG_FILES) {
+    if (await pathExists(path.join(targetRoot, name))) {
+      configFile = name;
+      break;
+    }
+  }
+  if (!configFile) {
+    return { ran: false, skipped: true, reason: 'no-config' };
+  }
+
+  const lintTargets = ['.gemini'];
+  if (await pathExists(path.join(targetRoot, 'gemini-dir-update.js'))) {
+    lintTargets.push('gemini-dir-update.js');
+  }
+  const eslintBin = path.join(targetRoot, 'node_modules', '.bin', 'eslint');
+  const display = `eslint --fix ${lintTargets.join(' ')}`;
+
+  if (dryRun) {
+    log(`⏩ [ESLint] Dry run: would run target ${display} (config: ${configFile})`);
+    return { ran: false, skipped: true, reason: 'dry-run' };
+  }
+  if (!(await pathExists(eslintBin))) {
+    log(
+      `⚠️ [ESLint] Target has ${configFile} but no local ESLint install; run 'npm ci && npx ${display}' before committing`,
+    );
+    return { ran: false, skipped: true, reason: 'missing-eslint' };
+  }
+
+  log(`🧹 [ESLint] Applying target ESLint config: ${display}`);
+  try {
+    await runCmd(eslintBin, ['--fix', ...lintTargets], { cwd: targetRoot, maxBuffer: 20 * 1024 * 1024 });
+  } catch (err) {
+    const details = [err.stdout, err.stderr].filter(Boolean).join('\n') || err.message;
+    log(`❌ [ESLint] Target ESLint reported unfixable issues in platform files: ${details}`);
+    throw new Error(`Target ESLint failed on platform files: ${details}`, { cause: err });
+  }
+  return { ran: true, skipped: false };
+}
+
+/**
+ * Formats platform files with Prettier, then applies the target's ESLint config.
+ * @param {string} targetRoot
+ * @param {object} [options]
+ * @returns {Promise<{format: object, eslint: object}>}
+ */
+export async function normalizePlatformStyle(targetRoot, options = {}) {
+  const format = await formatGeminiFiles(targetRoot, options);
+  const eslint = await runTargetEslint(targetRoot, options);
+  return { format, eslint };
 }
 
 /**
@@ -822,7 +1272,7 @@ export async function runValidation(targetRoot, { dryRun = false, log = console.
       `⚠️ [Validation] Platform validation encountered formatting errors (${err.message}); attempting Prettier format auto-remediation...`,
     );
     try {
-      await formatGeminiFiles(targetRoot, { dryRun, log, runCmd });
+      await normalizePlatformStyle(targetRoot, { dryRun, log, runCmd });
       await runCmd(process.execPath, [validateScript, '--lint-mode', 'all', '--test-mode', 'agent-scripts'], {
         cwd: targetRoot,
         maxBuffer: 20 * 1024 * 1024,
@@ -869,35 +1319,49 @@ export async function updateGemini(options, deps = {}) {
     log(`   Mode:   DRY RUN (no disk modifications)`);
   }
 
-  // 1. Overwrite .gemini directory with source platform
-  await copyGeminiDir(sourceGemini, targetGemini, { dryRun: options.dryRun, log });
+  // 1. Capture target-specific settings before the source platform overwrites them
+  const productPathsRes = await resolveTargetProductPaths(targetRoot, { runCmd });
 
-  // 2. Clean obsolete artifacts from target only after copy succeeds
+  // 2. Remove nested .gemini/.gemini artifacts, then overwrite .gemini with the source platform
+  const nestedRes = await removeNestedGeminiDir(targetGemini, { dryRun: options.dryRun, log });
+  await copyGeminiDir(sourceGemini, targetGemini, { dryRun: options.dryRun, log });
+  const seededRes = await seedProductPaths(targetGemini, productPathsRes, { dryRun: options.dryRun, log });
+
+  // 3. Mirror .agents symlinks so Antigravity (agy) discovers the platform
+  const agentsRes = await syncAgentsDir(sourceGemini, targetRoot, { dryRun: options.dryRun, log });
+
+  // 4. Clean obsolete artifacts from target only after copy succeeds
   const cleaned = await cleanObsoleteFiles(targetRoot, { dryRun: options.dryRun, log });
 
-  // 3. Ensure .gitignore rules
+  // 5. Ensure .gitignore rules, and warn when installed files would be ignored by Git
   const gitignoreRes = await ensureGitIgnore(targetRoot, { dryRun: options.dryRun, log });
+  const agentLinks = agentsRes.links.filter((name) => !agentsRes.conflicts.includes(name));
+  const installedPaths = await listInstalledPaths(sourceGemini, agentLinks);
+  const ignoredRes = await reportIgnoredInstalledFiles(targetRoot, installedPaths, {
+    log,
+    checkIgnore: deps.checkIgnore || gitCheckIgnore,
+  });
 
-  // 4. Ensure plans directory
+  // 6. Ensure plans directory
   const plansRes = await ensurePlansDir(targetRoot, { dryRun: options.dryRun, log });
 
-  // 5. Ensure GNUmakefile / Makefile targets
+  // 7. Ensure GNUmakefile / Makefile targets
   const makefileRes = await ensureMakefileTargets(targetRoot, { dryRun: options.dryRun, log });
 
-  // 6. Ensure root wrapper script
+  // 8. Ensure root wrapper script
   const wrapperRes = await ensureRootWrapper(targetRoot, { dryRun: options.dryRun, log });
 
-  // 7. Install dependencies
+  // 9. Install dependencies
   if (!options.skipInstall) {
     await runInstallDependencies(targetRoot, { dryRun: options.dryRun, log, runCmd });
   } else {
     log(`⏩ [Install] Skipped via --skip-install flag`);
   }
 
-  // 8. Format .gemini files
-  await formatGeminiFiles(targetRoot, { dryRun: options.dryRun, log, runCmd });
+  // 10. Format .gemini files, then apply the target's own ESLint config
+  const styleRes = await normalizePlatformStyle(targetRoot, { dryRun: options.dryRun, log, runCmd });
 
-  // 9. Validate installation
+  // 11. Validate installation
   let validationRes = { success: true, skipped: true, reason: 'flag' };
   if (!options.skipValidation) {
     validationRes = await runValidation(targetRoot, { dryRun: options.dryRun, log, runCmd });
@@ -913,10 +1377,19 @@ export async function updateGemini(options, deps = {}) {
       source: sourceGemini,
       target: targetRoot,
       cleaned,
+      nestedGeminiRemoved: nestedRes.removed,
+      productPaths: seededRes.seeded,
+      productPathsSource: seededRes.source,
+      agentsLinked: agentsRes.created,
+      agentsRelinked: agentsRes.updated,
+      agentsPruned: agentsRes.pruned,
+      agentsConflicts: agentsRes.conflicts,
+      ignoredInstalledFiles: ignoredRes.ignored.map((i) => i.path),
       gitignoreUpdated: gitignoreRes.updated,
       plansCreated: plansRes.created,
       makefileTargetsAdded: makefileRes.addedTargets,
       wrapperCreated: wrapperRes.created,
+      targetEslintRan: styleRes.eslint.ran,
       validationSkipped: validationRes.skipped,
     },
   };
@@ -947,6 +1420,22 @@ export async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+/**
+ * Reports whether this module is the process entry point, resolving symlinks
+ * (e.g. `.agents/orchestrator -> ../.gemini/orchestrator`) on both sides.
+ * @returns {boolean}
+ */
+function isMainModule() {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main().catch(console.error);
 }

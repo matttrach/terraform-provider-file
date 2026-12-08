@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { fileExists, getRepoRoot, runCommand } from './utils.js';
+import { fileExists, getRepoRoot, isMainModule, makeTargetExists, resolveNodeBin, runCommand } from './utils.js';
 
 export const SUPPORTED_MODES = [
   'all',
@@ -357,7 +356,14 @@ export async function runLint({
       break;
     }
     case 'eslint':
-      result = await commandRunner('make', ['lint-scripts'], { cwd: workingDir, stdio });
+      // Prefer the repository's own `lint-scripts` target; downstream repos that do not
+      // define it get a direct ESLint run against their own config.
+      if (!fix && (await makeTargetExists('lint-scripts', { cwd: workingDir, commandRunner }))) {
+        result = await commandRunner('make', ['lint-scripts'], { cwd: workingDir, stdio });
+      } else {
+        const eslintBin = await resolveNodeBin('eslint', workingDir);
+        result = await commandRunner(eslintBin, fix ? ['--fix', '.'] : ['.'], { cwd: workingDir, stdio });
+      }
       break;
     case 'prettier':
       result = await commandRunner('prettier', fix ? ['--write', '.'] : ['--check', '.'], { cwd: workingDir, stdio });
@@ -421,7 +427,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (isMainModule(import.meta.url)) {
   main().catch((err) => {
     console.error(`❌ Fatal error in lint runner: ${err?.message || err}`);
     process.exit(1);

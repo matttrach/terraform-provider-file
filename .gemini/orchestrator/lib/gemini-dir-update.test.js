@@ -11,14 +11,23 @@ import {
   ensurePlansDir,
   ensureRootWrapper,
   formatGeminiFiles,
+  gitCheckIgnore,
+  listInstalledPaths,
   parseArgs,
+  parseProductRootsLiteral,
   pathExists,
   pruneStaleEntries,
+  removeNestedGeminiDir,
+  reportIgnoredInstalledFiles,
   resolveSourceGemini,
+  resolveTargetProductPaths,
   resolveTargetRoot,
   runInstallDependencies,
+  runTargetEslint,
   runValidation,
+  seedProductPaths,
   stripCompileDocsScript,
+  syncAgentsDir,
   updateGemini,
 } from '../gemini-dir-update.js';
 
@@ -183,15 +192,20 @@ test('gemini-dir-update unit tests', async (t) => {
       }
     }
 
-    // When cwd is inside .gemini without INIT_CWD
+    // When cwd is inside .gemini without INIT_CWD (npm sets INIT_CWD, so clear it here)
     const origCwd = process.cwd();
+    const savedInitCwd = process.env.INIT_CWD;
     try {
+      delete process.env.INIT_CWD;
       process.chdir(geminiDir);
       const resGemini = await resolveTargetRoot();
       const expectedHost = await fs.realpath(hostDir);
       assert.strictEqual(await fs.realpath(resGemini), expectedHost);
     } finally {
       process.chdir(origCwd);
+      if (savedInitCwd !== undefined) {
+        process.env.INIT_CWD = savedInitCwd;
+      }
     }
   });
 
@@ -738,6 +752,25 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.deepStrictEqual(res4.addedTargets, ['build', 'unit', 'acc', 'lint', 'fmt']);
   });
 
+  await t.test('ensureRootWrapper: keeps a wrapper restyled by downstream formatters', async () => {
+    const repoDir = path.join(tmpBase, 'wrapper-restyled');
+    await fs.mkdir(repoDir, { recursive: true });
+    const restyled = [
+      '#!/usr/bin/env node',
+      'import("./.gemini/orchestrator/gemini-dir-update.js")',
+      '    .then((m) => m.main())',
+      '    .catch((err) => {',
+      '        console.error(err);',
+      '        process.exitCode = 1;',
+      '    });',
+      '',
+    ].join('\n');
+    await fs.writeFile(path.join(repoDir, 'gemini-dir-update.js'), restyled);
+    const res = await ensureRootWrapper(repoDir, { log: () => {} });
+    assert.strictEqual(res.created, false);
+    assert.strictEqual(await fs.readFile(path.join(repoDir, 'gemini-dir-update.js'), 'utf8'), restyled);
+  });
+
   await t.test('ensureRootWrapper: creates gemini-dir-update.js at repo root and ensures mode 0755', async () => {
     const repoDir = path.join(tmpBase, 'wrapper-test');
     await fs.mkdir(repoDir, { recursive: true });
@@ -1094,5 +1127,315 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.ok(commandsRun.some((c) => c.args.some((a) => typeof a === 'string' && a.endsWith('install-sdk.js'))));
     assert.ok(commandsRun.some((c) => c.bin === 'npx' && c.args.includes('prettier')));
     assert.ok(commandsRun.some((c) => c.args.some((a) => typeof a === 'string' && a.endsWith('validate.js'))));
+  });
+
+  const makeSourceRepo = async (name) => {
+    const repo = path.join(tmpBase, name);
+    const gemini = path.join(repo, '.gemini');
+    await fs.mkdir(path.join(gemini, 'orchestrator'), { recursive: true });
+    await fs.mkdir(path.join(gemini, 'skills', 'git'), { recursive: true });
+    await fs.writeFile(path.join(gemini, 'system.md'), '# System\n');
+    await fs.writeFile(path.join(gemini, 'package.json'), '{"name":"src"}\n');
+    await fs.writeFile(path.join(gemini, 'settings.json'), '{"models":{"pro":"x"}}\n');
+    await fs.writeFile(path.join(gemini, 'skills', 'git', 'SKILL.md'), '# git\n');
+    await fs.mkdir(path.join(repo, '.agents', 'tmp'), { recursive: true });
+    await fs.symlink('../.gemini/skills', path.join(repo, '.agents', 'skills'));
+    await fs.symlink('../.gemini/system.md', path.join(repo, '.agents', 'system.md'));
+    await fs.symlink('../.gemini/node_modules/', path.join(repo, '.agents', 'node_modules'));
+    await fs.symlink('/elsewhere', path.join(repo, '.agents', 'external'));
+    return { repo, gemini };
+  };
+
+  await t.test('removeNestedGeminiDir: removes .gemini/.gemini and only reports in dry-run', async () => {
+    const targetGemini = path.join(tmpBase, 'nested-target', '.gemini');
+    await fs.mkdir(path.join(targetGemini, '.gemini', 'tmp'), { recursive: true });
+
+    const dry = await removeNestedGeminiDir(targetGemini, { dryRun: true, log: () => {} });
+    assert.strictEqual(dry.removed, true);
+    assert.strictEqual(await pathExists(path.join(targetGemini, '.gemini')), true);
+
+    const real = await removeNestedGeminiDir(targetGemini, { log: () => {} });
+    assert.strictEqual(real.removed, true);
+    assert.strictEqual(await pathExists(path.join(targetGemini, '.gemini')), false);
+
+    const none = await removeNestedGeminiDir(targetGemini, { log: () => {} });
+    assert.strictEqual(none.removed, false);
+  });
+
+  await t.test('parseProductRootsLiteral: parses single and multi-line literals', () => {
+    assert.deepStrictEqual(parseProductRootsLiteral('export const DEFAULT_PRODUCT_ROOTS = ["internal/"];'), [
+      'internal/',
+    ]);
+    assert.deepStrictEqual(
+      parseProductRootsLiteral("const DEFAULT_PRODUCT_ROOTS = [\n  'rancher/',\n  \"rancher2/\",\n  'internal/',\n];"),
+      ['rancher/', 'rancher2/', 'internal/'],
+    );
+    assert.strictEqual(parseProductRootsLiteral('const OTHER = [];'), null);
+  });
+
+  await t.test('resolveTargetProductPaths: settings, then legacy literal (tree, history), then detection', async () => {
+    const target = path.join(tmpBase, 'product-target');
+    const commitDir = path.join(target, '.gemini', 'skills', 'git', 'scripts');
+    await fs.mkdir(commitDir, { recursive: true });
+    await fs.mkdir(path.join(target, 'provider'), { recursive: true });
+    await fs.writeFile(path.join(target, 'provider', 'main.go'), 'package provider\n');
+    const noGit = async () => {
+      throw new Error('not a git repository');
+    };
+
+    // Detection fallback
+    let res = await resolveTargetProductPaths(target, { runCmd: noGit });
+    assert.deepStrictEqual(res, { paths: ['provider/'], source: 'detected' });
+
+    // Canonical working-tree literal is ignored; legacy literal from Git history wins
+    await fs.writeFile(path.join(commitDir, 'commit.js'), 'export const DEFAULT_PRODUCT_ROOTS = ["internal/"];\n');
+    const history = {
+      new1: 'export const DEFAULT_PRODUCT_ROOTS = ["internal/"];',
+      old2: 'export const DEFAULT_PRODUCT_ROOTS = ["rancher/", "rancher2/", "internal/"];',
+    };
+    const gitRunCmd = async (bin, args) => {
+      assert.strictEqual(bin, 'git');
+      if (args[0] === 'log') {
+        return { stdout: 'new1\nold2\n' };
+      }
+      return { stdout: history[args[1].split(':')[0]] };
+    };
+    res = await resolveTargetProductPaths(target, { runCmd: gitRunCmd });
+    assert.deepStrictEqual(res, { paths: ['rancher/', 'rancher2/', 'internal/'], source: 'legacy' });
+
+    // Customized working-tree literal wins over history
+    await fs.writeFile(path.join(commitDir, 'commit.js'), "const DEFAULT_PRODUCT_ROOTS = ['pkg/'];\n");
+    res = await resolveTargetProductPaths(target, { runCmd: gitRunCmd });
+    assert.deepStrictEqual(res, { paths: ['pkg/'], source: 'legacy' });
+
+    // Existing settings win over everything
+    await fs.writeFile(
+      path.join(target, '.gemini', 'settings.json'),
+      JSON.stringify({ project: { productPaths: ['custom/'] } }),
+    );
+    res = await resolveTargetProductPaths(target, { runCmd: gitRunCmd });
+    assert.deepStrictEqual(res, { paths: ['custom/'], source: 'settings' });
+  });
+
+  await t.test('seedProductPaths: writes preserved/legacy roots into installed settings only', async () => {
+    const targetGemini = path.join(tmpBase, 'seed-target', '.gemini');
+    await fs.mkdir(targetGemini, { recursive: true });
+    const settingsPath = path.join(targetGemini, 'settings.json');
+    await fs.writeFile(settingsPath, '{"models":{"pro":"x"},"project":{"name":"keep"}}\n');
+
+    const dry = await seedProductPaths(
+      targetGemini,
+      { paths: ['rancher2/'], source: 'legacy' },
+      { dryRun: true, log: () => {} },
+    );
+    assert.deepStrictEqual(dry.seeded, ['rancher2/']);
+    assert.strictEqual(JSON.parse(await fs.readFile(settingsPath, 'utf8')).project.productPaths, undefined);
+
+    await seedProductPaths(targetGemini, { paths: ['rancher2/'], source: 'legacy' }, { log: () => {} });
+    const written = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+    assert.deepStrictEqual(written.project, { name: 'keep', productPaths: ['rancher2/'] });
+    assert.deepStrictEqual(written.models, { pro: 'x' });
+
+    const detected = await seedProductPaths(targetGemini, { paths: ['other/'], source: 'detected' }, { log: () => {} });
+    assert.strictEqual(detected.seeded, null);
+    assert.deepStrictEqual(JSON.parse(await fs.readFile(settingsPath, 'utf8')).project.productPaths, ['rancher2/']);
+  });
+
+  await t.test('ensureMakefileTargets: acc delegates to an existing testacc target', async () => {
+    const target = path.join(tmpBase, 'make-testacc');
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(
+      path.join(target, 'GNUmakefile'),
+      'build:\n\tgo build\ntest:\n\tgo test\ntestacc:\n\tTF_ACC=1 go test\nlint:\n\ttrue\nfmt:\n\ttrue\n',
+    );
+    const res = await ensureMakefileTargets(target, { log: () => {} });
+    assert.deepStrictEqual(res.addedTargets, ['unit', 'acc']);
+    const content = await fs.readFile(path.join(target, 'GNUmakefile'), 'utf8');
+    assert.match(content, /^acc:\n\t@\$\(MAKE\) testacc$/m);
+    assert.doesNotMatch(content, /make acc target not configured/);
+  });
+
+  await t.test('syncAgentsDir: mirrors platform links, relinks stale ones, prunes, never clobbers', async () => {
+    const { gemini } = await makeSourceRepo('agents-source');
+    const target = path.join(tmpBase, 'agents-target');
+    await fs.mkdir(path.join(target, '.agents'), { recursive: true });
+    await fs.symlink('../.gemini/old-system.md', path.join(target, '.agents', 'system.md'));
+    await fs.symlink('../.gemini/removed', path.join(target, '.agents', 'removed'));
+    await fs.symlink('/user/own', path.join(target, '.agents', 'own-link'));
+
+    const dry = await syncAgentsDir(gemini, target, { dryRun: true, log: () => {} });
+    assert.deepStrictEqual(dry.links.sort(), ['skills', 'system.md']);
+    assert.deepStrictEqual(dry.created, ['skills']);
+    assert.deepStrictEqual(dry.updated, ['system.md']);
+    assert.deepStrictEqual(dry.pruned, ['removed']);
+    assert.strictEqual(await fs.readlink(path.join(target, '.agents', 'removed')), '../.gemini/removed');
+
+    const res = await syncAgentsDir(gemini, target, { log: () => {} });
+    assert.deepStrictEqual(res.created, ['skills']);
+    assert.strictEqual(await fs.readlink(path.join(target, '.agents', 'skills')), '../.gemini/skills');
+    assert.strictEqual(await fs.readlink(path.join(target, '.agents', 'system.md')), '../.gemini/system.md');
+    await assert.rejects(fs.lstat(path.join(target, '.agents', 'removed')));
+    await assert.rejects(fs.lstat(path.join(target, '.agents', 'node_modules')));
+    await assert.rejects(fs.lstat(path.join(target, '.agents', 'external')));
+    assert.strictEqual(await fs.readlink(path.join(target, '.agents', 'own-link')), '/user/own');
+
+    // Real files are left untouched and reported as conflicts
+    const target2 = path.join(tmpBase, 'agents-target-conflict');
+    await fs.mkdir(path.join(target2, '.agents', 'skills'), { recursive: true });
+    const res2 = await syncAgentsDir(gemini, target2, { log: () => {} });
+    assert.deepStrictEqual(res2.conflicts, ['skills']);
+    assert.deepStrictEqual(res2.created, ['system.md']);
+    assert.strictEqual((await fs.lstat(path.join(target2, '.agents', 'skills'))).isDirectory(), true);
+
+    // Missing source .agents is skipped
+    const bare = path.join(tmpBase, 'agents-bare', '.gemini');
+    await fs.mkdir(bare, { recursive: true });
+    assert.strictEqual((await syncAgentsDir(bare, target2, { log: () => {} })).skipped, true);
+  });
+
+  await t.test('listInstalledPaths: lists synced files and excludes local artifacts', async () => {
+    const { gemini } = await makeSourceRepo('installed-source');
+    await fs.mkdir(path.join(gemini, 'node_modules', 'x'), { recursive: true });
+    await fs.writeFile(path.join(gemini, 'node_modules', 'x', 'index.js'), '');
+    await fs.mkdir(path.join(gemini, '.gemini', 'tmp'), { recursive: true });
+    await fs.writeFile(path.join(gemini, '.gemini', 'tmp', 'a'), '');
+    await fs.writeFile(path.join(gemini, 'debug.log'), '');
+
+    const paths = await listInstalledPaths(gemini, ['skills']);
+    assert.ok(paths.includes('.gemini/skills/git/SKILL.md'));
+    assert.ok(paths.includes('.gemini/system.md'));
+    assert.ok(paths.includes('.agents/skills'));
+    assert.ok(!paths.some((p) => p.includes('node_modules') || p.startsWith('.gemini/.gemini') || p.endsWith('.log')));
+  });
+
+  await t.test('reportIgnoredInstalledFiles: groups ignored paths by source and skips negations', async () => {
+    const logs = [];
+    const checkIgnore = async () =>
+      [
+        '.git/info/exclude:7:.gemini/\t.gemini/skills/github-pr/scripts/create_pr.js',
+        '.git/info/exclude:7:.gemini/\t.gemini/skills/github-pr/scripts/remediate_pr.js',
+        '.gitignore:29:!.gemini/.env\t.gemini/.env',
+        '',
+      ].join('\n');
+    const res = await reportIgnoredInstalledFiles(tmpBase, ['a'], { log: (m) => logs.push(m), checkIgnore });
+    assert.strictEqual(res.checked, true);
+    assert.deepStrictEqual(
+      res.ignored.map((i) => i.path),
+      ['.gemini/skills/github-pr/scripts/create_pr.js', '.gemini/skills/github-pr/scripts/remediate_pr.js'],
+    );
+    assert.ok(logs.some((l) => l.includes('2 installed platform file(s) are ignored')));
+    assert.ok(logs.some((l) => l.includes('.git/info/exclude:7:.gemini/ -> 2 file(s)')));
+
+    const notRepo = await reportIgnoredInstalledFiles(tmpBase, ['a'], { log: () => {}, checkIgnore: async () => null });
+    assert.deepStrictEqual(notRepo, { checked: false, ignored: [] });
+  });
+
+  await t.test('gitCheckIgnore: reports paths ignored by .git/info/exclude in a real repository', async () => {
+    const repo = path.join(tmpBase, 'check-ignore-repo');
+    await fs.mkdir(repo, { recursive: true });
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    await fs.appendFile(path.join(repo, '.git', 'info', 'exclude'), '.gemini/\n');
+    const stdout = await gitCheckIgnore(repo, ['.gemini/system.md', 'main.go']);
+    assert.match(stdout, /\.git\/info\/exclude:\d+:\.gemini\/\t\.gemini\/system\.md/);
+    assert.doesNotMatch(stdout, /main\.go/);
+    assert.strictEqual(await gitCheckIgnore(path.join(tmpBase, 'agents-bare'), ['x']), null);
+  });
+
+  await t.test('runTargetEslint: runs the target eslint --fix on platform files when configured', async () => {
+    const target = path.join(tmpBase, 'eslint-target');
+    await fs.mkdir(path.join(target, 'node_modules', '.bin'), { recursive: true });
+
+    const calls = [];
+    const runCmd = async (bin, args, opts) => {
+      calls.push({ bin, args, opts });
+      return { stdout: '', stderr: '' };
+    };
+
+    // No config: skipped
+    let res = await runTargetEslint(target, { log: () => {}, runCmd });
+    assert.deepStrictEqual(res, { ran: false, skipped: true, reason: 'no-config' });
+
+    await fs.writeFile(path.join(target, 'eslint.config.js'), 'export default [];\n');
+
+    // Config without local eslint: warns and skips
+    const logs = [];
+    res = await runTargetEslint(target, { log: (m) => logs.push(m), runCmd });
+    assert.strictEqual(res.reason, 'missing-eslint');
+    assert.ok(logs.some((l) => l.includes('no local ESLint install')));
+
+    const eslintBin = path.join(target, 'node_modules', '.bin', 'eslint');
+    await fs.writeFile(eslintBin, '#!/bin/sh\n');
+    await fs.writeFile(path.join(target, 'gemini-dir-update.js'), '');
+
+    // Dry run: reports only
+    res = await runTargetEslint(target, { dryRun: true, log: () => {}, runCmd });
+    assert.strictEqual(res.reason, 'dry-run');
+    assert.strictEqual(calls.length, 0);
+
+    res = await runTargetEslint(target, { log: () => {}, runCmd });
+    assert.deepStrictEqual(res, { ran: true, skipped: false });
+    assert.strictEqual(calls[0].bin, eslintBin);
+    assert.deepStrictEqual(calls[0].args, ['--fix', '.gemini', 'gemini-dir-update.js']);
+    assert.strictEqual(calls[0].opts.cwd, target);
+
+    // Unfixable errors propagate
+    const failing = async () => {
+      const err = new Error('exit 1');
+      err.stdout = 'no-undef error';
+      throw err;
+    };
+    await assert.rejects(runTargetEslint(target, { log: () => {}, runCmd: failing }), /no-undef error/);
+  });
+
+  await t.test('updateGemini: removes nested .gemini, preserves productPaths, and links .agents', async () => {
+    const { gemini } = await makeSourceRepo('e2e-full-source');
+    const target = path.join(tmpBase, 'e2e-full-target');
+    await fs.mkdir(path.join(target, '.gemini', '.gemini', 'tmp'), { recursive: true });
+    await fs.writeFile(
+      path.join(target, '.gemini', 'settings.json'),
+      JSON.stringify({ project: { productPaths: ['rancher/', 'rancher2/'] } }),
+    );
+
+    const result = await updateGemini(
+      { source: gemini, target, skipInstall: true, skipValidation: true },
+      {
+        log: () => {},
+        runCmd: async () => ({ stdout: '', stderr: '' }),
+        checkIgnore: async () => '',
+      },
+    );
+
+    const { summary } = result;
+    assert.strictEqual(summary.nestedGeminiRemoved, true);
+    assert.strictEqual(await pathExists(path.join(target, '.gemini', '.gemini')), false);
+    assert.deepStrictEqual(summary.productPaths, ['rancher/', 'rancher2/']);
+    const settings = JSON.parse(await fs.readFile(path.join(target, '.gemini', 'settings.json'), 'utf8'));
+    assert.deepStrictEqual(settings.project.productPaths, ['rancher/', 'rancher2/']);
+    assert.deepStrictEqual(settings.models, { pro: 'x' });
+    assert.deepStrictEqual(summary.agentsLinked.sort(), ['skills', 'system.md']);
+    assert.strictEqual(await fs.readlink(path.join(target, '.agents', 'skills')), '../.gemini/skills');
+    assert.deepStrictEqual(summary.ignoredInstalledFiles, []);
+    assert.strictEqual(summary.targetEslintRan, false);
+  });
+
+  await t.test('updateGemini: dry-run reports nested .gemini and .agents without writing', async () => {
+    const { gemini } = await makeSourceRepo('e2e-dry-source');
+    const target = path.join(tmpBase, 'e2e-dry-target');
+    await fs.mkdir(path.join(target, '.gemini', '.gemini'), { recursive: true });
+
+    const result = await updateGemini(
+      { source: gemini, target, skipInstall: true, skipValidation: true, dryRun: true },
+      {
+        log: () => {},
+        runCmd: async () => ({ stdout: '', stderr: '' }),
+        checkIgnore: async () => '.git/info/exclude:1:.gemini/\t.gemini/system.md\n',
+      },
+    );
+    assert.strictEqual(result.summary.nestedGeminiRemoved, true);
+    assert.deepStrictEqual(result.summary.ignoredInstalledFiles, ['.gemini/system.md']);
+    assert.strictEqual(await pathExists(path.join(target, '.gemini', '.gemini')), true);
+    assert.strictEqual(await pathExists(path.join(target, '.agents')), false);
+    assert.strictEqual(await pathExists(path.join(target, '.gemini', 'system.md')), false);
   });
 });

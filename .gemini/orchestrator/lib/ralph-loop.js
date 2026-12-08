@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { isAbortError, runAgentSession } from './agent-runner.js';
 import { stripDiffMetadata } from './git-release.js';
 import { runQAPipeline } from './qa-runner.js';
-import { exists, getRepoRoot, loadWorkspaceSkillsContext, parseJSONFromText } from './utils.js';
+import { exists, getGeminiTmpDir, getRepoRoot, loadWorkspaceSkillsContext, parseJSONFromText } from './utils.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -196,7 +196,7 @@ export async function captureGitState({
   const maxDiffInlineChars = 50 * 1024;
   let promptDiff = diff;
   if (diff && diff.length > maxDiffInlineChars) {
-    const tmpDir = path.join(root, '.gemini/tmp');
+    const tmpDir = getGeminiTmpDir(root);
     const artifactPath = path.join(tmpDir, 'staged-review.diff');
     try {
       await fs.mkdir(tmpDir, { recursive: true });
@@ -471,7 +471,7 @@ export async function formatValidationSpillover(validationResult, repoRoot = nul
   }
 
   const root = repoRoot || (await getRepoRoot());
-  const tmpDir = path.join(root, '.gemini/tmp');
+  const tmpDir = getGeminiTmpDir(root);
 
   const spilloverField = async (val, filename) => {
     if (!val) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { fileExists, getRepoRoot, runCommand } from './utils.js';
+import { fileExists, getRepoRoot, isMainModule, runCommand } from './utils.js';
 
 export const USAGE = `
 Usage: review.js [options]
@@ -223,6 +223,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
   main();
 }

@@ -33,8 +33,9 @@ import {
   pushBranch,
   validatePushTarget,
 } from '../scripts/push.js';
+import { detectProductRoots, readConfiguredProductRoots, resolveProductRoots } from '../scripts/product-roots.js';
 import { isExcludedByAIExclude, readIgnoredFile } from '../scripts/read-ignored-file.js';
-import { stageFiles } from '../scripts/stage-files.js';
+import { parseStageArgs as parseStageFilesArgs, stageFiles } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
 import { unstageFiles } from '../scripts/unstage-files.js';
 
@@ -59,6 +60,19 @@ test('git skill - commit message validation', async (t) => {
     const res = validateCommitMessage({ message: longSubject, affectsProduct: true });
     assert.strictEqual(res.valid, false);
     assert.match(res.reason, /exceeds 70 characters/);
+  });
+
+  await t.test('names the resolved product roots in boundary errors', () => {
+    const res = validateCommitMessage({
+      message: 'feat: x',
+      affectsProduct: false,
+      productRoots: ['rancher/', 'rancher2/', 'main.go'],
+    });
+    assert.strictEqual(res.valid, false);
+    assert.match(res.reason, /outside product roots: 'rancher\/', 'rancher2\/', 'main\.go'/);
+    assert.doesNotMatch(res.reason, /internal/);
+    const generic = validateCommitMessage({ message: 'feat: x', affectsProduct: false });
+    assert.match(generic.reason, /outside the product roots/);
   });
 
   await t.test('enforces product boundary rules for non-product changes', () => {
@@ -214,155 +228,130 @@ test('git skill - stageFiles unit tests', async (t) => {
     }, /No files specified to stage/);
   });
 
-  await t.test('stages specified files when not blocked', async () => {
-    let capturedAdd = null;
-    const mockGit = {
-      revparse: async () => process.cwd(),
-      add: async (files) => {
-        capturedAdd = files;
-      },
-    };
-
-    const staged = await stageFiles({ git: mockGit, files: ['package.json'] });
-    assert.deepStrictEqual(staged, ['package.json']);
-    assert.deepStrictEqual(capturedAdd, ['package.json']);
-  });
-
-  await t.test('stages all tracked modified files when all is true', async () => {
-    let capturedAdd = null;
-    const mockGit = {
-      revparse: async () => process.cwd(),
-      raw: async (args) => {
-        assert.deepStrictEqual(args, ['-c', 'core.quotepath=false', 'ls-files', '-m', '-d']);
-        return 'package.json\n';
-      },
-      add: async (files) => {
-        capturedAdd = files;
-      },
-    };
-
-    const staged = await stageFiles({ git: mockGit, all: true });
-    assert.deepStrictEqual(staged, ['package.json']);
-    assert.deepStrictEqual(capturedAdd, ['package.json']);
-  });
-
-  await t.test('stages modified and untracked files when includeUntracked is true', async () => {
-    let capturedAdd = null;
-    const mockGit = {
-      revparse: async () => process.cwd(),
-      raw: async (args) => {
-        assert.deepStrictEqual(args, [
-          '-c',
-          'core.quotepath=false',
-          'ls-files',
-          '-m',
-          '-d',
-          '-o',
-          '--exclude-standard',
-        ]);
-        return 'package.json\nnewfile.txt\n';
-      },
-      add: async (files) => {
-        capturedAdd = files;
-      },
-    };
-
-    const staged = await stageFiles({ git: mockGit, all: true, includeUntracked: true });
-    assert.deepStrictEqual(staged, ['package.json', 'newfile.txt']);
-    assert.deepStrictEqual(capturedAdd, ['package.json', 'newfile.txt']);
-  });
-
-  await t.test('recovers from git.add failure by re-adding existing and removing missing files', async () => {
+  /**
+   * Builds a simple-git mock whose raw() records `git add` invocations separately
+   * from other raw commands. Pass `onAdd` to throw on specific add calls.
+   */
+  function makeStageGit({ root = process.cwd(), lsFiles = '', onAdd } = {}) {
     const addCalls = [];
     const rawCalls = [];
-    let firstAdd = true;
-
-    const mockGit = {
-      revparse: async () => process.cwd(),
-      add: async (files) => {
-        addCalls.push(files);
-        if (firstAdd) {
-          firstAdd = false;
-          throw new Error("fatal: pathspec 'deleted.txt' did not match any files");
-        }
-      },
+    const lsCalls = [];
+    const git = {
+      revparse: async () => root,
       raw: async (args) => {
+        if (args[0] === 'add') {
+          addCalls.push(args);
+          if (onAdd) {
+            await onAdd(args, addCalls.length);
+          }
+          return '';
+        }
+        if (args.includes('ls-files')) {
+          lsCalls.push(args);
+          return lsFiles;
+        }
         rawCalls.push(args);
         return '';
       },
     };
+    return { git, addCalls, rawCalls, lsCalls };
+  }
 
-    // '.gemini/package.json' exists in process.cwd(), 'deleted.txt' does not
-    const staged = await stageFiles({ git: mockGit, files: ['.gemini/package.json', 'deleted.txt'] });
-    assert.deepStrictEqual(staged, ['.gemini/package.json', 'deleted.txt']);
-    assert.strictEqual(addCalls.length, 2);
-    assert.deepStrictEqual(addCalls[0], ['.gemini/package.json', 'deleted.txt']);
-    assert.deepStrictEqual(addCalls[1], ['.gemini/package.json']);
-    assert.strictEqual(rawCalls.length, 1);
-    assert.deepStrictEqual(rawCalls[0], ['rm', '--ignore-unmatch', '--', 'deleted.txt']);
+  await t.test('stages specified files when not blocked', async () => {
+    const { git, addCalls } = makeStageGit();
+    const staged = await stageFiles({ git, files: ['package.json'] });
+    assert.deepStrictEqual(staged, ['package.json']);
+    assert.deepStrictEqual(addCalls, [['add', '--', 'package.json']]);
   });
 
-  await t.test('recovers from git.add failure by preserving broken symlinks as existing files', async () => {
-    const addCalls = [];
-    const rawCalls = [];
-    let firstAdd = true;
+  await t.test('passes -- before paths so dash-prefixed names are never parsed as git options', async () => {
+    const { git, addCalls } = makeStageGit();
+    await stageFiles({ git, files: ['-A', '--force', 'normal.txt'] });
+    assert.deepStrictEqual(addCalls, [['add', '--', '-A', '--force', 'normal.txt']]);
+  });
 
+  await t.test('stages all tracked modified files when all is true', async () => {
+    const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\n' });
+    const staged = await stageFiles({ git, all: true });
+    assert.deepStrictEqual(lsCalls, [['-c', 'core.quotepath=false', 'ls-files', '-m', '-d']]);
+    assert.deepStrictEqual(staged, ['package.json']);
+    assert.deepStrictEqual(addCalls, [['add', '--', 'package.json']]);
+  });
+
+  await t.test('stages modified and untracked files when includeUntracked is true', async () => {
+    const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\nnewfile.txt\n' });
+    const staged = await stageFiles({ git, all: true, includeUntracked: true });
+    assert.deepStrictEqual(lsCalls, [
+      ['-c', 'core.quotepath=false', 'ls-files', '-m', '-d', '-o', '--exclude-standard'],
+    ]);
+    assert.deepStrictEqual(staged, ['package.json', 'newfile.txt']);
+    assert.deepStrictEqual(addCalls, [['add', '--', 'package.json', 'newfile.txt']]);
+  });
+
+  await t.test('recovers from git add failure by re-adding existing and removing missing files', async () => {
+    const { git, addCalls, rawCalls } = makeStageGit({
+      onAdd: (_args, n) => {
+        if (n === 1) {
+          throw new Error("fatal: pathspec 'deleted.txt' did not match any files");
+        }
+      },
+    });
+
+    // '.gemini/package.json' exists in process.cwd(), 'deleted.txt' does not
+    const staged = await stageFiles({ git, files: ['.gemini/package.json', 'deleted.txt'] });
+    assert.deepStrictEqual(staged, ['.gemini/package.json', 'deleted.txt']);
+    assert.strictEqual(addCalls.length, 2);
+    assert.deepStrictEqual(addCalls[0], ['add', '--', '.gemini/package.json', 'deleted.txt']);
+    // The retry path must keep the `--` delimiter too.
+    assert.deepStrictEqual(addCalls[1], ['add', '--', '.gemini/package.json']);
+    assert.deepStrictEqual(rawCalls, [['rm', '--ignore-unmatch', '--', 'deleted.txt']]);
+  });
+
+  await t.test('recovers from git add failure by preserving broken symlinks as existing files', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'git-symlink-test-'));
     const brokenLinkPath = path.join(tmpDir, 'broken-link.txt');
     try {
       await fs.symlink(path.join(tmpDir, 'nonexistent-target.txt'), brokenLinkPath);
 
-      const mockGit = {
-        revparse: async () => tmpDir,
-        add: async (files) => {
-          addCalls.push(files);
-          if (firstAdd) {
-            firstAdd = false;
+      const { git, addCalls, rawCalls } = makeStageGit({
+        root: tmpDir,
+        onAdd: (_args, n) => {
+          if (n === 1) {
             throw new Error("fatal: pathspec 'missing.txt' did not match any files");
           }
         },
-        raw: async (args) => {
-          rawCalls.push(args);
-          return '';
-        },
-      };
+      });
 
-      const staged = await stageFiles({ git: mockGit, files: ['broken-link.txt', 'missing.txt'] });
+      const staged = await stageFiles({ git, files: ['broken-link.txt', 'missing.txt'] });
       assert.deepStrictEqual(staged, ['broken-link.txt', 'missing.txt']);
       assert.strictEqual(addCalls.length, 2);
-      assert.deepStrictEqual(addCalls[1], ['broken-link.txt']);
-      assert.strictEqual(rawCalls.length, 1);
-      assert.deepStrictEqual(rawCalls[0], ['rm', '--ignore-unmatch', '--', 'missing.txt']);
+      assert.deepStrictEqual(addCalls[1], ['add', '--', 'broken-link.txt']);
+      assert.deepStrictEqual(rawCalls, [['rm', '--ignore-unmatch', '--', 'missing.txt']]);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 
-  await t.test('rethrows unrelated git.add errors', async () => {
-    const mockGit = {
-      revparse: async () => process.cwd(),
-      add: async () => {
+  await t.test('rethrows unrelated git add errors', async () => {
+    const { git } = makeStageGit({
+      onAdd: () => {
         throw new Error('fatal: permission denied');
       },
-    };
+    });
 
     await assert.rejects(async () => {
-      await stageFiles({ git: mockGit, files: ['package.json'] });
+      await stageFiles({ git, files: ['package.json'] });
     }, /fatal: permission denied/);
   });
 
   await t.test('rethrows non-ENOENT lstat errors during recovery path', async () => {
-    let firstAdd = true;
-    const mockGit = {
-      revparse: async () => process.cwd(),
-      add: async () => {
-        if (firstAdd) {
-          firstAdd = false;
+    const { git } = makeStageGit({
+      onAdd: (_args, n) => {
+        if (n === 1) {
           throw new Error("fatal: pathspec 'inaccessible.txt' did not match any files");
         }
       },
-      raw: async () => '',
-    };
+    });
 
     const origLstat = fs.lstat;
     try {
@@ -374,13 +363,33 @@ test('git skill - stageFiles unit tests', async (t) => {
 
       await assert.rejects(
         async () => {
-          await stageFiles({ git: mockGit, files: ['inaccessible.txt'] });
+          await stageFiles({ git, files: ['inaccessible.txt'] });
         },
         (err) => err.code === 'EACCES',
       );
     } finally {
       fs.lstat = origLstat;
     }
+  });
+
+  await t.test('parseStageFilesArgs treats everything after -- as a path', () => {
+    assert.deepStrictEqual(parseStageFilesArgs(['a.txt', 'b.txt']), {
+      all: false,
+      includeUntracked: false,
+      files: ['a.txt', 'b.txt'],
+    });
+    assert.deepStrictEqual(parseStageFilesArgs(['--all']), { all: true, includeUntracked: false, files: [] });
+    assert.deepStrictEqual(parseStageFilesArgs(['-A', '-u']), { all: true, includeUntracked: true, files: [] });
+    assert.deepStrictEqual(parseStageFilesArgs(['--', '-A', '--include-untracked', '-weird.txt']), {
+      all: false,
+      includeUntracked: false,
+      files: ['-A', '--include-untracked', '-weird.txt'],
+    });
+    assert.deepStrictEqual(parseStageFilesArgs(['-u', 'x.txt', '--', '-y.txt']), {
+      all: false,
+      includeUntracked: true,
+      files: ['x.txt', '-y.txt'],
+    });
   });
 });
 
@@ -1611,6 +1620,54 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
     assert.strictEqual(fileAffectsProduct('src/index.ts', ['src/']), true);
     assert.strictEqual(fileAffectsProduct('custom/app.py', ['custom/']), true);
     assert.strictEqual(fileAffectsProduct('other/app.py', ['custom/']), false);
+  });
+
+  await t.test('resolveProductRoots prefers settings, then detection, then defaults', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'product-roots-'));
+    try {
+      // Empty repo -> defaults.
+      assert.deepStrictEqual(resolveProductRoots(tmp), { roots: DEFAULT_PRODUCT_ROOTS, source: 'default' });
+
+      // rancher2-like layout: Go code in rancher2/, plus non-product dirs that also contain Go.
+      await fs.mkdir(path.join(tmp, 'rancher2', 'nested'), { recursive: true });
+      await fs.writeFile(path.join(tmp, 'rancher2', 'nested', 'resource.go'), 'package rancher2\n');
+      await fs.mkdir(path.join(tmp, 'examples'), { recursive: true });
+      await fs.writeFile(path.join(tmp, 'examples', 'main.go'), 'package main\n');
+      await fs.mkdir(path.join(tmp, 'docs'), { recursive: true });
+      await fs.writeFile(path.join(tmp, 'docs', 'index.md'), '# docs\n');
+      await fs.mkdir(path.join(tmp, '.hidden'), { recursive: true });
+      await fs.writeFile(path.join(tmp, '.hidden', 'x.go'), 'package x\n');
+      assert.deepStrictEqual(detectProductRoots(tmp), ['rancher2/']);
+      assert.deepStrictEqual(resolveProductRoots(tmp), { roots: ['rancher2/'], source: 'detected' });
+      assert.deepStrictEqual(await getProductRoots(tmp), ['rancher2/']);
+
+      // Root-level Go sources (e.g. a provider main.go) are product files matched exactly.
+      await fs.writeFile(path.join(tmp, 'main.go'), 'package main\n');
+      assert.deepStrictEqual(detectProductRoots(tmp), ['main.go', 'rancher2/']);
+      assert.strictEqual(fileAffectsProduct('main.go', detectProductRoots(tmp)), true);
+      assert.strictEqual(fileAffectsProduct('./main.go', detectProductRoots(tmp)), true);
+      assert.strictEqual(fileAffectsProduct('main.go.bak', detectProductRoots(tmp)), false);
+      assert.strictEqual(fileAffectsProduct('examples/main.go', detectProductRoots(tmp)), false);
+      await fs.rm(path.join(tmp, 'main.go'));
+
+      // Configured project.productPaths wins over detection.
+      await fs.mkdir(path.join(tmp, '.gemini'), { recursive: true });
+      const configured = ['rancher/', 'rancher2/', 'internal/'];
+      await fs.writeFile(
+        path.join(tmp, '.gemini', 'settings.json'),
+        JSON.stringify({ project: { productPaths: configured } }),
+      );
+      assert.deepStrictEqual(readConfiguredProductRoots(tmp), configured);
+      assert.deepStrictEqual(resolveProductRoots(tmp), { roots: configured, source: 'settings' });
+      assert.strictEqual(fileAffectsProduct('rancher/client.go', await getProductRoots(tmp)), true);
+
+      // Invalid settings values are ignored in favour of detection.
+      await fs.writeFile(path.join(tmp, '.gemini', 'settings.json'), JSON.stringify({ project: { productPaths: [] } }));
+      assert.strictEqual(readConfiguredProductRoots(tmp), null);
+      assert.strictEqual(resolveProductRoots(tmp).source, 'detected');
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 
   await t.test('validateCommitTitle aliases validateCommitMessage cleanly', () => {
