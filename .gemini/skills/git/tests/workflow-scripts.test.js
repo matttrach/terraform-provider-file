@@ -1,0 +1,442 @@
+import assert from 'node:assert';
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { simpleGit } from 'simple-git';
+import { diffRefs, fetchRemote, formatFetchResult, parseFetchArgs } from '../scripts/fetch.js';
+import {
+  abortRebase,
+  continueRebase,
+  formatRebaseResult,
+  parseRebaseArgs,
+  rebaseStatus,
+  startRebase,
+} from '../scripts/rebase.js';
+import { isProtectedBranch, parseRenameArgs, renameBranch } from '../scripts/rename-branch.js';
+import { formatStatus, getStatus, parsePorcelainV2, parseStatusArgs } from '../scripts/status.js';
+
+// Real-repository tests for status.js, fetch.js, rename-branch.js, and rebase.js. Every
+// repository lives under os.tmpdir() with a local identity and signing disabled.
+
+const execFileAsync = promisify(execFile);
+const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts');
+const runGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+
+async function makeTmp(prefix) {
+  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
+}
+
+function configureRepo(dir) {
+  runGit(dir, 'config', 'user.name', 'Test');
+  runGit(dir, 'config', 'user.email', 'test@example.com');
+  runGit(dir, 'config', 'commit.gpgsign', 'false');
+}
+
+async function makeRepo(branch = 'feature') {
+  const dir = await makeTmp('git-workflow-');
+  runGit(dir, 'init', '-q', '-b', branch);
+  configureRepo(dir);
+  return dir;
+}
+
+async function commitFile(dir, file, content, message) {
+  await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+  await fs.writeFile(path.join(dir, file), content);
+  runGit(dir, 'add', '--', file);
+  runGit(dir, 'commit', '-q', '--no-gpg-sign', '-m', message);
+}
+
+/** A bare "origin" with one commit on main, and a clone of it. */
+async function makeClonedRepo() {
+  const root = await makeTmp('git-workflow-remote-');
+  const bare = path.join(root, 'origin.git');
+  runGit(root, 'init', '-q', '--bare', '-b', 'main', bare);
+  const seed = path.join(root, 'seed');
+  runGit(root, 'clone', '-q', bare, seed);
+  configureRepo(seed);
+  await commitFile(seed, 'a.txt', 'one\n', 'base');
+  runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
+  const clone = path.join(root, 'clone');
+  runGit(root, 'clone', '-q', bare, clone);
+  configureRepo(clone);
+  return { root, bare, seed, clone };
+}
+
+test('git skill - status.js', async (t) => {
+  await t.test('parsePorcelainV2 reads branch, upstream, entries, renames, conflicts, and stashes', () => {
+    const raw = [
+      '# branch.oid 0123456789abcdef',
+      '# branch.head feature',
+      '# branch.upstream origin/feature',
+      '# branch.ab +2 -1',
+      '# stash 3',
+      '1 M. N... 100644 100644 100644 aaa bbb staged.txt',
+      '1 .M N... 100644 100644 100644 aaa bbb dir/with space.txt',
+      '2 R. N... 100644 100644 100644 aaa bbb R100 new.txt',
+      'old.txt',
+      'u UU N... 100644 100644 100644 100644 a b c conflict.txt',
+      '? untracked.txt',
+      '',
+    ].join('\0');
+    const status = parsePorcelainV2(raw);
+    assert.strictEqual(status.branch, 'feature');
+    assert.strictEqual(status.upstream, 'origin/feature');
+    assert.strictEqual(status.ahead, 2);
+    assert.strictEqual(status.behind, 1);
+    assert.strictEqual(status.stashes, 3);
+    assert.deepStrictEqual(
+      status.staged.map((e) => [e.code, e.path, e.from]),
+      [
+        ['M.', 'staged.txt', undefined],
+        ['R.', 'new.txt', 'old.txt'],
+      ],
+    );
+    assert.deepStrictEqual(
+      status.unstaged.map((e) => e.path),
+      ['dir/with space.txt'],
+    );
+    assert.deepStrictEqual(status.conflicted, [{ code: 'UU', path: 'conflict.txt' }]);
+    assert.deepStrictEqual(status.untracked, ['untracked.txt']);
+    assert.strictEqual(status.clean, false);
+    const text = formatStatus({ ...status, inProgress: [] });
+    assert.match(text, /On branch feature/);
+    assert.match(text, /Upstream: origin\/feature \(ahead 2, behind 1/);
+    assert.match(text, /R {2}renamed\s+old\.txt -> new\.txt/);
+    assert.match(text, /Conflicted \(1\):/);
+    assert.match(text, /Stashes: 3/);
+  });
+
+  await t.test('parsePorcelainV2 handles a detached HEAD and an unborn branch', () => {
+    const detached = parsePorcelainV2('# branch.oid abc\0# branch.head (detached)\0');
+    assert.strictEqual(detached.branch, null);
+    assert.match(formatStatus({ ...detached, inProgress: [] }), /HEAD detached at abc/);
+    const unborn = parsePorcelainV2('# branch.oid (initial)\0# branch.head main\0');
+    assert.strictEqual(unborn.commit, null);
+    assert.strictEqual(unborn.clean, true);
+    assert.match(formatStatus({ ...unborn, inProgress: [] }), /No commits yet\.[\s\S]*Working tree clean\./);
+  });
+
+  await t.test('parseStatusArgs rejects unknown options and arguments', () => {
+    assert.deepStrictEqual(parseStatusArgs(['--json']), { help: false, json: true });
+    assert.throws(() => parseStatusArgs(['-s']), /Unknown option: -s/);
+    assert.throws(() => parseStatusArgs(['x']), /Unexpected argument: x/);
+  });
+
+  await t.test('getStatus reports a real repository, including a stopped rebase', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+      await fs.writeFile(path.join(dir, 'new.txt'), 'x');
+      const git = simpleGit(dir);
+      let status = await getStatus({ git });
+      assert.strictEqual(status.branch, 'feature');
+      assert.deepStrictEqual(status.untracked, ['new.txt']);
+      assert.deepStrictEqual(status.inProgress, []);
+      await fs.rm(path.join(dir, 'new.txt'));
+
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+      assert.throws(() => runGit(dir, 'rebase', 'side'), /conflict/i);
+      status = await getStatus({ git });
+      assert.strictEqual(status.inProgress[0].type, 'rebase');
+      assert.strictEqual(status.inProgress[0].branch, 'feature');
+      assert.deepStrictEqual(
+        status.conflicted.map((c) => c.path),
+        ['f.txt'],
+      );
+      assert.match(formatStatus(status), /In progress: rebase of 'feature'.*rebase\.js --continue/);
+
+      const { stdout } = await execFileAsync('node', [path.join(SCRIPTS, 'status.js'), '--json'], { cwd: dir });
+      assert.strictEqual(JSON.parse(stdout).inProgress[0].type, 'rebase');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test('git skill - fetch.js', async (t) => {
+  await t.test('parseFetchArgs takes a remote and branches and rejects refspecs', () => {
+    assert.deepStrictEqual(parseFetchArgs([]), { help: false, json: false, all: false, prune: false, branches: [] });
+    const parsed = parseFetchArgs(['origin', 'fix/a', 'fix/b', '--prune']);
+    assert.strictEqual(parsed.remote, 'origin');
+    assert.deepStrictEqual(parsed.branches, ['fix/a', 'fix/b']);
+    assert.strictEqual(parsed.prune, true);
+    assert.throws(() => parseFetchArgs(['origin', 'main:main']), /refspecs/);
+    assert.throws(() => parseFetchArgs(['origin', '+main']), /refspecs/);
+    assert.throws(() => parseFetchArgs(['--all', 'origin']), /--all/);
+    assert.throws(() => parseFetchArgs(['--depth=1']), /Unknown option/);
+    assert.throws(() => parseFetchArgs(['-x']), /Unknown option/);
+  });
+
+  await t.test('diffRefs reports new, updated, deleted, and requested-but-unchanged refs', () => {
+    const before = new Map([
+      ['origin/a', '1'],
+      ['origin/b', '2'],
+      ['origin/c', '3'],
+    ]);
+    const after = new Map([
+      ['origin/a', '1'],
+      ['origin/b', '9'],
+      ['origin/d', '4'],
+    ]);
+    assert.deepStrictEqual(diffRefs(before, after, ['origin/a']), [
+      { ref: 'origin/a', change: 'unchanged', to: '1' },
+      { ref: 'origin/b', change: 'updated', from: '2', to: '9' },
+      { ref: 'origin/c', change: 'deleted', from: '3' },
+      { ref: 'origin/d', change: 'new', to: '4' },
+    ]);
+  });
+
+  await t.test('fetches a remote or one branch and reports what moved', async () => {
+    const { root, seed, clone } = await makeClonedRepo();
+    try {
+      const git = simpleGit(clone);
+      let result = await fetchRemote({ git });
+      assert.deepStrictEqual(result.changes, []);
+      assert.match(formatFetchResult(result), /already up to date/);
+
+      await commitFile(seed, 'a.txt', 'two\n', 'second');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:main', 'HEAD:refs/heads/fix/x');
+      result = await fetchRemote({ git, remote: 'origin', branches: ['fix/x'] });
+      assert.deepStrictEqual(
+        result.changes.map((c) => [c.ref, c.change]),
+        [['origin/fix/x', 'new']],
+      );
+      result = await fetchRemote({ git });
+      assert.deepStrictEqual(
+        result.changes.map((c) => [c.ref, c.change]),
+        [['origin/main', 'updated']],
+      );
+
+      runGit(seed, 'push', '-q', 'origin', ':fix/x');
+      result = await fetchRemote({ git, prune: true });
+      assert.deepStrictEqual(
+        result.changes.map((c) => [c.ref, c.change]),
+        [['origin/fix/x', 'deleted']],
+      );
+
+      await assert.rejects(fetchRemote({ git, remote: 'nope' }), /Remote 'nope' is not configured/);
+      await assert.rejects(fetchRemote({ git, branches: ['missing'] }), /does not exist on 'origin'/);
+      await assert.rejects(fetchRemote({ git, branches: ['a:b'] }), /refspecs/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test('git skill - rename-branch.js', async (t) => {
+  await t.test('parseRenameArgs mirrors git branch -m positionals', () => {
+    assert.deepStrictEqual(parseRenameArgs(['new']), { help: false, newName: 'new' });
+    assert.deepStrictEqual(parseRenameArgs(['old', 'new']), { help: false, oldName: 'old', newName: 'new' });
+    assert.throws(() => parseRenameArgs([]), /new branch name is required/);
+    assert.throws(() => parseRenameArgs(['a', 'b', 'c']), /Unexpected argument: c/);
+    assert.throws(() => parseRenameArgs(['-M', 'x']), /Unknown option: -M/);
+  });
+
+  await t.test('isProtectedBranch covers main, master, and the default branch', () => {
+    assert.strictEqual(isProtectedBranch('main', null), true);
+    assert.strictEqual(isProtectedBranch('Master', null), true);
+    assert.strictEqual(isProtectedBranch('develop', 'develop'), true);
+    assert.strictEqual(isProtectedBranch('fix/x', 'main'), false);
+  });
+
+  await t.test('renames the current or a named branch and never overwrites', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'a.txt', 'a\n', 'base');
+      runGit(dir, 'branch', 'other');
+      runGit(dir, 'branch', 'main');
+      const git = simpleGit(dir);
+
+      const current = await renameBranch({ git, newName: 'feature-2' });
+      assert.deepStrictEqual(current, { oldName: 'feature', newName: 'feature-2', upstream: null, current: true });
+      assert.strictEqual(runGit(dir, 'branch', '--show-current').trim(), 'feature-2');
+
+      const named = await renameBranch({ git, oldName: 'other', newName: 'other-2' });
+      assert.strictEqual(named.current, false);
+
+      await assert.rejects(renameBranch({ git, newName: 'other-2' }), /already exists/);
+      await assert.rejects(renameBranch({ git, oldName: 'main', newName: 'x' }), /protected branch 'main'/);
+      await assert.rejects(renameBranch({ git, newName: 'master' }), /protected name 'master'/);
+      await assert.rejects(renameBranch({ git, oldName: 'nope', newName: 'x' }), /does not exist/);
+      await assert.rejects(renameBranch({ git, newName: 'bad..name' }), /Invalid branch name/);
+      await assert.rejects(renameBranch({ git, newName: 'a:b' }), /refspecs/);
+
+      runGit(dir, 'switch', '-q', '--detach');
+      await assert.rejects(renameBranch({ git, newName: 'x' }), /HEAD is detached/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('CLI reports the upstream that still points at the old name', async () => {
+    const { root, clone } = await makeClonedRepo();
+    try {
+      runGit(clone, 'switch', '-q', '-c', 'fix/old', '--track', 'origin/main');
+      const { stdout } = await execFileAsync('node', [path.join(SCRIPTS, 'rename-branch.js'), 'fix/new'], {
+        cwd: clone,
+      });
+      assert.match(stdout, /Renamed branch 'fix\/old' to 'fix\/new'/);
+      assert.match(stdout, /still tracks 'origin\/main'.*push\.js -u/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test('git skill - rebase.js', async (t) => {
+  await t.test('parseRebaseArgs requires one action or one ref', () => {
+    assert.deepStrictEqual(parseRebaseArgs(['origin/main', '--fetch']), {
+      help: false,
+      json: false,
+      action: 'start',
+      fetch: true,
+      onto: 'origin/main',
+    });
+    assert.strictEqual(parseRebaseArgs(['--continue']).action, 'continue');
+    assert.strictEqual(parseRebaseArgs(['--status', '--json']).json, true);
+    assert.throws(() => parseRebaseArgs([]), /rebase onto/);
+    assert.throws(() => parseRebaseArgs(['a', 'b']), /Unexpected argument: b/);
+    assert.throws(() => parseRebaseArgs(['--continue', '--abort']), /Only one of/);
+    assert.throws(() => parseRebaseArgs(['--continue', 'main']), /Unexpected argument: main/);
+    assert.throws(() => parseRebaseArgs(['--abort', '--fetch']), /--fetch only applies/);
+    assert.throws(() => parseRebaseArgs(['-i', 'main']), /interactive rebase is not supported/);
+  });
+
+  /** feature and side both change f.txt after `base`, so rebasing feature onto side conflicts. */
+  async function makeDivergedRepo({ conflict = true } = {}) {
+    const dir = await makeRepo();
+    await commitFile(dir, 'f.txt', 'base\n', 'base');
+    runGit(dir, 'branch', 'side');
+    await commitFile(dir, conflict ? 'f.txt' : 'g.txt', 'feature\n', 'feature change');
+    runGit(dir, 'switch', '-q', 'side');
+    await commitFile(dir, 'f.txt', 'side\n', 'side change');
+    runGit(dir, 'switch', '-q', 'feature');
+    return dir;
+  }
+
+  await t.test('rebases cleanly and reports the commits on top', async () => {
+    const dir = await makeDivergedRepo({ conflict: false });
+    try {
+      const result = await startRebase({ onto: 'side', cwd: dir });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(result.ahead, 1);
+      assert.match(
+        formatRebaseResult(result),
+        /Rebase complete onto 'side' \(1 commit\(s\) on top\)[\s\S]*push\.js -f/,
+      );
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1', 'HEAD~1').trim(), 'side change');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('stops on conflicts, refuses --continue until resolved, then continues without an editor', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      // A failing editor proves that --continue never opens one.
+      const editor = process.env.GIT_EDITOR;
+      let result = await startRebase({ onto: 'side', cwd: dir });
+      assert.strictEqual(result.status, 'conflict');
+      assert.deepStrictEqual(result.conflicts, ['f.txt']);
+      assert.match(formatRebaseResult(result), /Conflicted files \(1\):\n {2}f\.txt[\s\S]*rebase\.js --continue/);
+      assert.strictEqual((await rebaseStatus({ cwd: dir })).status, 'conflict');
+
+      result = await continueRebase({ cwd: dir });
+      assert.strictEqual(result.status, 'conflict');
+      assert.match(result.output, /not resolved/);
+
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      runGit(dir, 'add', 'f.txt');
+      process.env.GIT_EDITOR = 'false';
+      try {
+        result = await continueRebase({ cwd: dir });
+      } finally {
+        if (editor === undefined) {
+          delete process.env.GIT_EDITOR;
+        } else {
+          process.env.GIT_EDITOR = editor;
+        }
+      }
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual((await rebaseStatus({ cwd: dir })).status, 'idle');
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'feature change');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('aborts a stopped rebase and restores the branch', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      const before = runGit(dir, 'rev-parse', 'HEAD').trim();
+      await startRebase({ onto: 'side', cwd: dir });
+      const result = await abortRebase({ cwd: dir });
+      assert.strictEqual(result.status, 'aborted');
+      assert.match(formatRebaseResult(result), /back where it was/);
+      assert.strictEqual(runGit(dir, 'rev-parse', 'HEAD').trim(), before);
+      await assert.rejects(abortRebase({ cwd: dir }), /No rebase is in progress/);
+      await assert.rejects(continueRebase({ cwd: dir }), /No rebase is in progress/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('refuses protected branches, dirty trees, unknown refs, and a second rebase', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      await fs.writeFile(path.join(dir, 'f.txt'), 'dirty\n');
+      await assert.rejects(startRebase({ onto: 'side', cwd: dir }), /uncommitted changes/);
+      runGit(dir, 'checkout', '-q', '--', 'f.txt');
+      await assert.rejects(startRebase({ onto: 'nope', cwd: dir }), /Unknown branch or ref 'nope'/);
+      await assert.rejects(startRebase({ onto: '--root', cwd: dir }), /Invalid ref/);
+      await assert.rejects(startRebase({ onto: 'side', fetch: true, cwd: dir }), /--fetch needs a remote-tracking ref/);
+
+      await startRebase({ onto: 'side', cwd: dir });
+      await assert.rejects(startRebase({ onto: 'side', cwd: dir }), /already in progress/);
+      await abortRebase({ cwd: dir });
+
+      runGit(dir, 'switch', '-q', '-c', 'main');
+      await assert.rejects(startRebase({ onto: 'side', cwd: dir }), /protected branch 'main'/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('--fetch updates the remote-tracking ref before rebasing; the CLI exits 1 on conflict', async () => {
+    const { root, seed, clone } = await makeClonedRepo();
+    try {
+      runGit(clone, 'switch', '-q', '-c', 'fix/x');
+      await commitFile(clone, 'b.txt', 'b\n', 'fix change');
+      await commitFile(seed, 'a.txt', 'two\n', 'upstream change');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
+
+      const result = await startRebase({ onto: 'origin/main', fetch: true, cwd: clone });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(clone, 'log', '--format=%s', '-1', 'HEAD~1').trim(), 'upstream change');
+
+      await commitFile(clone, 'a.txt', 'mine\n', 'conflicting change');
+      await commitFile(seed, 'a.txt', 'theirs\n', 'upstream conflict');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
+      await assert.rejects(
+        execFileAsync('node', [path.join(SCRIPTS, 'rebase.js'), 'origin/main', '--fetch'], { cwd: clone }),
+        (err) => {
+          assert.strictEqual(err.code, 1);
+          assert.match(err.stdout, /stopped[\s\S]*a\.txt/);
+          return true;
+        },
+      );
+      const { stdout } = await execFileAsync('node', [path.join(SCRIPTS, 'rebase.js'), '--abort'], { cwd: clone });
+      assert.match(stdout, /Rebase aborted/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});

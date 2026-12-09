@@ -1,0 +1,250 @@
+#!/usr/bin/env node
+import { simpleGit } from 'simple-git';
+import { isMainModule } from './is-main-module.js';
+import { assertPlainBranchName } from './push.js';
+
+/**
+ * @typedef {object} RefChange
+ * @property {string} ref Remote-tracking ref without the `refs/remotes/` prefix, e.g. `origin/main`.
+ * @property {'new'|'updated'|'deleted'|'unchanged'} change
+ * @property {string} [from] Previous commit.
+ * @property {string} [to] New commit.
+ */
+
+/**
+ * Validates fetch options. Branches must be plain branch names: a refspec (`src:dst`, `+src`)
+ * would write to arbitrary local refs, which is what the command hook blocks for raw git.
+ * @param {{remote?: string, branches?: Array<string>, all?: boolean}} options
+ */
+export function validateFetchOptions({ remote, branches = [], all = false }) {
+  if (all && (remote || branches.length > 0)) {
+    throw new Error('--all fetches every remote and cannot be combined with a remote or branch.');
+  }
+  if (remote !== undefined && (!remote || remote.startsWith('-') || /[\s:]/.test(remote))) {
+    throw new Error(`Invalid remote name '${remote}'.`);
+  }
+  for (const branch of branches) {
+    assertPlainBranchName(branch);
+  }
+}
+
+/**
+ * Lists remote-tracking refs and their commits.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {Array<string>} remotes
+ * @returns {Promise<Map<string, string>>}
+ */
+async function listRemoteRefs(git, remotes) {
+  const raw = await git.raw([
+    'for-each-ref',
+    '--format=%(objectname) %(refname) %(symref)',
+    ...remotes.map((r) => `refs/remotes/${r}/`),
+  ]);
+  const refs = new Map();
+  for (const line of raw.split('\n')) {
+    const [sha, refname, symref] = line.split(' ');
+    // Skip symbolic refs such as origin/HEAD; they mirror another branch.
+    if (sha && refname && !symref) {
+      refs.set(refname.replace(/^refs\/remotes\//, ''), sha);
+    }
+  }
+  return refs;
+}
+
+/**
+ * Compares remote-tracking refs before and after a fetch.
+ * @param {Map<string, string>} before
+ * @param {Map<string, string>} after
+ * @param {Array<string>} [requested] Refs that were asked for explicitly; reported even if unchanged.
+ * @returns {Array<RefChange>}
+ */
+export function diffRefs(before, after, requested = []) {
+  const changes = [];
+  for (const [ref, to] of after) {
+    const from = before.get(ref);
+    if (!from) {
+      changes.push({ ref, change: 'new', to });
+    } else if (from !== to) {
+      changes.push({ ref, change: 'updated', from, to });
+    } else if (requested.includes(ref)) {
+      changes.push({ ref, change: 'unchanged', to });
+    }
+  }
+  for (const [ref, from] of before) {
+    if (!after.has(ref)) {
+      changes.push({ ref, change: 'deleted', from });
+    }
+  }
+  return changes.sort((a, b) => a.ref.localeCompare(b.ref));
+}
+
+/**
+ * Fetches from a remote (default `origin`) or from every remote, updating remote-tracking
+ * branches only. Local branches and the working tree are never touched.
+ * @param {object} [params]
+ * @param {import('simple-git').SimpleGit} [params.git]
+ * @param {string} [params.remote] Remote to fetch from (default: origin).
+ * @param {Array<string>} [params.branches] Branches to fetch (default: all branches of the remote).
+ * @param {boolean} [params.all] Fetch every configured remote.
+ * @param {boolean} [params.prune] Delete remote-tracking branches that no longer exist on the remote.
+ * @returns {Promise<{remotes: Array<string>, changes: Array<RefChange>}>}
+ */
+export async function fetchRemote({ git = simpleGit(), remote, branches = [], all = false, prune = false } = {}) {
+  validateFetchOptions({ remote, branches, all });
+  const configured = (await git.getRemotes()).map((r) => r.name);
+  if (configured.length === 0) {
+    throw new Error('No git remotes are configured.');
+  }
+  const target = remote ?? 'origin';
+  if (!all && !configured.includes(target)) {
+    throw new Error(`Remote '${target}' is not configured. Configured remotes: ${configured.join(', ')}.`);
+  }
+  const remotes = all ? configured : [target];
+
+  const before = await listRemoteRefs(git, remotes);
+  const args = ['fetch'];
+  if (prune) {
+    args.push('--prune');
+  }
+  if (all) {
+    args.push('--all');
+  } else {
+    args.push(target, ...branches);
+  }
+  try {
+    await git.raw(args);
+  } catch (err) {
+    const message = String(err?.message || err).trim();
+    if (/couldn't find remote ref/i.test(message)) {
+      throw new Error(
+        `${message}\nThe branch does not exist on '${target}'. Check the name (find_pr.js shows a PR's head branch).`,
+        { cause: err },
+      );
+    }
+    throw err;
+  }
+  const after = await listRemoteRefs(git, remotes);
+  const requested = branches.map((b) => `${target}/${b}`);
+  return { remotes, changes: diffRefs(before, after, requested) };
+}
+
+/**
+ * Formats fetch results as human-readable text.
+ * @param {{remotes: Array<string>, changes: Array<RefChange>}} result
+ * @returns {string}
+ */
+export function formatFetchResult({ remotes, changes }) {
+  const lines = [`✅ Fetched ${remotes.join(', ')}.`];
+  const moved = changes.filter((c) => c.change !== 'unchanged');
+  if (moved.length === 0) {
+    lines.push('Remote-tracking branches were already up to date.');
+  }
+  for (const c of changes) {
+    if (c.change === 'new') {
+      lines.push(`  new        ${c.ref} -> ${c.to.slice(0, 12)}`);
+    } else if (c.change === 'updated') {
+      lines.push(`  updated    ${c.ref} ${c.from.slice(0, 12)}..${c.to.slice(0, 12)}`);
+    } else if (c.change === 'deleted') {
+      lines.push(`  deleted    ${c.ref} (was ${c.from.slice(0, 12)})`);
+    } else {
+      lines.push(`  unchanged  ${c.ref} at ${c.to.slice(0, 12)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Parses CLI arguments for fetch.js.
+ * @param {Array<string>} [args]
+ * @returns {{help: boolean, json: boolean, all: boolean, prune: boolean, remote?: string, branches: Array<string>}}
+ */
+export function parseFetchArgs(args = []) {
+  const options = { help: false, json: false, all: false, prune: false, branches: [] };
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg === '-h' || arg === '--help') {
+      options.help = true;
+      return options;
+    }
+    if (arg === '--json') {
+      options.json = true;
+    } else if (arg === '--all') {
+      options.all = true;
+    } else if (arg === '-p' || arg === '--prune') {
+      options.prune = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  if (positionals.length > 0) {
+    options.remote = positionals[0];
+    options.branches = positionals.slice(1);
+  }
+  validateFetchOptions(options);
+  return options;
+}
+
+/**
+ * Prints help and usage information.
+ */
+export function printHelp() {
+  console.log(`Usage: fetch.js [remote] [branch...] [--prune] [--json]
+       fetch.js --all [--prune] [--json]
+
+Downloads commits from a remote and updates its remote-tracking branches (for example
+origin/main). Local branches and the working tree are never changed. Prints which
+remote-tracking branches are new, updated, or deleted. Use it instead of 'git fetch'.
+
+Arguments:
+  remote          Remote to fetch from (default: origin)
+  branch          Only fetch these branches. Plain branch names only; refspecs such as
+                  'main:main' or '+main' are rejected
+
+Options:
+      --all       Fetch every configured remote
+  -p, --prune     Delete remote-tracking branches that no longer exist on the remote
+      --json      Output the result as JSON
+  -h, --help      Show this help message
+
+Examples:
+  node ./scripts/fetch.js
+  node ./scripts/fetch.js origin fix/my-branch
+  node ./scripts/fetch.js upstream main
+  node ./scripts/fetch.js --all --prune
+
+To update a local branch afterwards, rebase it onto the fetched ref with rebase.js.
+`);
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseFetchArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}\nRun with --help for usage.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (options.help) {
+    printHelp();
+    return;
+  }
+  const { json, ...fetchOptions } = options;
+  delete fetchOptions.help;
+  const result = await fetchRemote(fetchOptions);
+  console.log(json ? JSON.stringify(result, null, 2) : formatFetchResult(result));
+}
+
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`❌ Error: ${String(err?.message || err).trim()}`);
+    process.exitCode = 1;
+  });
+}

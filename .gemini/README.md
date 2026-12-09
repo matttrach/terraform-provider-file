@@ -145,6 +145,17 @@ node .gemini/skills/code-validation/scripts/format.js all
 ### Running Git Operations
 
 ```bash
+# Repository status: branch, ahead/behind, rebase in progress, conflicted/staged/unstaged files
+node .gemini/skills/git/scripts/status.js
+
+# Fetch, then rebase onto a remote branch without an editor; resolve, stage, continue
+node .gemini/skills/git/scripts/fetch.js origin main
+node .gemini/skills/git/scripts/rebase.js origin/main --fetch
+node .gemini/skills/git/scripts/rebase.js --continue
+
+# Rename the current branch (never overwrites an existing branch)
+node .gemini/skills/git/scripts/rename-branch.js <new-name>
+
 # Branch creation synced with canonical upstream
 node .gemini/skills/git/scripts/create-branch.js <branch-name>
 
@@ -154,6 +165,11 @@ node .gemini/skills/git/scripts/commit.js -m "feat: descriptive title"
 # Search commit history by message, code change (-S/-G), author, date, or path
 node .gemini/skills/git/scripts/search_commits.js -i "install-sdk"
 node .gemini/skills/git/scripts/search_commits.js -S parseCommitLogOptions --files
+# Show the matching changed lines with context (instead of git log -p | grep -C 2)
+node .gemini/skills/git/scripts/search_commits.js -S parseCommitLogOptions --show-matches -C 2
+
+# View a pull request and its changed files (instead of gh pr view)
+node .gemini/skills/github-pr/scripts/view_pr.js 123 --files
 ```
 
 ### Running Codebase Search Operations

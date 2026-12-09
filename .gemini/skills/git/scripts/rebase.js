@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { simpleGit } from 'simple-git';
+import { isMainModule } from './is-main-module.js';
+import { assertPlainBranchName } from './push.js';
+import { getDefaultBranch, isProtectedBranch } from './rename-branch.js';
+import { getInProgressOperations } from './status.js';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Runs a history-changing git command without ever opening an editor. `git rebase --continue`
+ * otherwise waits for an editor to confirm the commit message, which hangs an agent.
+ * simple-git refuses to set an editor, so this goes through execFile.
+ * @param {string} cwd
+ * @param {Array<string>} args
+ * @returns {Promise<{ok: boolean, output: string}>}
+ */
+async function runNonInteractive(cwd, args) {
+  try {
+    const { stdout, stderr } = await execFileAsync('git', args, {
+      cwd,
+      env: { ...process.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' },
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return { ok: true, output: `${stdout}${stderr}`.trim() };
+  } catch (err) {
+    return { ok: false, output: `${err.stdout || ''}${err.stderr || ''}`.trim() || String(err.message) };
+  }
+}
+
+/**
+ * Lists files with unresolved conflicts.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<Array<string>>}
+ */
+export async function getConflictedFiles(git) {
+  const raw = await git.raw(['-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=U']);
+  return raw.split('\n').filter(Boolean);
+}
+
+/**
+ * Returns the in-progress rebase, if any.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<import('./status.js').InProgressOperation|undefined>}
+ */
+async function getRebase(git) {
+  return (await getInProgressOperations({ git })).find((op) => op.type === 'rebase');
+}
+
+/**
+ * Builds the result for a rebase that stopped, finished, or failed.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {{ok: boolean, output: string}} run
+ * @param {string} [onto] Ref the branch was rebased onto, for the success summary.
+ * @returns {Promise<RebaseResult>}
+ */
+async function summarize(git, run, onto) {
+  const rebase = await getRebase(git);
+  if (rebase) {
+    return { status: 'conflict', conflicts: await getConflictedFiles(git), rebase, output: run.output };
+  }
+  if (!run.ok) {
+    return { status: 'failed', conflicts: [], output: run.output };
+  }
+  const result = { status: 'done', conflicts: [], output: run.output };
+  if (onto) {
+    result.ahead = Number((await git.raw(['rev-list', '--count', `${onto}..HEAD`])).trim());
+  }
+  return result;
+}
+
+/**
+ * @typedef {object} RebaseResult
+ * @property {'done'|'conflict'|'failed'|'aborted'|'idle'} status
+ * @property {Array<string>} conflicts Files with unresolved conflicts.
+ * @property {import('./status.js').InProgressOperation} [rebase] The rebase that is still in progress.
+ * @property {number} [ahead] Commits on the branch on top of the new base, after a finished rebase.
+ * @property {string} [output] Output from git.
+ */
+
+/**
+ * Rebases the current branch onto `onto` without interactive editing.
+ * @param {object} params
+ * @param {string} params.onto Branch, remote-tracking branch, tag, or commit to rebase onto.
+ * @param {boolean} [params.fetch] Fetch `onto` from its remote first (`onto` must be `<remote>/<branch>`).
+ * @param {string} [params.cwd]
+ * @returns {Promise<RebaseResult>}
+ */
+export async function startRebase({ onto, fetch = false, cwd = process.cwd() } = {}) {
+  if (!onto) {
+    throw new Error('Pass the branch or ref to rebase onto, e.g. rebase.js origin/main --fetch.');
+  }
+  if (onto.startsWith('-')) {
+    throw new Error(`Invalid ref '${onto}'.`);
+  }
+  const git = simpleGit(cwd);
+
+  const ops = await getInProgressOperations({ git });
+  if (ops.length > 0) {
+    throw new Error(
+      `A ${ops[0].type} is already in progress. Use rebase.js --status, --continue, or --abort, or finish the ${ops[0].type} first.`,
+    );
+  }
+  const branches = await git.branchLocal();
+  if (branches.detached || !branches.current) {
+    throw new Error('HEAD is detached. Switch to the branch you want to rebase first (switch-branch.js).');
+  }
+  const branch = branches.current;
+  if (isProtectedBranch(branch, await getDefaultBranch(git))) {
+    throw new Error(`Rebasing the protected branch '${branch}' is not allowed. Switch to a feature branch first.`);
+  }
+  const dirty = await git.raw(['status', '--porcelain', '--untracked-files=no']);
+  if (dirty.trim()) {
+    throw new Error(
+      'The working tree has uncommitted changes to tracked files. Commit them (commit.js) or unstage and revert them before rebasing.',
+    );
+  }
+
+  if (fetch) {
+    const remotes = (await git.getRemotes()).map((r) => r.name);
+    const remote = remotes.find((r) => onto.startsWith(`${r}/`));
+    if (!remote) {
+      throw new Error(
+        `--fetch needs a remote-tracking ref such as origin/main; '${onto}' does not start with a remote.`,
+      );
+    }
+    const remoteBranch = onto.slice(remote.length + 1);
+    if (!remoteBranch) {
+      throw new Error(`Invalid remote branch '${onto}'.`);
+    }
+    assertPlainBranchName(remoteBranch);
+    await git.raw(['fetch', remote, remoteBranch]);
+  }
+
+  try {
+    await git.raw(['rev-parse', '--verify', '--end-of-options', `${onto}^{commit}`]);
+  } catch {
+    throw new Error(`Unknown branch or ref '${onto}'. Run fetch.js first if it is a remote branch.`);
+  }
+
+  const run = await runNonInteractive(cwd, ['rebase', '--no-autostash', onto]);
+  return { ...(await summarize(git, run, onto)), branch, onto };
+}
+
+/**
+ * Continues a stopped rebase after conflicts were resolved and staged.
+ * @param {object} [params]
+ * @param {string} [params.cwd]
+ * @param {boolean} [params.skip] Drop the commit that stopped the rebase instead of continuing with it.
+ * @returns {Promise<RebaseResult>}
+ */
+export async function continueRebase({ cwd = process.cwd(), skip = false } = {}) {
+  const git = simpleGit(cwd);
+  const rebase = await getRebase(git);
+  if (!rebase) {
+    throw new Error('No rebase is in progress.');
+  }
+  if (!skip) {
+    const conflicts = await getConflictedFiles(git);
+    if (conflicts.length > 0) {
+      return { status: 'conflict', conflicts, rebase, output: 'Conflicts are not resolved yet.' };
+    }
+  }
+  const run = await runNonInteractive(cwd, ['rebase', skip ? '--skip' : '--continue']);
+  return summarize(git, run);
+}
+
+/**
+ * Aborts a rebase and returns the branch to where it was before the rebase started.
+ * @param {object} [params]
+ * @param {string} [params.cwd]
+ * @returns {Promise<RebaseResult>}
+ */
+export async function abortRebase({ cwd = process.cwd() } = {}) {
+  const git = simpleGit(cwd);
+  const rebase = await getRebase(git);
+  if (!rebase) {
+    throw new Error('No rebase is in progress.');
+  }
+  const run = await runNonInteractive(cwd, ['rebase', '--abort']);
+  if (!run.ok) {
+    return { status: 'failed', conflicts: [], output: run.output };
+  }
+  return { status: 'aborted', conflicts: [], rebase, output: run.output };
+}
+
+/**
+ * Reports whether a rebase is in progress and which files still conflict.
+ * @param {object} [params]
+ * @param {string} [params.cwd]
+ * @returns {Promise<RebaseResult>}
+ */
+export async function rebaseStatus({ cwd = process.cwd() } = {}) {
+  const git = simpleGit(cwd);
+  const rebase = await getRebase(git);
+  if (!rebase) {
+    return { status: 'idle', conflicts: [] };
+  }
+  return { status: 'conflict', conflicts: await getConflictedFiles(git), rebase };
+}
+
+/**
+ * Formats a rebase result with the next step to take.
+ * @param {RebaseResult & {branch?: string, onto?: string}} result
+ * @returns {string}
+ */
+export function formatRebaseResult(result) {
+  const lines = [];
+  if (result.status === 'done') {
+    const target = result.onto ? ` onto '${result.onto}'` : '';
+    const ahead = result.ahead !== undefined ? ` (${result.ahead} commit(s) on top)` : '';
+    lines.push(`✅ Rebase complete${target}${ahead}.`);
+    lines.push('ℹ️ History was rewritten. If the branch was already pushed, publish it with push.js -f.');
+  } else if (result.status === 'aborted') {
+    lines.push(`✅ Rebase aborted. '${result.rebase.branch}' is back where it was before the rebase.`);
+  } else if (result.status === 'idle') {
+    lines.push('No rebase is in progress.');
+  } else if (result.status === 'conflict') {
+    const step = result.rebase?.step ? ` at step ${result.rebase.step}/${result.rebase.total}` : '';
+    lines.push(`⚠️ Rebase of '${result.rebase?.branch}' stopped${step}.`);
+    if (result.conflicts.length > 0) {
+      lines.push(`Conflicted files (${result.conflicts.length}):`);
+      for (const file of result.conflicts) {
+        lines.push(`  ${file}`);
+      }
+      lines.push('Next: edit each file to remove the conflict markers, stage it with stage-files.js,');
+      lines.push('then run rebase.js --continue. To give up, run rebase.js --abort.');
+    } else {
+      lines.push('No conflicted files remain. Run rebase.js --continue, or --skip to drop this commit.');
+    }
+  } else {
+    lines.push('❌ Rebase failed.');
+  }
+  if (result.status === 'failed' || (result.status === 'conflict' && result.output)) {
+    const output = (result.output || '')
+      .split('\n')
+      .filter((line) => !line.startsWith('hint:'))
+      .join('\n')
+      .trim();
+    if (output) {
+      lines.push('', '--- git output ---', output);
+    }
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Parses CLI arguments for rebase.js.
+ * @param {Array<string>} [args]
+ * @returns {{help: boolean, json: boolean, action: 'start'|'continue'|'skip'|'abort'|'status', fetch: boolean,
+ *   onto?: string}}
+ */
+export function parseRebaseArgs(args = []) {
+  const options = { help: false, json: false, action: 'start', fetch: false };
+  const actions = [];
+  const positionals = [];
+  for (const arg of args) {
+    if (arg === '-h' || arg === '--help') {
+      options.help = true;
+      return options;
+    }
+    if (arg === '--json') {
+      options.json = true;
+    } else if (arg === '--fetch') {
+      options.fetch = true;
+    } else if (['--continue', '--skip', '--abort', '--status'].includes(arg)) {
+      actions.push(arg.slice(2));
+    } else if (arg.startsWith('-')) {
+      throw new Error(
+        `Unknown option: ${arg}${arg === '-i' || arg === '--interactive' ? ' (interactive rebase is not supported)' : ''}`,
+      );
+    } else {
+      positionals.push(arg);
+    }
+  }
+  if (actions.length > 1) {
+    throw new Error(`Only one of --continue, --skip, --abort, or --status may be given.`);
+  }
+  if (actions.length === 1) {
+    options.action = actions[0];
+    if (positionals.length > 0) {
+      throw new Error(`Unexpected argument: ${positionals[0]}`);
+    }
+    if (options.fetch) {
+      throw new Error(`--fetch only applies when starting a rebase.`);
+    }
+    return options;
+  }
+  if (positionals.length === 0) {
+    throw new Error('Pass the branch or ref to rebase onto, e.g. rebase.js origin/main --fetch.');
+  }
+  if (positionals.length > 1) {
+    throw new Error(`Unexpected argument: ${positionals[1]}`);
+  }
+  options.onto = positionals[0];
+  return options;
+}
+
+/**
+ * Prints help and usage information.
+ */
+export function printHelp() {
+  console.log(`Usage: rebase.js <onto> [--fetch] [--json]
+       rebase.js --continue | --skip | --abort | --status [--json]
+
+Rebases the current branch onto another branch or commit, non-interactively. Never opens an
+editor. Use it instead of 'git rebase'.
+
+Arguments:
+  onto            Branch, remote-tracking branch (origin/main), tag, or commit
+
+Options:
+      --fetch     Fetch <onto> from its remote first; <onto> must look like <remote>/<branch>
+      --continue  Continue after resolving conflicts and staging the files (stage-files.js)
+      --skip      Drop the commit that stopped the rebase and continue
+      --abort     Stop the rebase and restore the branch to its state before the rebase
+      --status    Show whether a rebase is in progress and which files still conflict
+      --json      Output the result as JSON
+  -h, --help      Show this help message
+
+Guardrails:
+  - Refuses to start on main, master, the remote default branch, or a detached HEAD.
+  - Refuses to start with uncommitted changes to tracked files or another operation in progress.
+  - Interactive rebase (-i) is not supported.
+
+Exit codes: 0 when the rebase finished, was aborted, or --status ran; 1 when it stopped on
+conflicts or failed. On conflicts the conflicted files and next steps are printed.
+
+Examples:
+  node ./scripts/rebase.js origin/main --fetch
+  node ./scripts/rebase.js origin/fix/other-branch --fetch
+  node ./scripts/rebase.js --continue
+
+After rewriting a pushed branch, publish it with push.js -f (force-with-lease).
+`);
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseRebaseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}\nRun with --help for usage.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (options.help) {
+    printHelp();
+    return;
+  }
+  let result;
+  if (options.action === 'start') {
+    result = await startRebase({ onto: options.onto, fetch: options.fetch });
+  } else if (options.action === 'continue' || options.action === 'skip') {
+    result = await continueRebase({ skip: options.action === 'skip' });
+  } else if (options.action === 'abort') {
+    result = await abortRebase();
+  } else {
+    result = await rebaseStatus();
+  }
+  console.log(options.json ? JSON.stringify(result, null, 2) : formatRebaseResult(result));
+  if (result.status === 'failed' || (result.status === 'conflict' && options.action !== 'status')) {
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`❌ Error: ${String(err?.message || err).trim()}`);
+    process.exitCode = 1;
+  });
+}

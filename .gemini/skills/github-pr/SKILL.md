@@ -87,17 +87,29 @@ _Note: `remediate_pr.js` automatically invokes this operation upon closing threa
 
 ### 4. View and Find a PR
 
+Use `view_pr.js` (or its alias `find_pr.js`) instead of `gh pr view`. It prints the title, state, author, head and base branches, URL, labels, assignees, requested reviewers, milestone, mergeability, change counts, comment count, and description.
+
 To view the pull request for the current branch:
 
 ```bash
-node ./scripts/find_pr.js
+node ./scripts/view_pr.js
 ```
 
-To view a specific PR (e.g. PR #123) or branch:
+To view a specific PR by number, URL, or branch name:
 
 ```bash
-node ./scripts/find_pr.js 123
+node ./scripts/view_pr.js 123
+node ./scripts/view_pr.js fix/my-branch
 ```
+
+To also list the changed files with per-file additions and deletions (instead of `gh pr view --json files` or `gh pr diff --name-only`), or to get JSON:
+
+```bash
+node ./scripts/view_pr.js 123 --files
+node ./scripts/view_pr.js 123 --json
+```
+
+Related: `read_comments.js <pr>` shows the conversation and review threads (instead of `gh pr view --comments`), and the `github-ci` skill shows check runs and logs (instead of `gh pr checks`).
 
 ### 5. Read Comments and Review Threads
 

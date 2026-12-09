@@ -15,7 +15,7 @@ import {
   sys,
 } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
-import { findPR } from '../scripts/find_pr.js';
+import { findPR, formatPR, listPRFiles, parseFindArgs, runCli, summarizePR } from '../scripts/find_pr.js';
 import {
   hideResolvedCopilotReviews,
   isCopilotReview,
@@ -3277,5 +3277,167 @@ test('github-pr skill - audit fixes (strict parsing, URL repo checks, GraphQL fa
     });
     assert.strictEqual(res.exitCode, 1);
     assert.match(errors[0], /Unknown option: --titel/);
+  });
+});
+
+test('github-pr skill - find_pr / view_pr display', async (t) => {
+  const basePR = {
+    number: 42,
+    title: 'Add widgets',
+    state: 'open',
+    draft: false,
+    merged: false,
+    user: { login: 'alice' },
+    head: { label: 'alice:feature', ref: 'feature', sha: 'abc123' },
+    base: { ref: 'main' },
+    html_url: 'https://github.com/o/r/pull/42',
+    labels: [{ name: 'bug' }, 'docs'],
+    assignees: [{ login: 'bob' }],
+    requested_reviewers: [{ login: 'carol' }],
+    requested_teams: [{ slug: 'core' }],
+    milestone: { title: 'v1' },
+    mergeable: true,
+    mergeable_state: 'clean',
+    commits: 3,
+    changed_files: 2,
+    additions: 10,
+    deletions: 4,
+    comments: 2,
+    review_comments: 3,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-02T00:00:00Z',
+    merged_at: null,
+    body: 'Widget body',
+  };
+
+  await t.test('parseFindArgs handles flags, target, and errors', () => {
+    assert.deepStrictEqual(parseFindArgs([]), { help: false, json: false, files: false });
+    assert.deepStrictEqual(parseFindArgs(['42', '--json', '--files']), {
+      help: false,
+      json: true,
+      files: true,
+      target: '42',
+    });
+    assert.strictEqual(parseFindArgs(['--help']).help, true);
+    assert.throws(() => parseFindArgs(['--comments']), /Unknown option: --comments/);
+    assert.throws(() => parseFindArgs(['1', '2']), /Unexpected argument: 2/);
+  });
+
+  await t.test('summarizePR reports state, labels, and reviewers including teams', () => {
+    const s = summarizePR(basePR);
+    assert.strictEqual(s.state, 'OPEN');
+    assert.deepStrictEqual(s.labels, ['bug', 'docs']);
+    assert.deepStrictEqual(s.assignees, ['bob']);
+    assert.deepStrictEqual(s.requestedReviewers, ['carol', 'team:core']);
+    assert.strictEqual(s.milestone, 'v1');
+    assert.strictEqual(s.comments, 5);
+    assert.strictEqual(s.head, 'alice:feature');
+    assert.strictEqual(summarizePR({ ...basePR, draft: true }).state, 'DRAFT');
+    assert.strictEqual(summarizePR({ ...basePR, state: 'closed', merged: true }).state, 'MERGED');
+    assert.strictEqual(summarizePR({ ...basePR, mergeable: undefined }).mergeable, null);
+  });
+
+  await t.test('formatPR shows the main fields, files, and description', () => {
+    const out = formatPR(basePR, {
+      files: [
+        { filename: 'a.js', status: 'modified', additions: 5, deletions: 1 },
+        { filename: 'c.js', previous_filename: 'b.js', status: 'renamed', additions: 0, deletions: 0 },
+      ],
+    });
+    assert.match(out, /=== Pull Request #42: Add widgets ===/);
+    assert.match(out, /State: {5}OPEN/);
+    assert.match(out, /Branch: {4}alice:feature -> main/);
+    assert.match(out, /Labels: {4}bug, docs/);
+    assert.match(out, /Reviewers: carol, team:core \(requested\)/);
+    assert.match(out, /Mergeable: yes \[clean\]/);
+    assert.match(out, /Changes: {3}3 commit\(s\), 2 file\(s\), \+10 -4/);
+    assert.match(out, /read_comments\.js 42/);
+    assert.match(out, /--- Files \(2\) ---/);
+    assert.match(out, /b\.js -> c\.js/);
+    assert.match(out, /--- Description ---\nWidget body/);
+  });
+
+  await t.test('formatPR handles unknown mergeability, merged PRs, and empty bodies', () => {
+    const pending = formatPR({ ...basePR, mergeable: null, mergeable_state: null, body: '' });
+    assert.match(pending, /Mergeable: unknown/);
+    assert.match(pending, /\(No description provided\)/);
+    const merged = formatPR({ ...basePR, merged: true, merged_at: '2026-01-03T00:00:00Z' });
+    assert.match(merged, /State: {5}MERGED \(2026-01-03T00:00:00Z\)/);
+    assert.doesNotMatch(merged, /Mergeable:/);
+    assert.doesNotMatch(merged, /--- Files/);
+  });
+
+  await t.test('listPRFiles works with and without paginate', async () => {
+    const raw = [
+      { filename: 'a.js', status: 'added', additions: 1, deletions: 0, patch: 'x' },
+      { filename: 'c.js', previous_filename: 'b.js', status: 'renamed', additions: 0, deletions: 0 },
+    ];
+    const expected = [
+      { filename: 'a.js', status: 'added', additions: 1, deletions: 0 },
+      { filename: 'c.js', status: 'renamed', additions: 0, deletions: 0, previous_filename: 'b.js' },
+    ];
+    let paginatedParams;
+    const paginating = {
+      rest: { pulls: { listFiles: () => {} } },
+      paginate: async (_fn, params) => {
+        paginatedParams = params;
+        return raw;
+      },
+    };
+    assert.deepStrictEqual(await listPRFiles({ octokit: paginating, owner: 'o', repo: 'r', pullNumber: 42 }), expected);
+    assert.strictEqual(paginatedParams.pull_number, 42);
+
+    const plain = { rest: { pulls: { listFiles: async () => ({ data: raw }) } } };
+    assert.deepStrictEqual(await listPRFiles({ octokit: plain, owner: 'o', repo: 'r', pullNumber: 42 }), expected);
+  });
+
+  await t.test('runCli prints JSON with files and returns exit code 0', async () => {
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async ({ pull_number: n }) => ({ data: { ...basePR, number: n } }),
+          listFiles: async () => ({ data: [{ filename: 'a.js', status: 'added', additions: 1, deletions: 0 }] }),
+        },
+      },
+    };
+    const logs = [];
+    const { exitCode } = await runCli(['42', '--json', '--files'], {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => octokit,
+      log: (m) => logs.push(m),
+      error: (m) => logs.push(m),
+    });
+    assert.strictEqual(exitCode, 0);
+    const parsed = JSON.parse(logs[0]);
+    assert.strictEqual(parsed.number, 42);
+    assert.strictEqual(parsed.state, 'OPEN');
+    assert.strictEqual(parsed.files.length, 1);
+  });
+
+  await t.test('runCli returns exit code 1 on bad arguments and API errors', async () => {
+    const errors = [];
+    const deps = {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => ({
+        rest: {
+          pulls: {
+            get: async () => {
+              throw new Error('Not Found');
+            },
+          },
+        },
+      }),
+      log: () => {},
+      error: (m) => errors.push(m),
+    };
+    assert.strictEqual((await runCli(['--bogus'], deps)).exitCode, 1);
+    assert.match(errors[0], /Unknown option: --bogus/);
+    assert.strictEqual((await runCli(['7'], deps)).exitCode, 1);
+    assert.match(errors[1], /Not Found/);
+  });
+
+  await t.test('view_pr.js is an alias for find_pr.js', async () => {
+    const viewPr = await import('../scripts/view_pr.js');
+    assert.strictEqual(viewPr.runCli, runCli);
   });
 });

@@ -30,6 +30,23 @@ const NO_COMMITS_PATTERN = /does not have any commits yet|bad default revision '
  * @property {Array<string>} [paths] Only commits touching these paths.
  * @property {number} [limit] Maximum number of commits to return.
  * @property {boolean} [includeFiles] Include the files changed by each commit.
+ * @property {boolean} [showMatches] Include the changed lines that match -S or -G, with surrounding diff lines.
+ * @property {number} [context] Diff lines shown before and after each matching line (default 3).
+ */
+
+/**
+ * @typedef {object} MatchLine
+ * @property {'+'|'-'|' '} type Added, removed, or unchanged context line.
+ * @property {number|null} oldLine Line number in the old file, or null for added lines.
+ * @property {number|null} newLine Line number in the new file, or null for removed lines.
+ * @property {string} text
+ * @property {boolean} match True for the changed lines that matched the pattern.
+ */
+
+/**
+ * @typedef {object} FileMatches
+ * @property {string} file
+ * @property {Array<Array<MatchLine>>} groups Runs of diff lines around matching lines.
  */
 
 /**
@@ -42,7 +59,13 @@ const NO_COMMITS_PATTERN = /does not have any commits yet|bad default revision '
  * @property {string} subject
  * @property {string} body
  * @property {Array<string>} [files]
+ * @property {Array<FileMatches>} [matches]
+ * @property {boolean} [matchesTruncated] True when matching lines were cut at MAX_MATCH_LINES.
  */
+
+export const DEFAULT_MATCH_CONTEXT = 3;
+/** Most diff lines printed per commit with --show-matches, so one huge commit cannot flood the output. */
+export const MAX_MATCH_LINES = 300;
 
 /**
  * Returns true when at least one search criterion is set.
@@ -92,6 +115,20 @@ export function validateSearchOptions(options) {
   }
   if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) {
     throw new Error(`Limit must be a positive integer, got '${options.limit}'.`);
+  }
+  if (options.showMatches && !options.pickaxe && !options.diffRegex) {
+    throw new Error('--show-matches needs -S or -G: it prints the changed lines that match that pattern.');
+  }
+  if (options.showMatches && options.includeFiles) {
+    throw new Error('--show-matches already names each file; drop --files.');
+  }
+  if (options.context !== undefined) {
+    if (!options.showMatches) {
+      throw new Error('-C/--context only applies with --show-matches.');
+    }
+    if (!Number.isInteger(options.context) || options.context < 0) {
+      throw new Error(`Context must be a non-negative integer, got '${options.context}'.`);
+    }
   }
 }
 
@@ -146,6 +183,10 @@ export function buildSearchArgs(options) {
   if (options.includeFiles) {
     args.push('--name-only');
   }
+  if (options.showMatches) {
+    // Without --pickaxe-all, git prints only the files whose diff matched -S/-G.
+    args.push('-p', '--no-ext-diff', `--unified=${options.context ?? DEFAULT_MATCH_CONTEXT}`);
+  }
   if (options.allRefs) {
     args.push('--all');
   } else if (options.branch) {
@@ -156,12 +197,165 @@ export function buildSearchArgs(options) {
 }
 
 /**
+ * Translates the POSIX bracket classes git accepts in -G patterns into JavaScript equivalents.
+ * @param {string} pattern
+ * @returns {string}
+ */
+function posixClassesToJs(pattern) {
+  const classes = {
+    alnum: 'a-zA-Z0-9',
+    alpha: 'a-zA-Z',
+    digit: '0-9',
+    lower: 'a-z',
+    upper: 'A-Z',
+    space: '\\s',
+    blank: ' \\t',
+    punct: '!-\\/:-@\\[-`{-~',
+    xdigit: '0-9A-Fa-f',
+  };
+  return pattern.replace(/\[:(\w+):\]/g, (whole, name) => classes[name] ?? whole);
+}
+
+/**
+ * Builds the line matcher for --show-matches: a literal for -S, a regex for -G.
+ * An -G pattern that JavaScript cannot compile falls back to a literal match.
+ * @param {CommitSearchOptions} options
+ * @returns {(text: string) => boolean}
+ */
+export function buildLineMatcher(options) {
+  if (options.diffRegex) {
+    try {
+      const regex = new RegExp(posixClassesToJs(options.diffRegex), options.ignoreCase ? 'i' : '');
+      return (text) => regex.test(text);
+    } catch {
+      // fall through to a literal match
+    }
+  }
+  const needle = options.ignoreCase
+    ? (options.pickaxe ?? options.diffRegex).toLowerCase()
+    : (options.pickaxe ?? options.diffRegex);
+  return options.ignoreCase ? (text) => text.toLowerCase().includes(needle) : (text) => text.includes(needle);
+}
+
+/**
+ * Extracts the changed lines that match from a unified diff, with `context` diff lines around
+ * each match. Overlapping windows within a hunk are merged into one group.
+ * @param {string} patch Output of `git log -p` for one commit.
+ * @param {(text: string) => boolean} matcher
+ * @param {number} [context]
+ * @returns {{files: Array<FileMatches>, truncated: boolean}}
+ */
+export function extractMatches(patch, matcher, context = DEFAULT_MATCH_CONTEXT) {
+  const files = [];
+  let budget = MAX_MATCH_LINES;
+  let truncated = false;
+  let file = null;
+  let hunk = null;
+
+  const flushHunk = () => {
+    if (!hunk || !file) {
+      hunk = null;
+      return;
+    }
+    const hits = [];
+    hunk.forEach((line, idx) => {
+      if (line.type !== ' ' && matcher(line.text)) {
+        line.match = true;
+        hits.push(idx);
+      }
+    });
+    const ranges = [];
+    for (const idx of hits) {
+      const start = Math.max(0, idx - context);
+      const end = Math.min(hunk.length - 1, idx + context);
+      const last = ranges.at(-1);
+      if (last && start <= last.end + 1) {
+        last.end = Math.max(last.end, end);
+      } else {
+        ranges.push({ start, end });
+      }
+    }
+    for (const range of ranges) {
+      let lines = hunk.slice(range.start, range.end + 1);
+      if (lines.length > budget) {
+        lines = lines.slice(0, budget);
+        truncated = true;
+      }
+      if (lines.length > 0) {
+        file.groups.push(lines);
+        budget -= lines.length;
+      }
+    }
+    hunk = null;
+  };
+
+  const flushFile = () => {
+    flushHunk();
+    if (file && file.groups.length > 0) {
+      files.push({ file: file.name, groups: file.groups });
+    }
+    file = null;
+  };
+
+  for (const raw of patch.split('\n')) {
+    if (raw.startsWith('diff --git ')) {
+      flushFile();
+      // Fallback name from the header; replaced by the +++/--- lines when present.
+      const header = raw.match(/^diff --git a\/(.*) b\/(.*)$/);
+      file = { name: header ? header[2] : raw.slice(11), groups: [] };
+      continue;
+    }
+    if (!file) {
+      continue;
+    }
+    if (!hunk && raw.startsWith('+++ ')) {
+      if (raw !== '+++ /dev/null') {
+        file.name = raw.slice(4).replace(/^b\//, '');
+      }
+      continue;
+    }
+    if (!hunk && raw.startsWith('--- ')) {
+      if (raw !== '--- /dev/null') {
+        file.name = raw.slice(4).replace(/^a\//, '');
+      }
+      continue;
+    }
+    const hunkHeader = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunkHeader) {
+      flushHunk();
+      hunk = [];
+      hunk.oldLine = Number(hunkHeader[1]);
+      hunk.newLine = Number(hunkHeader[2]);
+      continue;
+    }
+    if (!hunk) {
+      continue;
+    }
+    const type = raw[0];
+    const text = raw.slice(1);
+    if (type === '+') {
+      hunk.push({ type, oldLine: null, newLine: hunk.newLine++, text, match: false });
+    } else if (type === '-') {
+      hunk.push({ type, oldLine: hunk.oldLine++, newLine: null, text, match: false });
+    } else if (type === ' ') {
+      hunk.push({ type, oldLine: hunk.oldLine++, newLine: hunk.newLine++, text, match: false });
+    } else if (type !== '\\') {
+      // A line that is not part of the hunk (blank separator before the next commit) ends it.
+      flushHunk();
+    }
+  }
+  flushFile();
+  return { files, truncated };
+}
+
+/**
  * Parses raw `git log` output produced with LOG_FORMAT.
  * @param {string} raw
  * @param {boolean} [includeFiles]
+ * @param {{matcher: (text: string) => boolean, context?: number}|null} [matchOptions] Extract matching diff lines.
  * @returns {Array<CommitSearchResult>}
  */
-export function parseSearchOutput(raw, includeFiles = false) {
+export function parseSearchOutput(raw, includeFiles = false, matchOptions = null) {
   if (!raw) {
     return [];
   }
@@ -169,7 +363,8 @@ export function parseSearchOutput(raw, includeFiles = false) {
     .split(RECORD_SEP)
     .filter((record) => record.trim())
     .map((record) => {
-      const [hash, shortHash, author, email, date, subject, body, rest = ''] = record.split(FIELD_SEP);
+      const [hash, shortHash, author, email, date, subject, body, ...restParts] = record.split(FIELD_SEP);
+      const rest = restParts.join(FIELD_SEP);
       const commit = {
         hash,
         shortHash,
@@ -184,6 +379,13 @@ export function parseSearchOutput(raw, includeFiles = false) {
           .split('\n')
           .map((line) => line.trim())
           .filter(Boolean);
+      }
+      if (matchOptions) {
+        const { files, truncated } = extractMatches(rest, matchOptions.matcher, matchOptions.context);
+        commit.matches = files;
+        if (truncated) {
+          commit.matchesTruncated = true;
+        }
       }
       return commit;
     });
@@ -215,7 +417,11 @@ export async function searchCommits({ git = simpleGit(), ...options } = {}) {
     }
     throw err;
   }
-  return parseSearchOutput(raw, Boolean(options.includeFiles));
+  return parseSearchOutput(
+    raw,
+    Boolean(options.includeFiles),
+    options.showMatches ? { matcher: buildLineMatcher(options), context: options.context } : null,
+  );
 }
 
 /**
@@ -258,6 +464,10 @@ const VALUE_FLAGS = {
   '--file': 'paths',
   '-n': 'limit',
   '--limit': 'limit',
+  '-C': 'context',
+  '--context': 'context',
+  '-A': 'context',
+  '-B': 'context',
 };
 
 const BOOLEAN_FLAGS = {
@@ -271,6 +481,9 @@ const BOOLEAN_FLAGS = {
   '--invert-grep': 'invertGrep',
   '--all': 'allRefs',
   '--files': 'includeFiles',
+  '--show-matches': 'showMatches',
+  '-p': 'showMatches',
+  '--patch': 'showMatches',
   '--body': 'showBody',
   '--json': 'json',
 };
@@ -301,8 +514,8 @@ export function parseSearchArgs(args = []) {
 
     let flag = arg;
     let inline;
-    if (/^-[SG][^=]/.test(arg)) {
-      // git-style attached value: -Sneedle, -G'regex'
+    if (/^-[SGCAB][^=]/.test(arg)) {
+      // git-style attached value: -Sneedle, -G'regex', -C2
       flag = arg.slice(0, 2);
       inline = arg.slice(2);
     } else if (arg.startsWith('-') && arg.indexOf('=') > 0) {
@@ -320,6 +533,11 @@ export function parseSearchArgs(args = []) {
           throw new Error(`Flag '${flag}' requires a positive integer, got '${value}'.`);
         }
         options.limit = Number(value);
+      } else if (key === 'context') {
+        if (!/^\d+$/.test(value)) {
+          throw new Error(`Flag '${flag}' requires a non-negative integer, got '${value}'.`);
+        }
+        options.context = Math.max(options.context ?? 0, Number(value));
       } else {
         options[key] = value;
       }
@@ -391,11 +609,41 @@ export function formatSearchResults(commits, options) {
         lines.push(`    ${file}`);
       }
     }
+    if (c.matches) {
+      lines.push(...formatMatches(c.matches));
+      if (c.matchesTruncated) {
+        lines.push(`    (Matching lines cut at ${MAX_MATCH_LINES}. Narrow with -- <path> or lower -C.)`);
+      }
+    }
   }
   if (commits.length === limit) {
     lines.push(`(Showing the first ${limit} result(s). Raise -n/--limit to see more.)`);
   }
   return lines.join('\n');
+}
+
+/**
+ * Formats --show-matches groups: one block per file, `--` between groups like grep, and each
+ * line prefixed with its diff marker and line number (old number for removed lines).
+ * Matching lines are marked with `>`.
+ * @param {Array<FileMatches>} matches
+ * @returns {Array<string>}
+ */
+export function formatMatches(matches) {
+  const lines = [];
+  for (const { file, groups } of matches) {
+    lines.push(`  ${file}`);
+    groups.forEach((group, idx) => {
+      if (idx > 0) {
+        lines.push('    --');
+      }
+      for (const line of group) {
+        const number = String(line.type === '-' ? line.oldLine : line.newLine).padStart(5);
+        lines.push(`  ${line.match ? '>' : ' '} ${line.type}${number} ${line.text}`.trimEnd());
+      }
+    });
+  }
+  return lines;
 }
 
 /**
@@ -431,6 +679,10 @@ Scope:
   -n, --limit <count>         Maximum number of commits to return (default: ${DEFAULT_SEARCH_LIMIT})
 
 Output:
+  -p, --show-matches          With -S or -G, print the changed lines that match, with diff context and
+                              line numbers (alias --patch). Replaces 'git log -p | grep -C N'
+  -C, --context <lines>       Diff lines around each match with --show-matches (default: ${DEFAULT_MATCH_CONTEXT}; -A/-B
+                              are accepted and use the larger value)
       --body                  Include the full commit message body
       --files                 List the files changed by each commit
       --json                  Output results as JSON (always includes the body)
@@ -440,6 +692,7 @@ Examples:
   node ./scripts/search_commits.js "install-sdk"
   node ./scripts/search_commits.js -i --grep fix --grep hook --all-match
   node ./scripts/search_commits.js -S parseCommitLogOptions --files
+  node ./scripts/search_commits.js -S "Failed to process issue" --show-matches -C 2
   node ./scripts/search_commits.js -G "func .*Schema\\(" -- internal/
   node ./scripts/search_commits.js --author alice --since "1 month ago" --json
 `);

@@ -1,6 +1,6 @@
 ---
 name: git
-description: Execute safe Git operations and workflows including branch creation with fork sync, compliant commits, safe amend with signature and signoff, safe push operations, reading gitignored files, status checks, diff reviews, history, and commit log search (by message, code change, author, date, or path). Use whenever agents need to interact with git, inspect repository changes, or find when and why something changed.
+description: Execute safe Git operations and workflows including repository status, fetching, non-interactive rebasing with conflict handling, branch creation with fork sync, branch renaming, compliant commits, safe amend with signature and signoff, safe and force-with-lease push operations, reading gitignored files, diff reviews, history, and commit log search (by message, code change with matching diff lines, author, date, or path). Use whenever agents need to interact with git, inspect repository changes, or find when and why something changed.
 ---
 
 # Git Management and Safe Operations
@@ -9,7 +9,29 @@ description: Execute safe Git operations and workflows including branch creation
 
 The `git` skill provides a safe, curated, and standardized set of Git utilities for agents written in JavaScript using `simple-git`. It protects against accidental state corruption, prevents commits directly to `main`/`master`, ensures commit messages comply with Conventional Commits and product boundaries, allows amending commits with developer signatures and signoff, allows reading gitignored files (unless excluded by `.aiexclude`), and prevents unintended staging. It also enforces remote safety guardrails (only pushing to personal non-rancher fork remotes like `origin` and strictly blocking pushes to `main`/`master` or `rancher/*` repositories).
 
-**Rule:** You should always prefer using the scripts in this skill over running raw, direct `git` commands (such as `git diff`, `git status`, `git commit`, `git commit --amend`, `git checkout`, `git push`, etc.) to interact with repository state.
+**Rule:** You should always prefer using the scripts in this skill over running raw, direct `git` commands (such as `git status`, `git diff`, `git log -p | grep`, `git fetch`, `git rebase`, `git branch -m`, `git commit`, `git commit --amend`, `git checkout`, `git push`, etc.) to interact with repository state. The scripts take one call, print plain output with no pager or color codes, never open an editor, and refuse operations that would lose work.
+
+### Instead of → Use
+
+| Instead of                                 | Use                                                           |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| `git status`                               | `node ./scripts/status.js`                                    |
+| `git fetch origin <branch>`                | `node ./scripts/fetch.js origin <branch>`                     |
+| `git rebase origin/<branch>`               | `node ./scripts/rebase.js origin/<branch> --fetch`            |
+| `git rebase --continue` / `--abort`        | `node ./scripts/rebase.js --continue` / `--abort`             |
+| `git branch -m <new>`                      | `node ./scripts/rename-branch.js <new>`                       |
+| `git push --force-with-lease origin <b>`   | `node ./scripts/push.js -f origin <b>`                        |
+| `git checkout <b>` / `git switch <b>`      | `node ./scripts/switch-branch.js <b>`                         |
+| `git checkout -b <b>`                      | `node ./scripts/create-branch.js <b>`                         |
+| `git diff` / `git diff --staged`           | `node ./scripts/get_diff_to_review.js [--staged]`             |
+| `git diff main...HEAD`                     | `node ./scripts/get_branch_changes.js`                        |
+| `git add <f>` / `git restore --staged <f>` | `node ./scripts/stage-files.js <f>` / `unstage-files.js`      |
+| `git commit -m ...`                        | `node ./scripts/commit.js -m ...`                             |
+| `git log --oneline`                        | `node ./scripts/get_commit_log.js`                            |
+| `git log --grep X` / `git log -S X`        | `node ./scripts/search_commits.js X` / `-S X`                 |
+| `git log -p \| grep "X" -B 2 -A 2`         | `node ./scripts/search_commits.js -S "X" --show-matches -C 2` |
+| `git show <sha> --stat`                    | `node ./scripts/get_commit_files.js <sha>`                    |
+| `gh pr view <n>`                           | `view_pr.js <n>` in the `github-pr` skill                     |
 
 ## Universal Options & Script Discovery
 
@@ -22,6 +44,12 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 ## Core Tasks
 
 ### 1. Check Workspace and Branch Status
+
+- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
+
+  ```bash
+  node ./scripts/status.js [--json]
+  ```
 
 - **Working Tree & Branch Status**: View uncommitted changes and list files changed in the current branch compared to the base branch (`main`, `master`, or specified `-b base-branch`):
 
@@ -84,6 +112,34 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```bash
   node ./scripts/switch-branch.js <branch-name>
   ```
+
+- **Rename Branch (replaces `git branch -m`)**:
+  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename `main`, `master`, or the remote default branch, and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u` (the old remote branch is left in place):
+
+  ```bash
+  node ./scripts/rename-branch.js [old-name] <new-name>
+  ```
+
+- **Fetch from a Remote (replaces `git fetch`)**:
+  Updates remote-tracking branches such as `origin/main` and prints which ones are new, updated, or deleted. Local branches and the working tree are never changed. Branches must be plain names; refspecs such as `main:main` are rejected:
+
+  ```bash
+  node ./scripts/fetch.js [remote] [branch...] [--prune] [--json]
+  node ./scripts/fetch.js --all [--prune]
+  ```
+
+- **Rebase (replaces `git rebase`)**:
+  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on `main`, `master`, the default branch, or a detached HEAD, with uncommitted changes to tracked files, or while another rebase, merge, cherry-pick, or revert is in progress. `-i` is not supported:
+
+  ```bash
+  node ./scripts/rebase.js origin/main --fetch
+  node ./scripts/rebase.js --status
+  ```
+
+  When it stops on conflicts it exits 1 and lists the conflicted files. Resolve them, then:
+  1. Stage the resolved files: `node ./scripts/stage-files.js <file...>`
+  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch)
+  3. Publish the rewritten branch: `node ./scripts/push.js -f` (force-with-lease)
 
 ### 5. Staging and Unstaging Changes
 
@@ -257,6 +313,7 @@ Modifiers:
 - `-b <ref>` searches history reachable from a branch, tag, or SHA instead of `HEAD`. `--all` searches every ref, including remotes.
 - `-n <count>` limits results (default 20). The output says when the limit was reached.
 - `--body` prints full commit bodies, `--files` lists the files each commit changed, and `--json` prints structured results with the full body.
+- `-p, --show-matches` (with `-S` or `-G`) prints the changed lines that match in each commit, with file names, line numbers, and diff context. `-C <lines>` sets the context (default 3; `-A`/`-B` are accepted and the larger value is used). Output is capped at 300 lines. This replaces `git log -p | grep -C N`.
 
 Examples:
 
@@ -266,6 +323,9 @@ node ./scripts/search_commits.js install-sdk
 
 # Which commit introduced or removed a function, and what files did it touch?
 node ./scripts/search_commits.js -S parseCommitLogOptions --files
+
+# Show the lines around each change to a string (instead of git log -p | grep -B 2 -A 2)
+node ./scripts/search_commits.js -S "Failed to process issue" --show-matches -C 2
 
 # Commits whose message mentions both "fix" and "hook", case-insensitively
 node ./scripts/search_commits.js -i --grep fix --grep hook --all-match

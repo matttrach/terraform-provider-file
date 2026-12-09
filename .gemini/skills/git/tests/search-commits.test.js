@@ -8,9 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import {
+  buildLineMatcher,
   buildSearchArgs,
   DEFAULT_SEARCH_LIMIT,
+  extractMatches,
+  formatMatches,
   formatSearchResults,
+  MAX_MATCH_LINES,
   parseSearchArgs,
   parseSearchOutput,
   searchCommits,
@@ -320,4 +324,128 @@ test('git skill - searchCommits in a repository without commits', async () => {
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('git skill - search_commits --show-matches', async (t) => {
+  await t.test('parses -p, -C, -A, and -B and validates the combination', () => {
+    const parsed = parseSearchArgs(['-S', 'needle', '-p', '-C2']);
+    assert.strictEqual(parsed.showMatches, true);
+    assert.strictEqual(parsed.context, 2);
+    assert.strictEqual(parseSearchArgs(['-Sx', '--show-matches', '-B', '1', '-A', '4']).context, 4);
+    assert.throws(() => parseSearchArgs(['-S', 'x', '-C', '-1']), /non-negative integer/);
+    assert.throws(() => validateSearchOptions({ grep: ['x'], showMatches: true }), /needs -S or -G/);
+    assert.throws(() => validateSearchOptions({ pickaxe: 'x', context: 2 }), /only applies with --show-matches/);
+    assert.throws(() => validateSearchOptions({ pickaxe: 'x', showMatches: true, includeFiles: true }), /drop --files/);
+    const args = buildSearchArgs({ pickaxe: 'x', showMatches: true, context: 1 });
+    assert.ok(args.includes('-p') && args.includes('--unified=1') && args.includes('--no-ext-diff'));
+  });
+
+  await t.test('extractMatches keeps matching changed lines with merged context windows', () => {
+    const patch = [
+      '',
+      'diff --git a/src/app.js b/src/app.js',
+      'index 111..222 100644',
+      '--- a/src/app.js',
+      '+++ b/src/app.js',
+      '@@ -10,7 +10,8 @@ function run() {',
+      ' one',
+      ' two',
+      '-  log("old needle");',
+      '+  log("new needle");',
+      ' three',
+      ' four',
+      ' five',
+      '+  needle again',
+      ' six',
+      'diff --git a/gone.txt b/gone.txt',
+      'deleted file mode 100644',
+      '--- a/gone.txt',
+      '+++ /dev/null',
+      '@@ -1,2 +0,0 @@',
+      '-needle in deleted file',
+      '-other',
+      '',
+    ].join('\n');
+    const { files, truncated } = extractMatches(patch, (text) => text.includes('needle'), 1);
+    assert.strictEqual(truncated, false);
+    assert.deepStrictEqual(
+      files.map((f) => f.file),
+      ['src/app.js', 'gone.txt'],
+    );
+    const [first, second] = files[0].groups;
+    assert.deepStrictEqual(
+      first.map((l) => [l.type, l.oldLine, l.newLine, l.match]),
+      [
+        [' ', 11, 11, false],
+        ['-', 12, null, true],
+        ['+', null, 12, true],
+        [' ', 13, 13, false],
+      ],
+    );
+    assert.deepStrictEqual(
+      second.map((l) => [l.type, l.text]),
+      [
+        [' ', 'five'],
+        ['+', '  needle again'],
+        [' ', 'six'],
+      ],
+    );
+    const text = formatMatches(files).join('\n');
+    assert.match(text, /^ {2}src\/app\.js\n {8}11 two\n {2}> - {3}12 {3}log\("old needle"\);/);
+    assert.match(text, /\n {4}--\n/);
+    assert.match(text, /gone\.txt\n {2}> - {4}1 needle in deleted file/);
+  });
+
+  await t.test('extractMatches caps output at MAX_MATCH_LINES', () => {
+    const body = Array.from({ length: MAX_MATCH_LINES + 50 }, (_, i) => `+needle ${i}`);
+    const patch = ['diff --git a/x b/x', '--- /dev/null', '+++ b/x', `@@ -0,0 +1,${body.length} @@`, ...body].join(
+      '\n',
+    );
+    const { files, truncated } = extractMatches(patch, (t2) => t2.includes('needle'), 0);
+    assert.strictEqual(truncated, true);
+    assert.strictEqual(
+      files[0].groups.reduce((n, g) => n + g.length, 0),
+      MAX_MATCH_LINES,
+    );
+  });
+
+  await t.test('buildLineMatcher: literal for -S, regex with POSIX classes for -G, -i for both', () => {
+    assert.strictEqual(buildLineMatcher({ pickaxe: 'a.b' })('xa.by'), true);
+    assert.strictEqual(buildLineMatcher({ pickaxe: 'a.b' })('axb'), false);
+    assert.strictEqual(buildLineMatcher({ pickaxe: 'Needle', ignoreCase: true })('a NEEDLE'), true);
+    assert.strictEqual(buildLineMatcher({ diffRegex: 'foo[[:space:]]+bar' })('foo   bar'), true);
+    assert.strictEqual(buildLineMatcher({ diffRegex: '^gam+a$', ignoreCase: true })('GAMMA'), true);
+    assert.strictEqual(buildLineMatcher({ diffRegex: '(' })('a ( b'), true);
+  });
+
+  await t.test('searchCommits and the CLI print matching lines from a real repository', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'log.js', 'a\nb\nc\n', 'chore: base');
+      await commitFile(dir, 'log.js', 'a\nb\nconsole.error("Failed to process issue");\nc\n', 'fix: log failures');
+      await commitFile(dir, 'other.js', 'unrelated\n', 'chore: other');
+      const git = simpleGit(dir);
+      const commits = await searchCommits({ git, pickaxe: 'Failed to process issue', showMatches: true, context: 1 });
+      assert.deepStrictEqual(
+        commits.map((c) => c.subject),
+        ['fix: log failures'],
+      );
+      assert.deepStrictEqual(
+        commits[0].matches[0].groups[0].map((l) => [l.type, l.newLine, l.text, l.match]),
+        [
+          [' ', 2, 'b', false],
+          ['+', 3, 'console.error("Failed to process issue");', true],
+          [' ', 4, 'c', false],
+        ],
+      );
+      const { stdout } = await execFileAsync(
+        'node',
+        [SCRIPT, '-S', 'Failed to process issue', '--show-matches', '-C', '0'],
+        { cwd: dir },
+      );
+      assert.match(stdout, /fix: log failures\n {2}log\.js\n {2}> \+ {4}3 console\.error/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
