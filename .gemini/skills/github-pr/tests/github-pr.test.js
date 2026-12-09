@@ -1456,6 +1456,11 @@ test('github-pr skill - parseReplyArgs unit tests', async (t) => {
 
   await t.test('rejects -m and -p without a value', () => {
     assert.deepStrictEqual(parseReplyArgs(['123', '-m']), { error: "Option '-m' requires a value." });
+    // '#0' must not become a falsy PR that falls back to comment-owner or current-PR lookup
+    const zero = { error: 'The PR number must be a positive integer.' };
+    assert.deepStrictEqual(parseReplyArgs(['123', 'body', '#0']), zero);
+    assert.deepStrictEqual(parseReplyArgs(['123', 'body', '-p', '0']), zero);
+    assert.deepStrictEqual(parseReplyArgs(['#0', '123', 'body']), zero);
     assert.deepStrictEqual(parseReplyArgs(['123', 'body', '-p']), { error: "Option '-p' requires a value." });
     assert.deepStrictEqual(parseReplyArgs(['123', '-p', '--body', 'x']), { error: "Option '-p' requires a value." });
   });

@@ -732,6 +732,7 @@ test('github-issues skill - every script prints usage for --help', async (t) => 
     const invocations = [
       { label: 'absolute path', cwd: repoRoot, file: path.join(scriptsDir, script) },
       { label: 'relative from skill dir', cwd: skillDir, file: `./scripts/${script}` },
+      { label: 'path without .js', cwd: repoRoot, file: path.join(scriptsDir, script.replace(/\.js$/, '')) },
     ];
     if (fs.existsSync(symlinkScriptsDir)) {
       invocations.push({ label: '.agents symlink', cwd: repoRoot, file: path.join(symlinkScriptsDir, script) });

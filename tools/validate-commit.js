@@ -325,8 +325,14 @@ async function main() {
   let explicitAffectsProduct = null;
   let filesFrom = process.env.COMMIT_FILES_FILE || '';
 
+  const valueOptions = new Set(['-m', '--message', '--range', '-b', '--base', '--files-from']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (valueOptions.has(arg) && (i + 1 >= args.length || args[i + 1] === '')) {
+      // A bare option must not silently fall back to another source (e.g. the index)
+      console.error(`❌ Option '${arg}' requires a value.`);
+      process.exit(1);
+    }
     if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
       message = args[i + 1];
       i++;

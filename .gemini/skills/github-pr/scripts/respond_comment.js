@@ -48,7 +48,8 @@ export async function respondComment({ octokit, owner, repo, prNumber, commentId
  * - [pr_target, comment_id, ...body]
  * - [pr_target, 'general', ...body]
  * - ['general', ...body]
- * - [pr_target, body] (a bare PR number followed by unquoted words is rejected as ambiguous)
+ * - [pr_target, body] (a bare PR number followed by two or more body tokens is rejected as ambiguous;
+ *   a single token after it is the body, because shell quoting is not visible in argv)
  * - [...body]
  * - [-p pr_target] [comment_id_or_general] [-m body]
  * Unknown options and options without a value return `{ error }`.
@@ -211,8 +212,9 @@ Options:
   -m, --body <text>            Specify comment body explicitly
   -h, --help                   Show this help message
 
-Unknown options are rejected. A bare PR number followed by unquoted words (e.g. '5 files changed')
-is rejected as ambiguous: quote the body, write the PR as '#5', or use -p / -m.
+Unknown options are rejected. A bare PR number followed by two or more unquoted words
+(e.g. '5 files changed') is rejected as ambiguous: quote the body, write the PR as '#5', or use
+-p / -m. A single argument after a bare number (e.g. '5 LGTM' or '5 "Looks good"') is posted on PR #5.
 A PR URL must point at the target repository.
 
 Environment Variables:

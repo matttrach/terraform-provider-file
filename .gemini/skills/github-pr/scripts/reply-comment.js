@@ -139,10 +139,26 @@ export async function replyComment({ octokit, owner, repo, prNumber, commentId, 
  * Unknown options and options without a value return `{ error }`. When the PR comes from a URL,
  * `prUrl` is returned so the caller can check that the URL belongs to the target repository.
  * @param {Array<string>} args
+ * An explicit PR number that is not positive (e.g. '#0' or '-p 0') is an error: a falsy number would
+ * otherwise fall through to comment-owner or current-branch lookup and post to an unrelated PR.
  * @returns {{commentId?: number|string, body?: string, prNumber?: number, prTarget?: string, prUrl?: string,
  *   error?: string}}
  */
 export function parseReplyArgs(args) {
+  const parsed = parseReplyArgsLoose(args);
+  if (parsed.prNumber !== undefined && !(Number.isSafeInteger(parsed.prNumber) && parsed.prNumber > 0)) {
+    return { error: 'The PR number must be a positive integer.' };
+  }
+  return parsed;
+}
+
+/**
+ * Positional parsing behind parseReplyArgs; the PR number is not range-checked here.
+ * @param {Array<string>} args
+ * @returns {{commentId?: number|string, body?: string, prNumber?: number, prTarget?: string, prUrl?: string,
+ *   error?: string}}
+ */
+function parseReplyArgsLoose(args) {
   if (!args || args.length < 2) {
     return {};
   }

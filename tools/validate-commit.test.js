@@ -222,6 +222,14 @@ test('tools/validate-commit.js - commit file list (COMMIT_FILES_FILE)', async (t
       assert.strictEqual(flag.code, 1);
     });
 
+    await t.test('CLI rejects a value option given without a value', async () => {
+      for (const opt of ['--files-from', '-m', '--range', '--base']) {
+        const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: '' }, [opt]);
+        assert.strictEqual(res.code, 1, opt);
+        assert.match(res.stderr, new RegExp(`Option '${opt}' requires a value`));
+      }
+    });
+
     await t.test('CLI fails clearly when the file list cannot be read', async () => {
       const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: path.join(tmp, 'missing') });
       assert.strictEqual(res.code, 1);

@@ -157,7 +157,7 @@ Unknown flags (e.g. `--unresolved-only`) and more than one PR target are rejecte
     ```bash
     node ./scripts/respond_comment.js -p <pr_target> [comment_id_or_general] -m "Your comment text"
     ```
-  - A bare leading number followed by unquoted words (e.g. `respond_comment.js 5 files changed`) is rejected as ambiguous. Quote the body, write the PR as `#5`, or use `-p` / `-m`.
+  - A bare leading number followed by two or more unquoted words (e.g. `respond_comment.js 5 files changed`) is rejected as ambiguous. Quote the body, write the PR as `#5`, or use `-p` / `-m`. A single argument after a bare number (`respond_comment.js 5 "Looks good"`) is posted on PR #5, since the script cannot see shell quoting.
 
 ### 7. Resolve and Unresolve Review Threads
 
