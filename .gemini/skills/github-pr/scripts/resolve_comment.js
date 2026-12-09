@@ -113,15 +113,19 @@ export async function resolveThread({ octokit, threadId, owner, repo, prNumber, 
  * Unknown options (e.g. a mistyped '--unresolved'), options without a value, and extra arguments
  * return `{ error }` so a typo can never perform the opposite action. When the PR comes from a URL,
  * `prUrl` is returned so the caller can check that the URL belongs to the target repository.
+ * `-p current` sets `pinCurrent` so the caller uses the current branch PR instead of the comment owner.
  * @param {Array<string>} args
  * @returns {{threadId?: string|number, prNumber?: number, prTarget?: string, prUrl?: string, unresolve: boolean,
- *   error?: string}}
+ *   pinCurrent?: boolean, error?: string}}
  */
 export function parseResolveArgs(args = []) {
   const state = {};
   const result = parseResolveArgsInner(args, state);
   if (!result.error && state.prUrl !== undefined) {
     result.prUrl = state.prUrl;
+  }
+  if (!result.error && state.pinCurrent) {
+    result.pinCurrent = true;
   }
   return result;
 }
@@ -160,6 +164,7 @@ function parseResolveArgsInner(args, state) {
     }
     prTarget = rawPr;
     prNumber = isNum(rawPr) ? toNum(rawPr) : undefined;
+    state.pinCurrent = rawPr.trim() === 'current';
     cleanArgs.splice(prIndex, 2);
   }
 
@@ -272,7 +277,8 @@ Arguments:
   pr_number                    PR number or URL (required when resolving by numeric comment ID)
 
 Options:
-  -p, --pr <pr_target>         Target PR number, URL, branch, or 'current' (unambiguous)
+  -p, --pr <pr_target>         Target PR number, URL, branch, or 'current' (unambiguous; '-p current'
+                               uses the current branch PR instead of the PR that owns the comment)
   --unresolve                  Unresolve the review thread instead of resolving it
   -h, --help                   Show this help message
 
@@ -292,7 +298,15 @@ async function main() {
     process.exit(0);
   }
 
-  const { threadId, prNumber: parsedPr, prTarget, prUrl, unresolve, error: parseError } = parseResolveArgs(args);
+  const {
+    threadId,
+    prNumber: parsedPr,
+    prTarget,
+    prUrl,
+    pinCurrent,
+    unresolve,
+    error: parseError,
+  } = parseResolveArgs(args);
 
   if (parseError) {
     console.error(`❌ Error: ${parseError}`);
@@ -311,7 +325,9 @@ async function main() {
   let prNumber = parsedPr;
 
   const isNumericComment = /^#?\d+$/.test(String(threadId));
-  if (isNumericComment || prUrl) {
+  // Any explicit target (including for a PRRT_ thread ID) must resolve, or the command fails
+  const explicitTarget = pinCurrent || Boolean(!prNumber && prTarget && prTarget !== 'current');
+  if (isNumericComment || prUrl || explicitTarget) {
     try {
       const details = await getRepoDetails();
       owner = details.owner;
@@ -319,10 +335,19 @@ async function main() {
       if (prUrl) {
         assertPrUrlRepo(prUrl, owner, repo);
       }
-      if (isNumericComment && !prNumber && prTarget && prTarget !== 'current') {
+      if (pinCurrent) {
+        // An explicit '-p current' pins the current branch PR; never redirect to the comment's owner
+        prNumber = await getCurrentPRNumber(octokit, { owner, repo });
+        if (!prNumber) {
+          throw new Error("No open PR found for the current branch ('-p current').");
+        }
+      } else if (!prNumber && prTarget && prTarget !== 'current') {
         // An explicit PR target that cannot be resolved is an error, never a silent fallback
         const pr = await findPR({ octokit, owner, repo, target: prTarget });
-        prNumber = pr?.number;
+        if (!pr?.number) {
+          throw new Error(`Could not resolve PR target '${prTarget}'.`);
+        }
+        prNumber = pr.number;
       }
     } catch (err) {
       console.error(`❌ Error: ${err.message}`);

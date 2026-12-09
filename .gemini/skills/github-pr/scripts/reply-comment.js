@@ -141,13 +141,23 @@ export async function replyComment({ octokit, owner, repo, prNumber, commentId, 
  * @param {Array<string>} args
  * An explicit PR number that is not positive (e.g. '#0' or '-p 0') is an error: a falsy number would
  * otherwise fall through to comment-owner or current-branch lookup and post to an unrelated PR.
+ * `-p current` sets `pinCurrent` so the caller uses the current branch PR instead of the comment
+ * owner; a positional 'current' is the default, which prefers the PR that owns the comment.
  * @returns {{commentId?: number|string, body?: string, prNumber?: number, prTarget?: string, prUrl?: string,
- *   error?: string}}
+ *   pinCurrent?: boolean, error?: string}}
  */
 export function parseReplyArgs(args) {
   const parsed = parseReplyArgsLoose(args);
+  if (parsed.error) {
+    return parsed;
+  }
   if (parsed.prNumber !== undefined && !(Number.isSafeInteger(parsed.prNumber) && parsed.prNumber > 0)) {
     return { error: 'The PR number must be a positive integer.' };
+  }
+  // Same lookup the loose parser uses for -p/--pr, so both agree on which argument is the target
+  const prIndex = (args || []).findIndex((a) => a === '-p' || a === '--pr');
+  if (prIndex !== -1 && String(args[prIndex + 1]).trim() === 'current') {
+    parsed.pinCurrent = true;
   }
   return parsed;
 }
@@ -406,7 +416,8 @@ Arguments:
                                written as '#N', a URL, or 'current'; a trailing bare number is body text.
 
 Options:
-  -p, --pr <pr_target>         Target PR number, URL, branch, or 'current' (unambiguous)
+  -p, --pr <pr_target>         Target PR number, URL, branch, or 'current' (unambiguous; '-p current'
+                               uses the current branch PR instead of the PR that owns the comment)
   -m, --body <text>            Specify reply body explicitly
   -h, --help                   Show this help message
 
@@ -426,7 +437,7 @@ async function main() {
     process.exit(0);
   }
 
-  const { prNumber: parsedPr, prTarget, prUrl, commentId, body, error: parseError } = parseReplyArgs(args);
+  const { prNumber: parsedPr, prTarget, prUrl, pinCurrent, commentId, body, error: parseError } = parseReplyArgs(args);
   let prNumber = parsedPr;
 
   if (parseError) {
@@ -447,7 +458,13 @@ async function main() {
     if (prUrl) {
       assertPrUrlRepo(prUrl, owner, repo);
     }
-    if ((!prNumber || isNaN(prNumber)) && prTarget && prTarget !== 'current') {
+    if (pinCurrent) {
+      // An explicit '-p current' pins the current branch PR; never redirect to the comment's owner
+      prNumber = await getCurrentPRNumber(octokit, { owner, repo });
+      if (!prNumber) {
+        throw new Error("No open PR found for the current branch ('-p current').");
+      }
+    } else if ((!prNumber || isNaN(prNumber)) && prTarget && prTarget !== 'current') {
       // An explicit PR target that cannot be resolved is an error, never a silent fallback
       const pr = await findPR({ octokit, owner, repo, target: prTarget });
       prNumber = pr?.number;

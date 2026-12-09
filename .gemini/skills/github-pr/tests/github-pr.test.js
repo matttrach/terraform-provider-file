@@ -1634,7 +1634,13 @@ test('github-pr skill - parseReplyArgs unit tests', async (t) => {
       prNumber: undefined,
       commentId: 'PRRT_abc',
       body: 'Thread reply',
+      pinCurrent: true,
     });
+
+    // Only an explicit '-p current' pins the current PR; positional 'current' is the default
+    assert.strictEqual(parseReplyArgs(['-p', 'current', '123', '-m', 'x']).pinCurrent, true);
+    assert.strictEqual(parseReplyArgs(['current', '123', 'x']).pinCurrent, undefined);
+    assert.strictEqual(parseReplyArgs(['123', '-p', '42', '-m', 'x']).pinCurrent, undefined);
   });
 
   await t.test('returns empty object for fewer than 2 arguments', () => {
@@ -1644,6 +1650,14 @@ test('github-pr skill - parseReplyArgs unit tests', async (t) => {
 });
 
 test('github-pr skill - parseResolveArgs unit tests', async (t) => {
+  await t.test("sets pinCurrent only for an explicit '-p current'", () => {
+    assert.strictEqual(parseResolveArgs(['-p', 'current', '123']).pinCurrent, true);
+    assert.strictEqual(parseResolveArgs(['--pr', 'current', 'PRRT_abc']).pinCurrent, true);
+    assert.strictEqual(parseResolveArgs(['current', '123']).pinCurrent, undefined);
+    assert.strictEqual(parseResolveArgs(['123']).pinCurrent, undefined);
+    assert.strictEqual(parseResolveArgs(['-p', '42', '123']).pinCurrent, undefined);
+  });
+
   await t.test('returns empty object when args is empty', () => {
     assert.deepStrictEqual(parseResolveArgs([]), { unresolve: false });
     assert.deepStrictEqual(parseResolveArgs(undefined), { unresolve: false });
