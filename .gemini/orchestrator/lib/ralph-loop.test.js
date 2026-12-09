@@ -92,6 +92,7 @@ test('buildReviewPrompt formatting and feedback injection', async (t) => {
     assert.ok(prompt.includes('<git_diff>\ndiff --git a/main.go b/main.go\n</git_diff>'));
     assert.ok(prompt.includes('<modified_files>\n<file path="main.go">package main</file>\n</modified_files>'));
     assert.ok(!prompt.includes('<validation_failure>'));
+    assert.ok(prompt.includes('and a granular "strategic_intent"'));
   });
 
   await t.test('injects negative feedback when lastValidation failed', () => {
@@ -1214,7 +1215,9 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
       assert.ok(prompt.includes('1 critical, 0 medium, 1 minor'));
       assert.ok(prompt.includes('implement ALL suggestions'));
       assert.ok(prompt.includes('1. [critical] Fix leak'));
-      assert.ok(prompt.includes('call update_topic with a descriptive "title" and "summary"'));
+      assert.ok(
+        prompt.includes('call update_topic with a descriptive "title", "summary", and a granular "strategic_intent"'),
+      );
       assert.ok(
         prompt.includes('You have access to GrepSearch (and grep_search) to search across workspace file contents.'),
       );
@@ -1227,7 +1230,7 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
       );
       assert.ok(prompt.includes('Formulate a clear implementation plan for addressing the review suggestions'));
       assert.ok(prompt.includes("CRITICAL PLAN INTEGRITY RULE: Do NOT overwrite or wipe 'plans/current.md'"));
-      assert.ok(!prompt.includes('"strategic_intent"'));
+      assert.ok(prompt.includes('strategic_intent: "Implement suggestion 1 in the affected file"'));
       assert.ok(prompt.includes('⚠️ PREVIOUS VALIDATION FAILURE (Deterministic Backpressure):'));
       assert.ok(prompt.includes('STDOUT:\nFAIL: TestSomething'));
       assert.ok(prompt.includes('STDERR / ERRORS:\npanic: nil pointer dereference'));
@@ -2402,6 +2405,7 @@ Validate nil pointer before lookup.
     assert.ok(prompt.includes('formulate a clear implementation plan for addressing the suggestions'));
     assert.ok(prompt.includes("CRITICAL PLAN INTEGRITY RULE: Do NOT overwrite or wipe 'plans/current.md'"));
     assert.ok(prompt.includes('WHICH suggestions were implemented'));
+    assert.ok(prompt.includes('strategic_intent: "Implement suggestion 1 in the affected file"'));
   });
 
   await t.test('buildBatchSuggestionImplementationPrompt caps validation output length safely', () => {
