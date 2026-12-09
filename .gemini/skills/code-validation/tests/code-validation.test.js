@@ -1182,6 +1182,12 @@ test('code-validation skill - review.js and orchestrator CLI parsing', async (t)
     assert.strictEqual(helpOpts.help, true);
   });
 
+  await t.test('parseReviewArgs rejects positional arguments', () => {
+    assert.strictEqual(parseReviewArgs(['5']).error, "Unexpected argument: '5'");
+    assert.strictEqual(parseReviewArgs(['--review-loop', 'extra']).error, "Unexpected argument: 'extra'");
+    assert.strictEqual(parseReviewArgs(['-u', '5']).error, undefined);
+  });
+
   await t.test('parseReviewArgs parses flags and options', () => {
     const opts = parseReviewArgs(['--review-loop', '--auto-commit', '-t', 'Special Task']);
     assert.strictEqual(opts.useCase, '6');
