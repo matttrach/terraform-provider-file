@@ -2521,6 +2521,15 @@ test('github-pr skill - remediate_pr unit tests', async (t) => {
     assert.deepStrictEqual(parseRemediateArgs(['458', '--force']), { error: "Unknown option '--force'." });
   });
 
+  await t.test('parseRemediateArgs rejects extra positional arguments', () => {
+    assert.deepStrictEqual(parseRemediateArgs(['458', '123abc']), {
+      error: "Unexpected extra argument '123abc'. Only one PR target is allowed.",
+    });
+    assert.deepStrictEqual(parseRemediateArgs(['458', '--json', '459']), {
+      error: "Unexpected extra argument '459'. Only one PR target is allowed.",
+    });
+  });
+
   await t.test('closeThread throws when threadId or message is missing', async () => {
     await assert.rejects(async () => closeThread({ threadId: '', message: 'test' }), /Thread ID is required/);
     await assert.rejects(async () => closeThread({ threadId: 'T1', message: '   ' }), /Reply message is required/);
@@ -2575,6 +2584,15 @@ test('github-pr skill - hide_copilot_review unit tests', async (t) => {
   await t.test('parseHideArgs rejects unknown option-like tokens', () => {
     assert.deepStrictEqual(parseHideArgs(['-5']), { error: "Unknown option '-5'." });
     assert.deepStrictEqual(parseHideArgs(['458', '--force']), { error: "Unknown option '--force'." });
+  });
+
+  await t.test('parseHideArgs rejects extra positional arguments', () => {
+    assert.deepStrictEqual(parseHideArgs(['458', '123abc']), {
+      error: "Unexpected extra argument '123abc'. Only one PR target is allowed.",
+    });
+    assert.deepStrictEqual(parseHideArgs(['current', '458']), {
+      error: "Unexpected extra argument '458'. Only one PR target is allowed.",
+    });
   });
 
   await t.test('minimizeComment throws when subjectId is missing', async () => {

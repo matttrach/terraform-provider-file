@@ -255,6 +255,7 @@ export function parseHideArgs(args = []) {
     dryRun: false,
     json: false,
   };
+  let targetSeen = false;
 
   for (const a of args) {
     if (a === '-h' || a === '--help') {
@@ -265,7 +266,10 @@ export function parseHideArgs(args = []) {
       result.json = true;
     } else if (a.startsWith('-')) {
       return { error: `Unknown option '${a}'.` };
-    } else if (result.prTarget === 'current') {
+    } else if (targetSeen) {
+      return { error: `Unexpected extra argument '${a}'. Only one PR target is allowed.` };
+    } else {
+      targetSeen = true;
       result.prTarget = a;
     }
   }

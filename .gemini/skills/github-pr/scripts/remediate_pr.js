@@ -165,6 +165,7 @@ export function parseRemediateArgs(args = []) {
   }
 
   const result = { prTarget: 'current' };
+  let targetSeen = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -197,7 +198,10 @@ export function parseRemediateArgs(args = []) {
       result.message = val;
     } else if (a.startsWith('-')) {
       return { error: `Unknown option '${a}'.` };
-    } else if (result.prTarget === 'current') {
+    } else if (targetSeen) {
+      return { error: `Unexpected extra argument '${a}'. Only one PR target is allowed.` };
+    } else {
+      targetSeen = true;
       result.prTarget = a;
     }
   }
