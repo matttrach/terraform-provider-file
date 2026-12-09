@@ -9,8 +9,11 @@ import * as readline from 'node:readline/promises';
 import { promisify } from 'node:util';
 
 import { tool, z } from '@google/gemini-cli-sdk';
+import { simpleGit } from 'simple-git';
 
 import { PREFERRED_DEFAULT_BRANCHES } from '../skills/git/scripts/create-branch.js';
+import { createCommit } from '../skills/git/scripts/commit.js';
+import { stageFiles } from '../skills/git/scripts/stage-files.js';
 
 // Import our deterministic modular libraries
 import { flushLogs, initializeAgentRunner, isAbortError, runAgentSession } from './lib/agent-runner.js';
@@ -136,47 +139,55 @@ async function getWorkingTreePaths(targetRepoRoot) {
 }
 
 /**
- * Builds the argv for invoking the git skill's stage-files.js. Explicit paths always follow
- * a `--` separator so a reviewed path such as `-A` or `--force` is staged as a path and never
- * parsed as a stage-files.js option. With no explicit paths, all modified and untracked files
- * are staged.
+ * Stages explicit reviewed paths through the git skill's `stageFiles` (which enforces
+ * .aiexclude and stages with `--` in argv-bounded chunks). Calling the skill function in
+ * process, rather than spawning stage-files.js with the paths in argv, means a reviewed path
+ * such as `-A` or `--force` is never parsed as a CLI option and large path lists cannot
+ * exceed ARG_MAX (E2BIG) at the process boundary.
  * @param {string} root - Repository root
- * @param {Array<string>|null} [filesToStage]
- * @returns {Array<string>}
+ * @param {Array<string>} files - Paths to stage
+ * @param {{git?: import('simple-git').SimpleGit}} [options]
+ * @returns {Promise<Array<string>>} The staged paths
  */
-export function buildStageFilesArgs(root, filesToStage = null) {
-  const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-  if (Array.isArray(filesToStage) && filesToStage.length > 0) {
-    return [stageScript, '--', ...filesToStage];
-  }
-  return [stageScript, '--all', '--include-untracked'];
+export async function stageReviewedFiles(root, files, { git = simpleGit(root) } = {}) {
+  return stageFiles({ git, files });
 }
 
 /**
  * Stages changes and executes a validated commit using git skill scripts.
+ * Explicit paths are staged and committed in process via the skill's `stageFiles` and
+ * `createCommit` (which commits through a NUL pathspec file), so no path is ever passed as
+ * a CLI argument. Without explicit paths, stage-files.js and commit.js run as scripts.
  * @param {string} commitMessage
  * @param {string} [targetRepoRoot]
- * @param {Array<string>} [filesToStage] - Specific files to stage (defaults to ['--all', '--include-untracked'])
+ * @param {Array<string>} [filesToStage] - Specific files to stage (defaults to all modified and untracked files)
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null) {
+export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null) {
   const root = targetRepoRoot || (await getRepoRoot());
 
   if (Array.isArray(filesToStage) && filesToStage.length === 0) {
     throw new Error('No reviewed files available to stage. Aborting commit to prevent staging unrelated files.');
   }
 
-  await execFileAsync(process.execPath, buildStageFilesArgs(root, filesToStage), {
+  if (filesToStage) {
+    const git = simpleGit(root);
+    await stageReviewedFiles(root, filesToStage, { git });
+    const summary = await createCommit({ git, message: commitMessage, files: filesToStage });
+    return {
+      stdout: `✅ Commit successfully created on branch '${summary.branch}'! (${summary.commit})\n`,
+      stderr: '',
+    };
+  }
+
+  const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
+  await execFileAsync(process.execPath, [stageScript, '--all', '--include-untracked'], {
     cwd: root,
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
   });
   const commitScript = path.join(root, '.gemini/skills/git/scripts/commit.js');
-  const commitArgs = ['-m', commitMessage];
-  if (filesToStage && filesToStage.length > 0) {
-    commitArgs.push('--files', ...filesToStage);
-  }
-  const { stdout, stderr } = await execFileAsync(process.execPath, [commitScript, ...commitArgs], {
+  const { stdout, stderr } = await execFileAsync(process.execPath, [commitScript, '-m', commitMessage], {
     cwd: root,
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
@@ -1023,7 +1034,7 @@ ${activePlanContent}
                 for (const file of filesToStage) {
                   reviewScopeFiles.add(file);
                 }
-                await execFileAsync(process.execPath, buildStageFilesArgs(root, filesToStage), { cwd: root });
+                await stageReviewedFiles(root, filesToStage);
               }
             }
           : null,
@@ -1086,9 +1097,7 @@ ${activePlanContent}
           reviewScopeFiles.add(file);
         }
         try {
-          await execFileAsync(process.execPath, buildStageFilesArgs(repoRoot, filesToStage), {
-            cwd: repoRoot,
-          });
+          await stageReviewedFiles(repoRoot, filesToStage);
         } catch (err) {
           const errText = typeof err === 'string' ? err : `${err?.message || ''} ${err?.stderr || ''}`;
           if (errText.includes('No files specified to stage') || errText.includes('No files to stage')) {

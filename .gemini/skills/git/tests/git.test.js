@@ -2085,35 +2085,62 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     const parsed4 = parseCommitOptions(['-m', 'fix: test message', '--files', 'file1.js', 'file2.js']);
     assert.strictEqual(parsed4.message, 'fix: test message');
     assert.deepStrictEqual(parsed4.files, ['file1.js', 'file2.js']);
+
+    // Everything after `--` is a file, even when it looks like a flag.
+    const parsed5 = parseCommitOptions(['-m', 'docs: x', '--', '-A', '--amend', '-p', 'a.txt']);
+    assert.strictEqual(parsed5.message, 'docs: x');
+    assert.strictEqual(parsed5.push, false);
+    assert.deepStrictEqual(parsed5.files, ['-A', '--amend', '-p', 'a.txt']);
   });
 
-  await t.test('createCommit passes scoped files to git.commit and diffSummary', async () => {
-    let committedFiles = null;
-    let cachedArgs = null;
+  await t.test('createCommit commits scoped files via a NUL pathspec file, not argv', async () => {
+    let rawArgs = null;
+    let pathspecContents = null;
+    let pathspecFile = null;
+    const cachedArgs = [];
+    const files = ['docs/README.md', '--amend', ...Array.from({ length: 150 }, (_, i) => `docs/${i}.md`)];
 
     const mockGit = {
       branch: async () => ({ current: 'feature/commit-scoped-test' }),
       diffSummary: async (args) => {
-        cachedArgs = args;
+        cachedArgs.push(args);
         return { files: [{ file: 'docs/README.md' }] };
       },
-      revparse: async () => process.cwd(),
-      commit: async (msg, files) => {
-        committedFiles = files;
-        return { commit: '1234567', branch: 'feature/commit-scoped-test' };
+      revparse: async (args) => (args[0] === 'HEAD' ? '1234567\n' : process.cwd()),
+      commit: async () => {
+        throw new Error('scoped commits must not use git.commit (no -- separator)');
+      },
+      raw: async (args) => {
+        rawArgs = args;
+        pathspecFile = args.find((a) => a.startsWith('--pathspec-from-file=')).slice('--pathspec-from-file='.length);
+        pathspecContents = await fs.readFile(pathspecFile, 'utf8');
+        return '';
       },
     };
 
     const summary = await createCommit({
       git: mockGit,
       message: 'docs: update readme',
-      files: ['docs/README.md'],
+      files,
       checkSpellingFn: async () => ({ valid: true }),
     });
 
     assert.strictEqual(summary.commit, '1234567');
-    assert.deepStrictEqual(committedFiles, ['docs/README.md']);
-    assert.ok(cachedArgs.includes('docs/README.md'));
+    assert.strictEqual(summary.branch, 'feature/commit-scoped-test');
+    assert.deepStrictEqual(rawArgs.slice(0, 4), ['commit', '-s', '-m', 'docs: update readme']);
+    assert.ok(rawArgs.includes('--pathspec-file-nul'));
+    assert.ok(!rawArgs.some((a) => files.includes(a)), 'paths must not appear in argv');
+    assert.deepStrictEqual(pathspecContents.split('\0').slice(0, -1), files);
+    await assert.rejects(fs.access(pathspecFile), 'pathspec file is removed after the commit');
+    // The scoped diff is chunked (152 paths > 100 per chunk) and every chunk uses `--`.
+    assert.strictEqual(cachedArgs.length, 2);
+    for (const args of cachedArgs) {
+      assert.deepStrictEqual(args.slice(0, 3), ['--no-ext-diff', '--cached', '--']);
+    }
+    assert.deepStrictEqual(
+      cachedArgs.flatMap((a) => a.slice(3)),
+      files,
+    );
   });
 
   await t.test('createCommit invokes pushBranch when push is true', async () => {
