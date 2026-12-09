@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { simpleGit } from 'simple-git';
 import { isExcludedByAIExclude } from './read-ignored-file.js';
+import { isMainModule } from './is-main-module.js';
 
 /** Maximum number of paths passed to a single `git add` invocation. */
 export const STAGE_CHUNK_SIZE = 100;
@@ -48,14 +49,16 @@ export function chunkPaths(paths, { maxCount = STAGE_CHUNK_SIZE, maxBytes = STAG
 
 /**
  * Stages one chunk of paths. If git rejects a pathspec that no longer exists, the chunk is
- * split into paths that exist (re-added, including broken symlinks) and paths that are gone
- * (removed from the index with `git rm --ignore-unmatch`).
+ * split into paths that exist (re-added, including broken symlinks) and paths that are gone.
+ * A gone path that is still in the index is a deletion and is removed from the index only
+ * (`git rm --cached`, so the working tree is never touched). A path that is neither on disk
+ * nor in the index (a typo) is an error. Everything is classified before the index changes.
  * @param {import('simple-git').SimpleGit} git
- * @param {string} root
+ * @param {string} cwd - The directory git resolves relative paths against
  * @param {Array<string>} chunk
  * @returns {Promise<void>}
  */
-async function addChunk(git, root, chunk) {
+async function addChunk(git, cwd, chunk) {
   try {
     // `--` ends option parsing so paths beginning with `-` are never read as git flags.
     await git.raw(['add', '--', ...chunk]);
@@ -65,26 +68,35 @@ async function addChunk(git, root, chunk) {
     }
     const existing = [];
     const missing = [];
-    await Promise.all(
-      chunk.map(async (file) => {
-        const fullPath = path.isAbsolute(file) ? file : path.resolve(root, file);
-        try {
-          await fs.lstat(fullPath);
-          existing.push(file);
-        } catch (statErr) {
-          if (statErr.code === 'ENOENT' || statErr.code === 'ENOTDIR') {
-            missing.push(file);
-          } else {
-            throw statErr;
-          }
+    for (const file of chunk) {
+      const fullPath = path.isAbsolute(file) ? file : path.resolve(cwd, file);
+      try {
+        await fs.lstat(fullPath);
+        existing.push(file);
+      } catch (statErr) {
+        if (statErr.code === 'ENOENT' || statErr.code === 'ENOTDIR') {
+          missing.push(file);
+        } else {
+          throw statErr;
         }
-      }),
-    );
+      }
+    }
+    const indexed = [];
+    const unknown = [];
+    for (const file of missing) {
+      const listed = await git.raw(['ls-files', '-z', '--', file]);
+      (listed && listed.replace(/\0/g, '').trim() ? indexed : unknown).push(file);
+    }
+    if (unknown.length > 0) {
+      throw new Error(`Path not found on disk or in the index: ${unknown.map((f) => `'${f}'`).join(', ')}`, {
+        cause: err,
+      });
+    }
     if (existing.length > 0) {
       await git.raw(['add', '--', ...existing]);
     }
-    if (missing.length > 0) {
-      await git.raw(['rm', '--ignore-unmatch', '--', ...missing]);
+    if (indexed.length > 0) {
+      await git.raw(['rm', '--cached', '--ignore-unmatch', '-r', '-q', '--', ...indexed]);
     }
   }
 }
@@ -99,11 +111,16 @@ async function addChunk(git, root, chunk) {
  * @returns {Promise<Array<string>>} List of staged files
  */
 export async function stageFiles({ git = simpleGit(), files = [], all = false, includeUntracked = false }) {
-  const root = (await git.revparse(['--show-toplevel'])).trim();
+  // git resolves relative paths against its working directory, which may be a subdirectory
+  // of the repository, so policy checks and existence checks must use the same base.
+  const [root, prefix = ''] = (await git.revparse(['--show-toplevel', '--show-prefix']))
+    .split('\n')
+    .map((l) => l.trim());
+  const cwd = prefix ? path.join(root, prefix) : root;
 
-  let targets = [...files];
+  let targets = [...new Set(files)];
   if (all || includeUntracked) {
-    const args = ['-c', 'core.quotepath=false', 'ls-files'];
+    const args = ['-c', 'core.quotepath=false', 'ls-files', '-z'];
     if (all) {
       args.push('-m', '-d');
     }
@@ -111,10 +128,7 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
       args.push('-o', '--exclude-standard');
     }
     const statusOutput = await git.raw(args);
-    const listed = statusOutput
-      .split('\n')
-      .map((l) => l.trim().replace(/^"(.*)"$/, '$1'))
-      .filter(Boolean);
+    const listed = statusOutput.split('\0').filter(Boolean);
     targets = [...new Set([...targets, ...listed])];
     if (targets.length === 0) {
       return [];
@@ -127,7 +141,7 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
 
   await Promise.all(
     targets.map(async (file) => {
-      const fullPath = path.isAbsolute(file) ? file : path.resolve(root, file);
+      const fullPath = path.isAbsolute(file) ? file : path.resolve(cwd, file);
       const isBlocked = await isExcludedByAIExclude(fullPath, root);
       if (isBlocked) {
         throw new Error(`File '${file}' is blocked by .aiexclude policy. Staging aborted.`);
@@ -139,7 +153,7 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
   // changesets never exceed the OS argument-size limit. Chunks run sequentially because git
   // holds a single index lock.
   for (const chunk of chunkPaths(targets)) {
-    await addChunk(git, root, chunk);
+    await addChunk(git, cwd, chunk);
   }
   return targets;
 }
@@ -169,6 +183,9 @@ export function printHelp() {
   console.log(`Usage: stage-files.js [--] <file1> [file2...] | --all | --include-untracked
 
 Stages files safely in the git index while enforcing .aiexclude policy checks.
+Paths are relative to the current directory, as with git add. A path that no longer exists on
+disk is staged as a deletion when it is in the index; a path that is neither on disk nor in the
+index is an error. Duplicate paths are staged once.
 
 Options:
   -A, --all              Stage modified and deleted files
@@ -208,6 +225,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
   main();
 }

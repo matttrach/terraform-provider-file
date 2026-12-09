@@ -161,9 +161,11 @@ export async function stageReviewedFiles(root, files, { git = simpleGit(root) } 
  * @param {string} commitMessage
  * @param {string} [targetRepoRoot]
  * @param {Array<string>} [filesToStage] - Specific files to stage (defaults to all modified and untracked files)
+ * @param {{gpgSign?: boolean}} [options] - Commits are signed by default; `gpgSign: false`
+ *   passes --no-gpg-sign explicitly
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null) {
+export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null, { gpgSign = true } = {}) {
   const root = targetRepoRoot || (await getRepoRoot());
 
   if (Array.isArray(filesToStage) && filesToStage.length === 0) {
@@ -173,7 +175,7 @@ export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage
   if (filesToStage) {
     const git = simpleGit(root);
     await stageReviewedFiles(root, filesToStage, { git });
-    const summary = await createCommit({ git, message: commitMessage, files: filesToStage });
+    const summary = await createCommit({ git, message: commitMessage, files: filesToStage, gpgSign });
     return {
       stdout: `✅ Commit successfully created on branch '${summary.branch}'! (${summary.commit})\n`,
       stderr: '',
@@ -187,7 +189,11 @@ export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage
     timeout: 60000,
   });
   const commitScript = path.join(root, '.gemini/skills/git/scripts/commit.js');
-  const { stdout, stderr } = await execFileAsync(process.execPath, [commitScript, '-m', commitMessage], {
+  const commitArgs = [commitScript, '-m', commitMessage];
+  if (!gpgSign) {
+    commitArgs.push('--no-gpg-sign');
+  }
+  const { stdout, stderr } = await execFileAsync(process.execPath, commitArgs, {
     cwd: root,
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
@@ -1316,7 +1322,7 @@ ${activePlanContent}
       }
 
       // Programmatically validate message
-      const validation = await validateMessage(candidateMsg);
+      const validation = await validateMessage(candidateMsg, { repoRoot, files: reviewedPaths });
       if (!validation.valid) {
         console.error(`❌ Error: ${validation.reason}`);
         console.log('Please adjust your commit type or description according to conventional commit guidelines.');

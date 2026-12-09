@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -49,6 +51,35 @@ export function fileAffectsProduct(filePath, roots = DEFAULT_PRODUCT_ROOTS) {
     const dirRoot = cleanRoot.endsWith('/') ? cleanRoot : `${cleanRoot}/`;
     return normalized === cleanRoot.replace(/\/+$/, '') || normalized.startsWith(dirRoot);
   });
+}
+
+/**
+ * Reads a NUL-separated list of repository-root-relative paths, as written by the git
+ * skill's commit.js for `make lint-commit COMMIT_FILES_FILE=<path>`.
+ * @param {string} filePath
+ * @returns {Promise<Array<string>>}
+ */
+export async function readCommitFiles(filePath) {
+  const content = await fs.readFile(filePath, 'utf8');
+  return content.split('\0').filter(Boolean);
+}
+
+/**
+ * Decides product impact for single-message validation. A file list (COMMIT_FILES_FILE or
+ * --files-from) wins over the --affects-product / --no-affects-product flags, so local
+ * checks use the same rule as CI, which derives impact from the changed files. The flags
+ * apply only when no list is given; with neither, the result is null (inspect the index).
+ * @param {object} params
+ * @param {Array<string>|null} [params.files]
+ * @param {boolean|null} [params.explicit]
+ * @param {Array<string>} [params.roots]
+ * @returns {boolean|null}
+ */
+export function resolveAffectsProduct({ files = null, explicit = null, roots = DEFAULT_PRODUCT_ROOTS }) {
+  if (Array.isArray(files)) {
+    return files.some((f) => fileAffectsProduct(f, roots));
+  }
+  return explicit;
 }
 
 /**
@@ -249,8 +280,17 @@ Options:
   -m, --message <text>     Validate a single commit message text
   --range <rev-range>      Validate commits within a git revision range (e.g. main..HEAD)
   -b, --base <branch>      Base branch for branch commits check (default: main or master)
-  --affects-product        Explicitly declare whether changes affect product code
+  --affects-product        Declare that the changes affect product code
+  --no-affects-product     Declare that the changes do not affect product code
+  --files-from <path>      NUL-separated list of changed paths, relative to the repository root
   -h, --help               Show this help message
+
+Environment:
+  COMMIT_MSG               Message to validate (same as --message)
+  COMMIT_FILES_FILE        Same as --files-from. When a file list is given, product impact is
+                           computed from it and the --affects-product flags are ignored, so the
+                           result matches CI. The flags apply only when no list is given.
+  COMMIT_RANGE, COMMIT_BASE  Same as --range and --base
 
 Default behavior:
   Validates all commits in current branch relative to base branch, or HEAD if on base branch.
@@ -283,6 +323,7 @@ async function main() {
   let range = process.env.COMMIT_RANGE || '';
   let baseBranch = process.env.COMMIT_BASE || '';
   let explicitAffectsProduct = null;
+  let filesFrom = process.env.COMMIT_FILES_FILE || '';
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -301,6 +342,11 @@ async function main() {
       i++;
     } else if (arg.startsWith('-b=') || arg.startsWith('--base=')) {
       baseBranch = arg.slice(arg.indexOf('=') + 1);
+    } else if (arg === '--files-from' && i + 1 < args.length) {
+      filesFrom = args[i + 1];
+      i++;
+    } else if (arg.startsWith('--files-from=')) {
+      filesFrom = arg.slice(arg.indexOf('=') + 1);
     } else if (arg === '--affects-product') {
       explicitAffectsProduct = true;
     } else if (arg === '--no-affects-product') {
@@ -312,7 +358,16 @@ async function main() {
 
   // Mode 1: Validate direct message string
   if (message) {
-    let affectsProduct = explicitAffectsProduct;
+    let files = null;
+    if (filesFrom) {
+      try {
+        files = await readCommitFiles(filesFrom);
+      } catch (err) {
+        console.error(`❌ Failed to read the commit file list '${filesFrom}': ${err.message}`);
+        process.exit(1);
+      }
+    }
+    let affectsProduct = resolveAffectsProduct({ files, explicit: explicitAffectsProduct, roots });
     if (affectsProduct === null) {
       try {
         const stagedDiff = await runGit(['diff', '--cached', '--name-only']);
@@ -431,6 +486,24 @@ async function resolveDefaultBranch() {
   return 'main';
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+/**
+ * Reports whether this module is the process entry point. Compares canonical real paths, and
+ * resolves the entry the way Node does, so symlinked directories, relative paths, and a path
+ * without the `.js` extension still match.
+ * @returns {boolean}
+ */
+function isMainModule() {
+  if (!process.argv[1]) {
+    return false;
+  }
+  try {
+    const entry = createRequire(import.meta.url).resolve(path.resolve(process.argv[1]));
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main();
 }

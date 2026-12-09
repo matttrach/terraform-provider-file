@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { PREFERRED_DEFAULT_BRANCHES } from './create-branch.js';
+import { isMainModule } from './is-main-module.js';
 
 /**
  * Gets diff between current branch and base branch (main/master).
@@ -205,6 +206,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
   main();
 }

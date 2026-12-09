@@ -31,6 +31,7 @@ import {
   checkBranchAncestry,
   parsePushArgs,
   PROTECTED_BRANCHES,
+  assertPlainBranchName,
   pushBranch,
   validatePushTarget,
 } from '../scripts/push.js';
@@ -45,6 +46,73 @@ import {
 } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
 import { unstageFiles } from '../scripts/unstage-files.js';
+
+/**
+ * Builds a simple-git mock for createCommit, amendCommit, and pushBranch. `raw()` dispatches
+ * on the git subcommand: `diff --name-only -z` returns NUL-separated paths (`--cached HEAD~1`
+ * returns the amended commit's paths), `log -1 --format=%B` returns the full message, and
+ * `commit` is recorded. Every call is recorded in `calls` for assertions.
+ */
+function makeRepoMock({
+  branch = 'feature/test-branch',
+  staged = [],
+  unstaged = [],
+  amendFiles = [],
+  body = '',
+  subject = '',
+  hasParent = true,
+  behind = '0',
+} = {}) {
+  const calls = { raw: [], diff: [], commit: [], gitCommit: [], push: [], fetch: [] };
+  const nul = (list) => list.map((f) => `${f}\0`).join('');
+  const git = {
+    branch: async () => ({ current: branch }),
+    getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
+    log: async () => ({ latest: { message: subject || body.split('\n')[0], hash: 'abc1234' } }),
+    revparse: async (args) => (args[0] === 'HEAD' ? 'fed4321\n' : process.cwd()),
+    fetch: async (...args) => {
+      calls.fetch.push(args);
+    },
+    commit: async (msg, paths, opts) => {
+      calls.gitCommit.push({ msg, paths, opts });
+      return { commit: 'def5678', branch };
+    },
+    push: async (remote, ref, flags) => {
+      calls.push.push({ remote, ref, flags });
+      return { pushed: [] };
+    },
+    raw: async (args) => {
+      calls.raw.push(args);
+      if (args.includes('diff')) {
+        calls.diff.push(args);
+        if (args.includes('HEAD~1')) {
+          return nul(amendFiles);
+        }
+        return nul(args.includes('--cached') ? staged : unstaged);
+      }
+      if (args[0] === 'log') {
+        return body;
+      }
+      if (args[0] === 'rev-parse') {
+        return hasParent ? 'abc0000\n' : '';
+      }
+      if (args.includes('ls-files')) {
+        return nul(amendFiles);
+      }
+      if (args[0] === 'rev-list') {
+        return behind;
+      }
+      if (args[0] === 'commit') {
+        calls.commit.push(args);
+      }
+      return '';
+    },
+  };
+  return { git, calls };
+}
+
+/** Speller and lint stubs that keep createCommit/amendCommit on the built-in checks. */
+const builtinChecks = { checkSpellingFn: async () => ({ valid: true }), lintCommitFn: null };
 
 test('git skill - commit message validation', async (t) => {
   await t.test('rejects empty or missing commit messages', () => {
@@ -239,13 +307,19 @@ test('git skill - stageFiles unit tests', async (t) => {
    * Builds a simple-git mock whose raw() records `git add` invocations separately
    * from other raw commands. Pass `onAdd` to throw on specific add calls.
    */
-  function makeStageGit({ root = process.cwd(), lsFiles = '', onAdd } = {}) {
+  function makeStageGit({ root = process.cwd(), lsFiles = '', onAdd, indexed = [] } = {}) {
     const addCalls = [];
     const rawCalls = [];
     const lsCalls = [];
+    const indexCalls = [];
     const git = {
       revparse: async () => root,
       raw: async (args) => {
+        // Per-path index lookup for paths missing on disk: `ls-files -z -- <path>`.
+        if (args[0] === 'ls-files') {
+          indexCalls.push(args);
+          return indexed.includes(args[3]) ? `${args[3]}\0` : '';
+        }
         if (args[0] === 'add') {
           addCalls.push(args);
           if (onAdd) {
@@ -261,7 +335,7 @@ test('git skill - stageFiles unit tests', async (t) => {
         return '';
       },
     };
-    return { git, addCalls, rawCalls, lsCalls };
+    return { git, addCalls, rawCalls, lsCalls, indexCalls };
   }
 
   await t.test('stages specified files when not blocked', async () => {
@@ -278,18 +352,18 @@ test('git skill - stageFiles unit tests', async (t) => {
   });
 
   await t.test('stages all tracked modified files when all is true', async () => {
-    const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\n' });
+    const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\0' });
     const staged = await stageFiles({ git, all: true });
-    assert.deepStrictEqual(lsCalls, [['-c', 'core.quotepath=false', 'ls-files', '-m', '-d']]);
+    assert.deepStrictEqual(lsCalls, [['-c', 'core.quotepath=false', 'ls-files', '-z', '-m', '-d']]);
     assert.deepStrictEqual(staged, ['package.json']);
     assert.deepStrictEqual(addCalls, [['add', '--', 'package.json']]);
   });
 
   await t.test('stages modified and untracked files when includeUntracked is true', async () => {
-    const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\nnewfile.txt\n' });
+    const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\0newfile.txt\0' });
     const staged = await stageFiles({ git, all: true, includeUntracked: true });
     assert.deepStrictEqual(lsCalls, [
-      ['-c', 'core.quotepath=false', 'ls-files', '-m', '-d', '-o', '--exclude-standard'],
+      ['-c', 'core.quotepath=false', 'ls-files', '-z', '-m', '-d', '-o', '--exclude-standard'],
     ]);
     assert.deepStrictEqual(staged, ['package.json', 'newfile.txt']);
     assert.deepStrictEqual(addCalls, [['add', '--', 'package.json', 'newfile.txt']]);
@@ -297,6 +371,7 @@ test('git skill - stageFiles unit tests', async (t) => {
 
   await t.test('recovers from git add failure by re-adding existing and removing missing files', async () => {
     const { git, addCalls, rawCalls } = makeStageGit({
+      indexed: ['deleted.txt'],
       onAdd: (_args, n) => {
         if (n === 1) {
           throw new Error("fatal: pathspec 'deleted.txt' did not match any files");
@@ -311,12 +386,37 @@ test('git skill - stageFiles unit tests', async (t) => {
     assert.deepStrictEqual(addCalls[0], ['add', '--', '.gemini/package.json', 'deleted.txt']);
     // The retry path must keep the `--` delimiter too.
     assert.deepStrictEqual(addCalls[1], ['add', '--', '.gemini/package.json']);
-    assert.deepStrictEqual(rawCalls, [['rm', '--ignore-unmatch', '--', 'deleted.txt']]);
+    // Deletions only touch the index, never the working tree.
+    assert.deepStrictEqual(rawCalls, [['rm', '--cached', '--ignore-unmatch', '-r', '-q', '--', 'deleted.txt']]);
+  });
+
+  await t.test('throws for a path that is neither on disk nor in the index, changing nothing', async () => {
+    const { git, addCalls, rawCalls, indexCalls } = makeStageGit({
+      onAdd: (_args, n) => {
+        if (n === 1) {
+          throw new Error("fatal: pathspec 'typo.go' did not match any files");
+        }
+      },
+    });
+    await assert.rejects(
+      stageFiles({ git, files: ['.gemini/package.json', 'typo.go'] }),
+      /Path not found on disk or in the index: 'typo.go'/,
+    );
+    assert.strictEqual(addCalls.length, 1, 'no retry once a path is unknown');
+    assert.deepStrictEqual(rawCalls, []);
+    assert.deepStrictEqual(indexCalls, [['ls-files', '-z', '--', 'typo.go']]);
+  });
+
+  await t.test('stages each explicit path once when it is given more than once', async () => {
+    const { git, addCalls } = makeStageGit();
+    const staged = await stageFiles({ git, files: ['a.txt', 'b.txt', 'a.txt'] });
+    assert.deepStrictEqual(staged, ['a.txt', 'b.txt']);
+    assert.deepStrictEqual(addCalls, [['add', '--', 'a.txt', 'b.txt']]);
   });
 
   await t.test('stages large changesets in bounded chunks, each with the -- separator', async () => {
     const files = Array.from({ length: 250 }, (_, i) => `file-${i}.txt`);
-    const { git, addCalls } = makeStageGit({ lsFiles: files.join('\n') });
+    const { git, addCalls } = makeStageGit({ lsFiles: files.join('\0') });
     const staged = await stageFiles({ git, all: true, includeUntracked: true });
     assert.strictEqual(STAGE_CHUNK_SIZE, 100);
     assert.deepStrictEqual(staged, files);
@@ -356,6 +456,7 @@ test('git skill - stageFiles unit tests', async (t) => {
   await t.test('applies the missing-path fallback only to the chunk that failed', async () => {
     const files = Array.from({ length: 150 }, (_, i) => `gone-${i}.txt`);
     const { git, addCalls, rawCalls } = makeStageGit({
+      indexed: files,
       onAdd: (_args, n) => {
         if (n === 2) {
           throw new Error("fatal: pathspec 'gone-120.txt' did not match any files");
@@ -368,8 +469,8 @@ test('git skill - stageFiles unit tests', async (t) => {
     assert.strictEqual(addCalls[0].length - 2, 100);
     assert.strictEqual(addCalls[1].length - 2, 50);
     assert.strictEqual(rawCalls.length, 1);
-    assert.deepStrictEqual(rawCalls[0].slice(0, 3), ['rm', '--ignore-unmatch', '--']);
-    assert.deepStrictEqual(rawCalls[0].slice(3).sort(), files.slice(100).sort());
+    assert.deepStrictEqual(rawCalls[0].slice(0, 6), ['rm', '--cached', '--ignore-unmatch', '-r', '-q', '--']);
+    assert.deepStrictEqual(rawCalls[0].slice(6).sort(), files.slice(100).sort());
   });
 
   await t.test('recovers from git add failure by preserving broken symlinks as existing files', async () => {
@@ -380,6 +481,7 @@ test('git skill - stageFiles unit tests', async (t) => {
 
       const { git, addCalls, rawCalls } = makeStageGit({
         root: tmpDir,
+        indexed: ['missing.txt'],
         onAdd: (_args, n) => {
           if (n === 1) {
             throw new Error("fatal: pathspec 'missing.txt' did not match any files");
@@ -391,7 +493,7 @@ test('git skill - stageFiles unit tests', async (t) => {
       assert.deepStrictEqual(staged, ['broken-link.txt', 'missing.txt']);
       assert.strictEqual(addCalls.length, 2);
       assert.deepStrictEqual(addCalls[1], ['add', '--', 'broken-link.txt']);
-      assert.deepStrictEqual(rawCalls, [['rm', '--ignore-unmatch', '--', 'missing.txt']]);
+      assert.deepStrictEqual(rawCalls, [['rm', '--cached', '--ignore-unmatch', '-r', '-q', '--', 'missing.txt']]);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
@@ -1601,73 +1703,85 @@ test('git skill - createCommit unit tests', async (t) => {
   });
 
   await t.test('throws when staging area is empty', async () => {
-    const mockGit = {
-      branch: async () => ({ current: 'feature/test-branch' }),
-      diffSummary: async (args) => {
-        if (args && args.includes('--cached')) {
-          return { files: [] };
-        }
-        return { files: [{ file: 'modified.js' }] };
-      },
-    };
-
-    await assert.rejects(async () => {
-      await createCommit({ git: mockGit, message: 'fix: test message' });
-    }, /No staged changes found/);
+    const { git } = makeRepoMock({ staged: [], unstaged: ['modified.js'] });
+    await assert.rejects(createCommit({ git, message: 'fix: test message' }), /No staged changes found/);
   });
 
-  await t.test('creates signed commit when staged changes exist and validation passes', async () => {
-    let capturedCommit = null;
-    const mockGit = {
-      branch: async () => ({ current: 'feature/test-branch' }),
-      diffSummary: async (args) => {
-        if (args && args.includes('--cached')) {
-          return { files: [{ file: 'internal/provider.go' }] };
-        }
-        return { files: [] };
-      },
-      commit: async (msg, paths, opts) => {
-        capturedCommit = { msg, paths, opts };
-        return { commit: 'abc1234', branch: 'feature/test-branch' };
-      },
-    };
+  await t.test('signs off and signs the commit by default when validation passes', async () => {
+    const { git, calls } = makeRepoMock({ staged: ['internal/provider.go'] });
+    const result = await createCommit({ git, message: 'feat: add support for new option', ...builtinChecks });
 
-    const mockSpeller = async () => ({ valid: true });
-    const result = await createCommit({
-      git: mockGit,
-      message: 'feat: add support for new option',
-      checkSpellingFn: mockSpeller,
-    });
-
-    assert.strictEqual(result.commit, 'abc1234');
+    assert.strictEqual(result.commit, 'def5678');
     assert.strictEqual(result.branch, 'feature/test-branch');
-    assert.strictEqual(capturedCommit.msg, 'feat: add support for new option');
-    assert.deepStrictEqual(capturedCommit.opts, { '-s': null });
+    assert.strictEqual(calls.gitCommit[0].msg, 'feat: add support for new option');
+    assert.deepStrictEqual(calls.gitCommit[0].opts, { '-s': null, '-S': null });
+    // Staged paths come from a NUL-delimited diff without rename detection.
+    assert.deepStrictEqual(calls.diff[0], [
+      '-c',
+      'core.quotepath=false',
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      '--no-ext-diff',
+      '--cached',
+    ]);
+  });
+
+  await t.test('passes --no-gpg-sign explicitly when gpgSign is false', async () => {
+    const { git, calls } = makeRepoMock({ staged: ['docs/README.md'] });
+    await createCommit({ git, message: 'docs: update readme', gpgSign: false, ...builtinChecks });
+    assert.deepStrictEqual(calls.gitCommit[0].opts, { '-s': null, '--no-gpg-sign': null });
   });
 
   await t.test(
     'rejects feat commit when staged file contains internal/ but does not start with internal/',
     async () => {
-      const mockGit = {
-        branch: async () => ({ current: 'feature/test-branch' }),
-        diffSummary: async (args) => {
-          if (args && args.includes('--cached')) {
-            return { files: [{ file: 'docs/internal/example.md' }] };
-          }
-          return { files: [] };
-        },
-      };
-
-      const mockSpeller = async () => ({ valid: true });
-      await assert.rejects(async () => {
-        await createCommit({
-          git: mockGit,
-          message: 'feat: add support for new option',
-          checkSpellingFn: mockSpeller,
-        });
-      }, /Non-product change/);
+      const { git } = makeRepoMock({ staged: ['docs/internal/example.md'] });
+      await assert.rejects(
+        createCommit({ git, message: 'feat: add support for new option', ...builtinChecks }),
+        /Non-product change/,
+      );
     },
   );
+
+  await t.test('test files under a product root do not make the commit a product change', async () => {
+    const { git } = makeRepoMock({ staged: ['internal/provider/resource_test.go'] });
+    await assert.rejects(createCommit({ git, message: 'feat: add tests', ...builtinChecks }), /Non-product change/);
+    const ok = makeRepoMock({ staged: ['internal/provider/resource_test.go'] });
+    await createCommit({ git: ok.git, message: 'test: add tests', ...builtinChecks });
+  });
+
+  await t.test('hands the staged files and product impact to make lint-commit', async () => {
+    const { git, calls } = makeRepoMock({ staged: ['internal/provider.go', 'docs/a b.md'] });
+    const lintCalls = [];
+    await createCommit({
+      git,
+      message: 'feat: add an option',
+      checkSpellingFn: async () => ({ valid: true }),
+      lintCommitFn: async (args) => {
+        lintCalls.push(args);
+        return { status: 'valid' };
+      },
+    });
+    assert.strictEqual(lintCalls.length, 1);
+    assert.deepStrictEqual(lintCalls[0].files, ['internal/provider.go', 'docs/a b.md']);
+    assert.strictEqual(lintCalls[0].affectsProduct, true);
+    assert.strictEqual(calls.gitCommit.length, 1);
+  });
+
+  await t.test('refuses the commit when make lint-commit rejects the message', async () => {
+    const { git, calls } = makeRepoMock({ staged: ['docs/README.md'] });
+    await assert.rejects(
+      createCommit({
+        git,
+        message: 'docs: update',
+        lintCommitFn: async () => ({ status: 'invalid', reason: 'subject is not allowed here' }),
+      }),
+      /subject is not allowed here/,
+    );
+    assert.strictEqual(calls.gitCommit.length, 0);
+  });
 });
 
 test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
@@ -1691,7 +1805,11 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'product-roots-'));
     try {
       // Empty repo -> defaults.
-      assert.deepStrictEqual(resolveProductRoots(tmp), { roots: DEFAULT_PRODUCT_ROOTS, source: 'default' });
+      assert.deepStrictEqual(resolveProductRoots(tmp), {
+        roots: DEFAULT_PRODUCT_ROOTS,
+        source: 'default',
+        testFileSuffixes: ['_test.go'],
+      });
 
       // rancher2-like layout: Go code in rancher2/, plus non-product dirs that also contain Go.
       await fs.mkdir(path.join(tmp, 'rancher2', 'nested'), { recursive: true });
@@ -1703,7 +1821,11 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
       await fs.mkdir(path.join(tmp, '.hidden'), { recursive: true });
       await fs.writeFile(path.join(tmp, '.hidden', 'x.go'), 'package x\n');
       assert.deepStrictEqual(detectProductRoots(tmp), ['rancher2/']);
-      assert.deepStrictEqual(resolveProductRoots(tmp), { roots: ['rancher2/'], source: 'detected' });
+      assert.deepStrictEqual(resolveProductRoots(tmp), {
+        roots: ['rancher2/'],
+        source: 'detected',
+        testFileSuffixes: ['_test.go'],
+      });
       assert.deepStrictEqual(await getProductRoots(tmp), ['rancher2/']);
 
       // Root-level Go sources (e.g. a provider main.go) are product files matched exactly.
@@ -1723,7 +1845,11 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
         JSON.stringify({ project: { productPaths: configured } }),
       );
       assert.deepStrictEqual(readConfiguredProductRoots(tmp), configured);
-      assert.deepStrictEqual(resolveProductRoots(tmp), { roots: configured, source: 'settings' });
+      assert.deepStrictEqual(resolveProductRoots(tmp), {
+        roots: configured,
+        source: 'settings',
+        testFileSuffixes: ['_test.go'],
+      });
       assert.strictEqual(fileAffectsProduct('rancher/client.go', await getProductRoots(tmp)), true);
 
       // Invalid settings values are ignored in favour of detection.
@@ -1991,41 +2117,26 @@ test('git skill - checkBranchAncestry unit tests', async (t) => {
 });
 
 test('git skill - pushBranch unit tests', async (t) => {
-  await t.test('pushes branch to origin with default flags', async () => {
-    let capturedPush = null;
-    const mockGit = {
-      branch: async () => ({ current: 'feature/safe-branch' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
-      fetch: async () => {},
-      raw: async () => '0',
-      push: async (remote, branch, flags) => {
-        capturedPush = { remote, branch, flags };
-        return { pushed: [] };
-      },
-    };
-
-    const res = await pushBranch({ git: mockGit });
+  await t.test('pushes branch to origin with default flags and an explicit refspec', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/safe-branch' });
+    const res = await pushBranch({ git });
     assert.strictEqual(res.remote, 'origin');
     assert.strictEqual(res.branch, 'feature/safe-branch');
     assert.strictEqual(res.pushed, true);
-    assert.strictEqual(capturedPush.remote, 'origin');
-    assert.strictEqual(capturedPush.branch, 'feature/safe-branch');
-    assert.deepStrictEqual(capturedPush.flags, []);
+    assert.deepStrictEqual(calls.push, [
+      { remote: 'origin', ref: 'refs/heads/feature/safe-branch:refs/heads/feature/safe-branch', flags: [] },
+    ]);
+    assert.deepStrictEqual(calls.raw[0], ['check-ref-format', '--branch', 'feature/safe-branch']);
+    assert.deepStrictEqual(
+      calls.raw.find((a) => a[0] === 'rev-list'),
+      ['rev-list', '--count', 'refs/heads/feature/safe-branch..refs/remotes/origin/feature/safe-branch'],
+    );
   });
 
-  await t.test('passes --force-with-lease, -u, and --dry-run flags when requested', async () => {
-    let capturedPush = null;
-    const mockGit = {
-      branch: async () => ({ current: 'feature/safe-branch' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
-      push: async (remote, branch, flags) => {
-        capturedPush = { remote, branch, flags };
-        return { pushed: [] };
-      },
-    };
-
+  await t.test('force pushes with a lease and --force-if-includes, without fetching first', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/safe-branch' });
     const res = await pushBranch({
-      git: mockGit,
+      git,
       branch: 'feature/explicit-branch',
       force: true,
       setUpstream: true,
@@ -2036,7 +2147,40 @@ test('git skill - pushBranch unit tests', async (t) => {
     assert.strictEqual(res.setUpstream, true);
     assert.strictEqual(res.dryRun, true);
     assert.strictEqual(res.pushed, false);
-    assert.deepStrictEqual(capturedPush.flags, ['--force-with-lease', '-u', '--dry-run']);
+    assert.deepStrictEqual(calls.push[0].flags, ['--force-with-lease', '--force-if-includes', '-u', '--dry-run']);
+    assert.deepStrictEqual(calls.fetch, []);
+
+    // A real (non-dry-run) force push must not fetch either: that would refresh the lease.
+    const real = makeRepoMock({ branch: 'feature/safe-branch' });
+    await pushBranch({ git: real.git, force: true });
+    assert.deepStrictEqual(real.calls.fetch, []);
+    assert.ok(!real.calls.raw.some((a) => a[0] === 'rev-list'));
+  });
+
+  await t.test('rejects branch arguments that are refspecs or invalid ref names', async () => {
+    for (const branch of ['feat:main', 'HEAD:main', ':feature', '+feature', 'feature..x', 'feature.lock']) {
+      const { git, calls } = makeRepoMock({ branch: 'feature/safe-branch' });
+      await assert.rejects(pushBranch({ git, branch }), /branch/i, branch);
+      assert.deepStrictEqual(calls.push, [], branch);
+      assert.deepStrictEqual(calls.fetch, [], branch);
+    }
+    for (const branch of ['feat:main', ':feature', '+feat', 'HEAD:main']) {
+      assert.throws(() => assertPlainBranchName(branch), /branch/i, branch);
+    }
+    assert.doesNotThrow(() => assertPlainBranchName('feature/ok-1.2'));
+  });
+
+  await t.test('surfaces git check-ref-format rejections as invalid branch names', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/safe-branch' });
+    const raw = git.raw;
+    git.raw = async (args) => {
+      if (args[0] === 'check-ref-format') {
+        throw new Error("fatal: 'feature/x' is not a valid branch name");
+      }
+      return raw(args);
+    };
+    await assert.rejects(pushBranch({ git, branch: 'feature/x' }), /Invalid branch name 'feature\/x'/);
+    assert.deepStrictEqual(calls.push, []);
   });
 
   await t.test('throws when local branch is behind remote', async () => {
@@ -2093,86 +2237,65 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.deepStrictEqual(parsed5.files, ['-A', '--amend', '-p', 'a.txt']);
   });
 
+  await t.test('parseCommitOptions signs by default and honors --no-gpg-sign', () => {
+    assert.strictEqual(parseCommitOptions([]).gpgSign, true);
+    assert.strictEqual(parseCommitOptions(['-m', 'docs: x']).gpgSign, true);
+    assert.strictEqual(parseCommitOptions(['-S', '-m', 'docs: x']).gpgSign, true);
+    const parsed = parseCommitOptions(['--no-gpg-sign', '-m', 'docs: x']);
+    assert.strictEqual(parsed.gpgSign, false);
+    assert.strictEqual(parsed.message, 'docs: x');
+  });
+
   await t.test('createCommit commits scoped files via a NUL pathspec file, not argv', async () => {
-    let rawArgs = null;
     let pathspecContents = null;
     let pathspecFile = null;
-    const cachedArgs = [];
     const files = ['docs/README.md', '--amend', ...Array.from({ length: 150 }, (_, i) => `docs/${i}.md`)];
-
-    const mockGit = {
-      branch: async () => ({ current: 'feature/commit-scoped-test' }),
-      diffSummary: async (args) => {
-        cachedArgs.push(args);
-        return { files: [{ file: 'docs/README.md' }] };
-      },
-      revparse: async (args) => (args[0] === 'HEAD' ? '1234567\n' : process.cwd()),
-      commit: async () => {
-        throw new Error('scoped commits must not use git.commit (no -- separator)');
-      },
-      raw: async (args) => {
-        rawArgs = args;
+    const { git, calls } = makeRepoMock({ branch: 'feature/commit-scoped-test', staged: ['docs/README.md'] });
+    git.commit = async () => {
+      throw new Error('scoped commits must not use git.commit (no -- separator)');
+    };
+    const raw = git.raw;
+    git.raw = async (args) => {
+      if (args[0] === 'commit') {
         pathspecFile = args.find((a) => a.startsWith('--pathspec-from-file=')).slice('--pathspec-from-file='.length);
         pathspecContents = await fs.readFile(pathspecFile, 'utf8');
-        return '';
-      },
+      }
+      return raw(args);
     };
 
-    const summary = await createCommit({
-      git: mockGit,
-      message: 'docs: update readme',
-      files,
-      checkSpellingFn: async () => ({ valid: true }),
-    });
+    const summary = await createCommit({ git, message: 'docs: update readme', files, ...builtinChecks });
 
-    assert.strictEqual(summary.commit, '1234567');
+    assert.strictEqual(summary.commit, 'fed4321');
     assert.strictEqual(summary.branch, 'feature/commit-scoped-test');
-    assert.deepStrictEqual(rawArgs.slice(0, 4), ['commit', '-s', '-m', 'docs: update readme']);
+    const rawArgs = calls.commit[0];
+    assert.deepStrictEqual(rawArgs.slice(0, 5), ['commit', '-s', '-S', '-m', 'docs: update readme']);
     assert.ok(rawArgs.includes('--pathspec-file-nul'));
     assert.ok(!rawArgs.some((a) => files.includes(a)), 'paths must not appear in argv');
     assert.deepStrictEqual(pathspecContents.split('\0').slice(0, -1), files);
     await assert.rejects(fs.access(pathspecFile), 'pathspec file is removed after the commit');
     // The scoped diff is chunked (152 paths > 100 per chunk) and every chunk uses `--`.
-    assert.strictEqual(cachedArgs.length, 2);
-    for (const args of cachedArgs) {
-      assert.deepStrictEqual(args.slice(0, 3), ['--no-ext-diff', '--cached', '--']);
+    assert.strictEqual(calls.diff.length, 2);
+    for (const args of calls.diff) {
+      assert.deepStrictEqual(args.slice(7, 9), ['--cached', '--']);
     }
     assert.deepStrictEqual(
-      cachedArgs.flatMap((a) => a.slice(3)),
+      calls.diff.flatMap((a) => a.slice(9)),
       files,
     );
   });
 
+  await t.test('createCommit --no-gpg-sign applies to scoped commits too', async () => {
+    const { git, calls } = makeRepoMock({ staged: ['docs/README.md'] });
+    await createCommit({ git, message: 'docs: x', files: ['docs/README.md'], gpgSign: false, ...builtinChecks });
+    assert.deepStrictEqual(calls.commit[0].slice(0, 3), ['commit', '-s', '--no-gpg-sign']);
+  });
+
   await t.test('createCommit invokes pushBranch when push is true', async () => {
-    let pushedRemote = null;
-    let pushedBranch = null;
-    let pushedFlags = null;
-
-    const mockGit = {
-      branch: async () => ({ current: 'feature/commit-push-test' }),
-      diffSummary: async (args) => {
-        if (args && args.includes('--cached')) {
-          return { files: [{ file: 'docs/README.md' }] };
-        }
-        return { files: [] };
-      },
-      commit: async () => ({ commit: 'def5678', branch: 'feature/commit-push-test' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:user/repo.git' } }],
-      fetch: async () => {},
-      raw: async () => '0',
-      push: async (remote, branch, flags) => {
-        pushedRemote = remote;
-        pushedBranch = branch;
-        pushedFlags = flags;
-        return { pushed: [] };
-      },
-    };
-
-    const mockSpeller = async () => ({ valid: true });
+    const { git, calls } = makeRepoMock({ branch: 'feature/commit-push-test', staged: ['docs/README.md'] });
     const result = await createCommit({
-      git: mockGit,
+      git,
       message: 'docs: update readme documentation',
-      checkSpellingFn: mockSpeller,
+      ...builtinChecks,
       push: true,
       pushOptions: { setUpstream: true },
     });
@@ -2182,25 +2305,23 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.ok(result.pushResult);
     assert.strictEqual(result.pushResult.remote, 'origin');
     assert.strictEqual(result.pushResult.branch, 'feature/commit-push-test');
-    assert.strictEqual(pushedRemote, 'origin');
-    assert.strictEqual(pushedBranch, 'feature/commit-push-test');
-    assert.deepStrictEqual(pushedFlags, ['-u']);
+    assert.deepStrictEqual(calls.push, [
+      {
+        remote: 'origin',
+        ref: 'refs/heads/feature/commit-push-test:refs/heads/feature/commit-push-test',
+        flags: ['-u'],
+      },
+    ]);
   });
 
   await t.test('createCommit rejects conflicting branch push override', async () => {
-    const mockGit = {
-      branch: async () => ({ current: 'feature/branch-a' }),
-      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
-      revparse: async () => process.cwd(),
-      commit: async () => ({ commit: '1234567', branch: 'feature/branch-a' }),
-    };
+    const { git: mockGit } = makeRepoMock({ branch: 'feature/branch-a', staged: ['docs/README.md'] });
 
-    const mockSpeller = async () => ({ valid: true });
     await assert.rejects(async () => {
       await createCommit({
         git: mockGit,
         message: 'docs: test commit',
-        checkSpellingFn: mockSpeller,
+        ...builtinChecks,
         push: true,
         pushOptions: { branch: 'feature/different-branch' },
       });
@@ -2300,7 +2421,7 @@ test('git skill - parseAmendArgs unit tests', async (t) => {
       message: '',
       signoff: true,
       resetAuthor: false,
-      gpgSign: false,
+      gpgSign: true,
       push: false,
       remote: 'origin',
       branch: '',
@@ -2326,6 +2447,11 @@ test('git skill - parseAmendArgs unit tests', async (t) => {
     assert.strictEqual(parsed.push, true);
     assert.strictEqual(parsed.dryRun, true);
     assert.strictEqual(parsed.help, true);
+  });
+
+  await t.test('parses -S and --no-gpg-sign', () => {
+    assert.strictEqual(parseAmendArgs(['-S']).gpgSign, true);
+    assert.strictEqual(parseAmendArgs(['--no-gpg-sign']).gpgSign, false);
   });
 
   await t.test('parses -r and -b flags', () => {
@@ -2378,52 +2504,67 @@ test('git skill - amendCommit unit tests', async (t) => {
     }, /No commits found in repository to amend/);
   });
 
-  await t.test('reuses previous commit message and signs off commit', async () => {
-    let capturedCommit = null;
-    const mockGit = {
-      branch: async () => ({ current: 'feature/test-amend' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
-      log: async () => ({ latest: { message: 'docs: previous commit message', hash: 'abc1234' } }),
-      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
-      commit: async (msg, files, options) => {
-        capturedCommit = { msg, files, options };
-        return { commit: 'fed4321', branch: 'feature/test-amend' };
-      },
-    };
-
-    const mockSpeller = async () => ({ valid: true });
+  await t.test('keeps the full previous message with --no-edit, signing off and signing', async () => {
+    const body =
+      'docs: previous commit message\n\nLonger body.\n\nCo-authored-by: A <a@example.com>\nSigned-off-by: B <b@example.com>\n';
+    const { git, calls } = makeRepoMock({ branch: 'feature/test-amend', body, amendFiles: ['docs/README.md'] });
+    const validated = [];
     const res = await amendCommit({
-      git: mockGit,
-      checkSpellingFn: mockSpeller,
+      git,
+      checkSpellingFn: async () => ({ valid: true }),
+      lintCommitFn: async (args) => {
+        validated.push(args);
+        return { status: 'valid' };
+      },
     });
 
     assert.strictEqual(res.commit, 'fed4321');
     assert.strictEqual(res.branch, 'feature/test-amend');
-    assert.strictEqual(res.message, 'docs: previous commit message');
-    assert.strictEqual(capturedCommit.msg, 'docs: previous commit message');
-    assert.strictEqual(capturedCommit.options['--amend'], null);
-    assert.strictEqual(capturedCommit.options['-s'], null);
+    assert.strictEqual(res.message, body.trimEnd());
+    // The whole message (body and trailers) is validated, not only the subject.
+    assert.strictEqual(validated[0].message, body.trimEnd());
+    assert.deepStrictEqual(validated[0].files, ['docs/README.md']);
+    assert.deepStrictEqual(calls.commit, [['commit', '--amend', '-s', '-S', '--no-edit']]);
+    assert.ok(calls.raw.some((a) => a.join(' ') === 'log -1 --format=%B'));
+    assert.ok(calls.diff.some((a) => a.includes('HEAD~1') && a.includes('--cached')));
+  });
+
+  await t.test('validates a reused BREAKING CHANGE footer from the body', async () => {
+    const body = 'docs: previous message\n\nBREAKING CHANGE: drops an option\n';
+    const { git, calls } = makeRepoMock({ branch: 'feature/test-amend', body, amendFiles: ['docs/README.md'] });
+    await assert.rejects(amendCommit({ git, ...builtinChecks }), /Non-product change/);
+    assert.deepStrictEqual(calls.commit, []);
+  });
+
+  await t.test('lists the whole index for a root commit', async () => {
+    const { git, calls } = makeRepoMock({
+      branch: 'feature/test-amend',
+      body: 'docs: root\n',
+      hasParent: false,
+      amendFiles: ['internal/a.go'],
+    });
+    const validated = [];
+    await amendCommit({
+      git,
+      lintCommitFn: async (args) => {
+        validated.push(args);
+        return { status: 'valid' };
+      },
+    });
+    assert.deepStrictEqual(validated[0].files, ['internal/a.go']);
+    assert.strictEqual(validated[0].affectsProduct, true);
+    assert.ok(!calls.diff.some((a) => a.includes('HEAD~1')));
   });
 
   await t.test('updates commit message and supports resetAuthor and dryRun', async () => {
-    const mockGit = {
-      branch: async () => ({ current: 'feature/test-amend' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
-      log: async () => ({ latest: { message: 'old message', hash: 'abc1234' } }),
-      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
-      commit: async () => {
-        throw new Error('should not be called in dry-run');
-      },
-    };
-
-    const mockSpeller = async () => ({ valid: true });
+    const { git, calls } = makeRepoMock({ branch: 'feature/test-amend', body: 'old message\n' });
     const res = await amendCommit({
-      git: mockGit,
+      git,
       message: 'docs: updated message',
       resetAuthor: true,
       dryRun: true,
       push: true,
-      checkSpellingFn: mockSpeller,
+      ...builtinChecks,
     });
 
     assert.strictEqual(res.dryRun, true);
@@ -2431,61 +2572,36 @@ test('git skill - amendCommit unit tests', async (t) => {
     assert.strictEqual(res.message, 'docs: updated message');
     assert.strictEqual(res.pushResult.pushed, false);
     assert.strictEqual(res.pushResult.dryRun, true);
+    assert.deepStrictEqual(calls.commit, []);
+    assert.deepStrictEqual(calls.push, []);
   });
 
-  await t.test('passes -S when gpgSign is true in amendCommit', async () => {
-    let capturedOptions = null;
-    const mockGit = {
-      branch: async () => ({ current: 'feature/test-amend' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
-      log: async () => ({ latest: { message: 'docs: old message', hash: 'abc1234' } }),
-      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
-      revparse: async () => process.cwd(),
-      commit: async (msg, files, options) => {
-        capturedOptions = options;
-        return { commit: 'fed4321', branch: 'feature/test-amend' };
-      },
-    };
-
-    const mockSpeller = async () => ({ valid: true });
-    await amendCommit({
-      git: mockGit,
-      gpgSign: true,
-      checkSpellingFn: mockSpeller,
-    });
-
-    assert.strictEqual(capturedOptions['-S'], null);
+  await t.test('passes --reset-author and a new message, and --no-gpg-sign when gpgSign is false', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/test-amend', body: 'docs: old message\n' });
+    await amendCommit({ git, message: 'docs: new', resetAuthor: true, gpgSign: false, ...builtinChecks });
+    assert.deepStrictEqual(calls.commit, [
+      ['commit', '--amend', '-s', '--no-gpg-sign', '--reset-author', '-m', 'docs: new'],
+    ]);
+    const nosign = makeRepoMock({ branch: 'feature/test-amend', body: 'docs: old message\n' });
+    await amendCommit({ git: nosign.git, signoff: false, ...builtinChecks });
+    assert.deepStrictEqual(nosign.calls.commit, [['commit', '--amend', '-S', '--no-edit']]);
   });
 
-  await t.test('safe force-pushes with --force-with-lease when push is true', async () => {
-    let capturedPush = null;
-    const mockGit = {
-      branch: async () => ({ current: 'feature/test-amend' }),
-      getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
-      fetch: async () => {},
-      log: async () => ({ latest: { message: 'docs: amend and push', hash: 'abc1234' } }),
-      diffSummary: async () => ({ files: [{ file: 'docs/README.md' }] }),
-      commit: async () => ({ commit: 'fed4321', branch: 'feature/test-amend' }),
-      push: async (remote, branch, flags) => {
-        capturedPush = { remote, branch, flags };
-        return { pushed: [] };
-      },
-    };
-
-    const mockSpeller = async () => ({ valid: true });
-    const res = await amendCommit({
-      git: mockGit,
-      message: 'docs: amend and push',
-      push: true,
-      checkSpellingFn: mockSpeller,
-    });
+  await t.test('force-pushes with a lease and --force-if-includes when push is true', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/test-amend', body: 'docs: old\n' });
+    const res = await amendCommit({ git, message: 'docs: amend and push', push: true, ...builtinChecks });
 
     assert.strictEqual(res.commit, 'fed4321');
     assert.ok(res.pushResult);
     assert.strictEqual(res.pushResult.force, true);
-    assert.strictEqual(capturedPush.remote, 'origin');
-    assert.strictEqual(capturedPush.branch, 'feature/test-amend');
-    assert.deepStrictEqual(capturedPush.flags, ['--force-with-lease']);
+    assert.deepStrictEqual(calls.push, [
+      {
+        remote: 'origin',
+        ref: 'refs/heads/feature/test-amend:refs/heads/feature/test-amend',
+        flags: ['--force-with-lease', '--force-if-includes'],
+      },
+    ]);
+    assert.deepStrictEqual(calls.fetch, []);
   });
 });
 

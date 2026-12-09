@@ -302,7 +302,8 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
       await fs.writeFile(path.join(dir, '-A'), 'flag-like\n');
       await fs.writeFile(path.join(dir, '--amend'), 'flag-like\n');
 
-      await stageAndCommit('docs: add flag-like files', dir, ['-A', '--amend']);
+      // The temp repo has no signing key; commits are signed by default, so opt out explicitly.
+      await stageAndCommit('docs: add flag-like files', dir, ['-A', '--amend'], { gpgSign: false });
 
       assert.strictEqual(run('git', ['rev-list', '--count', 'HEAD']).trim(), '2');
       assert.deepStrictEqual(lines(run('git', ['show', '--name-only', '--format=', 'HEAD'])), ['--amend', '-A']);
