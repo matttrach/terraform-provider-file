@@ -407,6 +407,19 @@ test('git skill - stageFiles unit tests', async (t) => {
     assert.deepStrictEqual(indexCalls, [['ls-files', '-z', '--', 'typo.go']]);
   });
 
+  await t.test('stages the deletion of a tracked whitespace-only path', async () => {
+    const { git, rawCalls } = makeStageGit({
+      indexed: [' '],
+      onAdd: (_args, n) => {
+        if (n === 1) {
+          throw new Error("fatal: pathspec ' ' did not match any files");
+        }
+      },
+    });
+    await stageFiles({ git, files: ['.gemini/package.json', ' '] });
+    assert.deepStrictEqual(rawCalls, [['rm', '--cached', '--ignore-unmatch', '-r', '-q', '--', ' ']]);
+  });
+
   await t.test('stages each explicit path once when it is given more than once', async () => {
     const { git, addCalls } = makeStageGit();
     const staged = await stageFiles({ git, files: ['a.txt', 'b.txt', 'a.txt'] });

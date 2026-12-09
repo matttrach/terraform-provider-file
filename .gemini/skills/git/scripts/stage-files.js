@@ -85,7 +85,8 @@ async function addChunk(git, cwd, chunk) {
     const unknown = [];
     for (const file of missing) {
       const listed = await git.raw(['ls-files', '-z', '--', file]);
-      (listed && listed.replace(/\0/g, '').trim() ? indexed : unknown).push(file);
+      // Any non-empty NUL record means the path is indexed; never trim, since a path may be all whitespace
+      ((listed || '').split('\0').some((p) => p !== '') ? indexed : unknown).push(file);
     }
     if (unknown.length > 0) {
       throw new Error(`Path not found on disk or in the index: ${unknown.map((f) => `'${f}'`).join(', ')}`, {
