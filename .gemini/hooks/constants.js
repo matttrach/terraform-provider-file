@@ -160,7 +160,20 @@ export const SHELL_WRAPPERS = new Set([
   'stdbuf',
   'ionice',
   'caffeinate',
+  'busybox',
+  'toybox',
 ]);
+
+/**
+ * awk variants. Their program text can run commands (`system()`, `print | "cmd"`,
+ * `"cmd" | getline`) or come from a file (`-f`), so such invocations are denied.
+ */
+export const AWK_BINS = new Set(['awk', 'gawk', 'nawk', 'mawk', 'busybox-awk']);
+
+/**
+ * rsync options that delete files at the source or destination.
+ */
+export const RSYNC_DESTRUCTIVE_OPTION = /^--(?:delete(?:-[a-z]+)?|del|remove-source-files)(?:=|$)/;
 
 export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'push',
@@ -204,6 +217,7 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'daemon',
   'send-pack',
   'http-push',
+  'init',
 ]);
 
 /**

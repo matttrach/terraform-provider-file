@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GeminiCliAgent } from '@google/gemini-cli-sdk';
-import { initializeAgentRunner } from './lib/agent-runner.js';
+import { flushLogs, getConfiguredModels, initializeAgentRunner } from './lib/agent-runner.js';
+import { isMainModule } from './lib/is-main-module.js';
 import { DEFAULT_IMPLEMENTER_INSTRUCTIONS, DEFAULT_REVIEWER_INSTRUCTIONS } from './lib/ralph-loop.js';
 import { getGeminiTmpDir, getRepoRoot, loadWorkspaceSkillsContext } from './lib/utils.js';
 
@@ -20,6 +21,8 @@ function hash(text) {
  */
 async function main() {
   await initializeAgentRunner();
+  // Use the settings-backed models so the comparison matches what the orchestrator actually runs
+  const { pro: proModel, flash: flashModel } = getConfiguredModels();
   const repoRoot = await getRepoRoot();
 
   console.log('🔍 System Prompt Inspection & Comparison');
@@ -27,7 +30,7 @@ async function main() {
 
   // 1. Interactive Session System Prompt
   const interactiveAgent = new GeminiCliAgent({
-    model: 'gemini-3.8-flash',
+    model: flashModel,
   });
   const interactiveSession = interactiveAgent.session();
   await interactiveSession.initialize();
@@ -36,7 +39,7 @@ async function main() {
   // 2. Orchestrator Reviewer Agent (pro model, thinking reviewer)
   const reviewerInstructions = DEFAULT_REVIEWER_INSTRUCTIONS;
   const reviewerAgent = new GeminiCliAgent({
-    model: 'gemini-3.1-pro-preview',
+    model: proModel,
     max_turns: 1,
     instructions: reviewerInstructions,
     tools: [],
@@ -49,7 +52,7 @@ async function main() {
   const skillsContext = await loadWorkspaceSkillsContext(repoRoot);
   const implementerInstructions = DEFAULT_IMPLEMENTER_INSTRUCTIONS + (skillsContext ? `\n\n${skillsContext}` : '');
   const implementerAgent = new GeminiCliAgent({
-    model: 'gemini-3.8-flash',
+    model: flashModel,
     max_turns: 20,
     instructions: implementerInstructions,
   });
@@ -84,7 +87,11 @@ async function main() {
   console.log(`\n💾 Unified system prompt snapshot written to: ${dumpFile}`);
 }
 
-main().catch((err) => {
-  console.error(`❌ Inspection failed: ${err.message}`);
-  process.exitCode = 1;
-});
+if (isMainModule(import.meta.url)) {
+  main()
+    .catch((err) => {
+      console.error(`❌ Inspection failed: ${err.message}`);
+      process.exitCode = 1;
+    })
+    .finally(flushLogs);
+}

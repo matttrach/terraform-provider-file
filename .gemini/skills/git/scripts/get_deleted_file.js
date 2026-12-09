@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { isOutsideRoot } from './path-policy.js';
 
 /**
  * Retrieves the contents of a deleted or modified file from Git history.
@@ -22,7 +23,7 @@ export async function getDeletedFile({ git = simpleGit(), filePath, commit }) {
       const root = (await git.revparse(['--show-toplevel'])).trim();
       const fullPath = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
       const computed = path.relative(root, fullPath).replace(/\\/g, '/');
-      if (!computed.startsWith('..') && !path.isAbsolute(computed)) {
+      if (!isOutsideRoot(computed)) {
         relPath = computed;
       }
     } catch {

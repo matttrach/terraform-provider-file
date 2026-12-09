@@ -101,16 +101,13 @@ export function parseFilesChangedArgs(args = []) {
       if (!baseBranch) {
         throw new Error(`Flag '${a.slice(0, a.indexOf('='))}' requires a value.`);
       }
-    } else if (!baseBranch && a && !a.startsWith('-')) {
-      if (
-        PREFERRED_DEFAULT_BRANCHES.includes(a) ||
-        a.startsWith('origin/') ||
-        a.startsWith('upstream/') ||
-        a.startsWith('remotes/') ||
-        a.startsWith('refs/')
-      ) {
-        baseBranch = a;
-      }
+    } else if (a.startsWith('-')) {
+      throw new Error(`Unknown option '${a}'.`);
+    } else if (baseBranch) {
+      throw new Error(`Unexpected argument '${a}': the base branch is already '${baseBranch}'.`);
+    } else if (a) {
+      // Any positional is the base; an unknown ref fails later instead of silently using the default.
+      baseBranch = a;
     }
   }
   return { baseBranch };

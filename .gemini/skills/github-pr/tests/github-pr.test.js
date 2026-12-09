@@ -249,6 +249,66 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(num, 555);
     assert.deepStrictEqual(queriedPages, [1, 2]);
   });
+
+  await t.test('filters server-side by head owner:branch when the head owner is known', async () => {
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      return { stdout: '' };
+    });
+    let capturedParams = null;
+    const mockOctokit = {
+      paginate: async (endpoint, params) => {
+        capturedParams = params;
+        return [{ number: 9, head: { ref: 'feature/x', repo: { owner: { login: 'me' } } } }];
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    const num = await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' });
+    assert.strictEqual(num, 9);
+    assert.strictEqual(capturedParams.head, 'me:feature/x');
+  });
+
+  await t.test('does not guess when several forks share the branch name and the head owner is unknown', async () => {
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/shared\n' };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => [
+        { number: 1, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+        { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'b' } } } },
+      ],
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    const num = await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' });
+    assert.strictEqual(num, null);
+  });
+
+  await t.test('surfaces the API error when the gh fallback also fails', async () => {
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        throw new Error('gh: not found');
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => {
+        const err = new Error('Bad credentials');
+        err.status = 401;
+        throw err;
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    await assert.rejects(getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), /Bad credentials/);
+  });
 });
 
 test('github-pr skill - replyComment unit tests', async (t) => {

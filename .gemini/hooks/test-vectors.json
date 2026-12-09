@@ -493,5 +493,51 @@
         "file_path": ".agents/skills/git/SKILL.md"
       }
     }
+  ],
+  "commandRunnerBlockedCommands": [
+    "awk 'BEGIN{system(\"rm -rf foo\")}'",
+    "awk '{print $1 | \"sh\"}' file.txt",
+    "awk '\"date\" | getline d; {print d}'",
+    "awk -f prog.awk file.txt",
+    "gawk -e 'BEGIN{system(\"id\")}'",
+    "find . -name x -exec awk 'BEGIN{system(\"id\")}' {} ;",
+    "busybox rm -rf foo",
+    "toybox rm -rf foo",
+    "flock /tmp/lock rm -rf foo",
+    "flock -x /tmp/lock -c 'rm -rf foo'",
+    "flock -w 5 /tmp/lock -c 'git push'",
+    "flock /tmp/lock git push",
+    "rsync -a --delete a/ b/",
+    "rsync -a --remove-source-files a/ b/",
+    "rsync -e 'sh -c id' a host:b",
+    "rsync --rsh=ssh a host:b",
+    "git fetch origin main:main",
+    "git fetch upstream +refs/heads/main:refs/heads/main",
+    "git clone --template=/tmp/evil https://example.com/r.git",
+    "git clone -c core.hooksPath=/tmp/evil https://example.com/r.git",
+    "git clone --config core.hooksPath=/tmp/evil https://example.com/r.git",
+    "git init"
+  ],
+  "commandRunnerAllowedCommands": [
+    "awk '{print $1}' file.txt",
+    "awk -F'|' '{print $2}' file.txt",
+    "awk -F '|' -v n=2 '{print $n}' file.txt",
+    "flock /tmp/lock go test ./...",
+    "flock /tmp/lock -c 'go test ./...'",
+    "rsync -a src/ dst/",
+    "git fetch origin",
+    "git fetch origin main",
+    "git fetch --all --prune",
+    "git clone https://example.com/r.git"
+  ],
+  "blockedSearchPayloads": [
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "KEY",
+        "dir_path": ".",
+        "no_ignore": true
+      }
+    }
   ]
 }

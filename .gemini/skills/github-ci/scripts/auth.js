@@ -102,18 +102,20 @@ export async function getOctokit(tokenOverride) {
       throw error;
     });
 
-    const origGraphql = octokit.graphql.bind(octokit);
-    octokit.graphql = async (query, vars) => {
+    const originalGraphql = octokit.graphql;
+    const graphqlWithFallback = async (query, vars) => {
       try {
-        return await origGraphql(query, vars);
+        return await originalGraphql(query, vars);
       } catch (err) {
         if (isAuthError(err) && activeToken !== fallbackToken) {
           activeToken = fallbackToken;
-          return await origGraphql(query, vars);
+          return await originalGraphql(query, vars);
         }
         throw err;
       }
     };
+    // Keep the original helpers (graphql.paginate, .defaults, .endpoint) on the wrapper
+    octokit.graphql = Object.assign(graphqlWithFallback, originalGraphql);
   }
 
   return octokit;
@@ -272,5 +274,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

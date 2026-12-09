@@ -101,20 +101,25 @@ async function main() {
 
   console.log(`🤖 [Programmatic SDK Installer] Starting setup for @google/gemini-cli-sdk...`);
 
-  // 1. Clean up stale directories
-  await cleanDir(tmpDir);
-  // .gemini/tmp is gitignored and may not exist on a fresh checkout
-  await fs.mkdir(path.dirname(tmpDir), { recursive: true });
-
   try {
-    // 2. Clone the repository single branch/tag
-    console.log(`Cloning gemini-cli repository at commit ${tag}...`);
-    const cloneRes = await runCommand('git', ['clone', repoUrl, tmpDir, '--quiet'], null, runEnv);
-    if (!cloneRes.success) {
-      throw new Error('Failed to clone repository');
+    // 1. Clean up stale directories
+    await cleanDir(tmpDir);
+    // .gemini/tmp is gitignored and may not exist on a fresh checkout
+    await fs.mkdir(path.dirname(tmpDir), { recursive: true });
+
+    // 2. Fetch only the pinned commit (shallow) instead of cloning the full history
+    console.log(`Fetching gemini-cli repository at commit ${tag}...`);
+    await fs.mkdir(tmpDir, { recursive: true });
+    const initRes = await runCommand('git', ['init', '--quiet'], tmpDir, runEnv);
+    if (!initRes.success) {
+      throw new Error('Failed to initialize the temporary repository');
+    }
+    const fetchRes = await runCommand('git', ['fetch', '--quiet', '--depth', '1', repoUrl, tag], tmpDir, runEnv);
+    if (!fetchRes.success) {
+      throw new Error(`Failed to fetch commit ${tag}`);
     }
 
-    const resetRes = await runCommand('git', ['reset', '--hard', tag, '--quiet'], tmpDir, runEnv);
+    const resetRes = await runCommand('git', ['reset', '--hard', 'FETCH_HEAD', '--quiet'], tmpDir, runEnv);
     if (!resetRes.success) {
       throw new Error('Failed to reset repository to correct commit');
     }
@@ -132,6 +137,9 @@ async function main() {
       throw new Error('Failed to build gemini-cli-sdk');
     }
 
+    // Asset copy failures are collected so the run cannot report success with a partial install
+    const copyFailures = [];
+
     // Helper to copy non-typescript files from src to dist/src
     async function copyNonTsFiles(src, dest) {
       try {
@@ -143,7 +151,8 @@ async function main() {
           },
         });
       } catch (err) {
-        console.warn(`⚠️ Note: could not copy assets from ${src} to ${dest}: ${err.message}`);
+        console.error(`❌ Could not copy assets from ${src} to ${dest}: ${err.message}`);
+        copyFailures.push(src);
       }
     }
 
@@ -170,6 +179,10 @@ async function main() {
       await copyNonTsFiles(path.join(tmpDir, 'packages', 'core', 'src'), path.join(destCore, 'dist', 'src'));
     }
 
+    if (copyFailures.length > 0) {
+      throw new Error(`${copyFailures.length} asset copy step(s) failed; the SDK install is incomplete`);
+    }
+
     console.log(`✅ Programs successfully installed!`);
   } catch (error) {
     console.error(`❌ Setup failed: ${error.message}`);
@@ -186,5 +199,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ Setup failed: ${err.message}`);
+    process.exitCode = 1;
+  });
 }

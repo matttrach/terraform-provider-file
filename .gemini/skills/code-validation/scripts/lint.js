@@ -32,13 +32,13 @@ Modes:
   terraform       Lint Terraform configurations
   actionlint      Lint GitHub Actions workflow files
   eslint          Lint JavaScript/MJS codebase files
-  shellcheck      Lint shell script code
+  shellcheck      Lint shell scripts ('make lint-shellcheck', else shellcheck on tracked *.sh/*.bash)
   shfmt           Verify shell script formatting
   prettier        Verify formatting of JS, JSON, and MD files
   markdownlint    Validate Markdown semantic structure
   golangci-lint   Check Go source code against static analysis rules
-  tests           Run Go test-specific linters
-  gitleaks        Scan repository for hardcoded secrets
+  tests           Lint the test/ Go module ('make lint-tests', else golangci-lint and gofmt in test/)
+  gitleaks        Scan working-tree files for hardcoded secrets (not git history)
   cspell          Verify spelling across codebase files
 
 Options:
@@ -280,6 +280,172 @@ async function runNonGoFmtTargets(commandRunner, workingDir, stdio) {
 }
 
 /**
+ * Pathspecs (git wildcard syntax, matching in every directory) selecting the tracked shell scripts
+ * checked by the direct `shellcheck` fallback.
+ */
+export const SHELL_SCRIPT_PATHSPECS = ['*.sh', '*.bash'];
+
+/**
+ * Prints a fallback warning when output is inherited and returns the warning line so it can be
+ * prepended to captured output.
+ * @param {string} message
+ * @param {'inherit'|'pipe'} stdio
+ * @returns {string}
+ */
+function warnFallback(message, stdio) {
+  const line = `⚠️ Warning: ${message}`;
+  if (stdio === 'inherit') {
+    console.warn(line);
+  }
+  return line;
+}
+
+/**
+ * Prefixes captured stdout with a note (e.g. a fallback warning).
+ * @param {{stdout?: string}} result
+ * @param {string} note
+ * @returns {object}
+ */
+function withNote(result, note) {
+  return { ...result, stdout: [note, result.stdout].filter(Boolean).join('\n') };
+}
+
+/**
+ * Builds a failed result, printing the message to stderr when output is inherited (the CLI only
+ * prints the exit code for failures, so the reason would otherwise be invisible).
+ * @param {string} message
+ * @param {'inherit'|'pipe'} stdio
+ * @param {number} [code=1]
+ * @returns {{success: boolean, code: number, stdout: string, stderr: string}}
+ */
+function failure(message, stdio, code = 1) {
+  if (stdio === 'inherit') {
+    console.error(`❌ ${message}`);
+  }
+  return { success: false, code, stdout: '', stderr: message };
+}
+
+/**
+ * Replaces the raw spawn error of an executable that is not installed (`spawn <tool> ENOENT`,
+ * reported by runCommand) with an actionable message and exit code 127 (command not found).
+ * Other results are returned unchanged.
+ * @param {{success: boolean, code?: number, stdout?: string, stderr?: string}} result
+ * @param {'inherit'|'pipe'} stdio
+ * @returns {object}
+ */
+export function explainMissingTool(result, stdio) {
+  const match = !result.success && /spawn (\S+) ENOENT/.exec(result.stderr || '');
+  if (!match) {
+    return result;
+  }
+  const tool = path.basename(match[1]);
+  const explained = failure(
+    `'${tool}' is not installed or not on PATH. Enter the repository dev shell (.dev/) or install '${tool}', then retry.`,
+    stdio,
+    127,
+  );
+  return { ...explained, stdout: result.stdout || '' };
+}
+
+/**
+ * Lists tracked shell scripts that exist in the working tree, sorted by path.
+ * @param {Function} commandRunner
+ * @param {string} workingDir
+ * @returns {Promise<{files?: Array<string>, result?: object}>} `result` is set when git failed
+ */
+export async function listTrackedShellScripts(commandRunner, workingDir) {
+  const res = await commandRunner('git', ['ls-files', '-z', '--', ...SHELL_SCRIPT_PATHSPECS], {
+    cwd: workingDir,
+    stdio: 'pipe',
+  });
+  if (!res.success) {
+    return { result: res };
+  }
+  const files = [];
+  for (const file of (res.stdout || '').split('\0').filter(Boolean)) {
+    // Tracked files deleted from the working tree cannot be checked.
+    if (await fileExists(path.join(workingDir, file))) {
+      files.push(file);
+    }
+  }
+  return { files: files.sort() };
+}
+
+/**
+ * Runs shellcheck directly on the tracked shell scripts (used when `make lint-shellcheck` is missing).
+ * @param {Function} commandRunner
+ * @param {string} workingDir
+ * @param {'inherit'|'pipe'} stdio
+ * @returns {Promise<object>}
+ */
+async function runShellcheckDirect(commandRunner, workingDir, stdio) {
+  const note = warnFallback(
+    `make target 'lint-shellcheck' not found; running shellcheck directly on tracked ${SHELL_SCRIPT_PATHSPECS.join(', ')} files.`,
+    stdio,
+  );
+  const { files, result } = await listTrackedShellScripts(commandRunner, workingDir);
+  if (result) {
+    const explained = explainMissingTool(result, stdio);
+    if (explained !== result) {
+      return withNote(explained, note);
+    }
+    const detail = (result.stderr || '').trim() || `exit code ${result.code}`;
+    return withNote(failure(`Could not list tracked shell scripts with git: ${detail}`, stdio, result.code || 1), note);
+  }
+  if (files.length === 0) {
+    return { success: true, code: 0, stdout: [note, 'No tracked shell scripts found.'].join('\n'), stderr: '' };
+  }
+  // Guard against paths that shellcheck would parse as options.
+  const args = ['-x', ...files.map((f) => (f.startsWith('-') ? `./${f}` : f))];
+  return withNote(await commandRunner('shellcheck', args, { cwd: workingDir, stdio }), note);
+}
+
+/**
+ * Lints the separate Go test module in `test/` directly (used when `make lint-tests` is missing):
+ * `golangci-lint run` plus a `gofmt -l -s` formatting check, mirroring the former `lint.sh tests` mode.
+ * Both checks run so every problem is reported at once.
+ * @param {Function} commandRunner
+ * @param {string} workingDir
+ * @param {'inherit'|'pipe'} stdio
+ * @returns {Promise<object>}
+ */
+async function runTestModuleLintDirect(commandRunner, workingDir, stdio) {
+  const testDir = path.join(workingDir, 'test');
+  if (!(await fileExists(path.join(testDir, 'go.mod')))) {
+    return {
+      success: true,
+      code: 0,
+      stdout: `Skipping tests lint: no make target 'lint-tests' and no test/go.mod found in '${workingDir}'`,
+      stderr: '',
+    };
+  }
+  const note = warnFallback(
+    "make target 'lint-tests' not found; running golangci-lint and gofmt directly in test/.",
+    stdio,
+  );
+
+  const lintRes = explainMissingTool(await commandRunner('golangci-lint', ['run'], { cwd: testDir, stdio }), stdio);
+  const fmtRaw = await commandRunner('gofmt', ['-l', '-s', '.'], { cwd: testDir, stdio: 'pipe' });
+  let fmtRes = explainMissingTool(fmtRaw, stdio);
+  if (fmtRes === fmtRaw) {
+    const unformatted = (fmtRaw.stdout || '').trim();
+    if (!fmtRaw.success) {
+      fmtRes = failure(`gofmt failed in test/: ${(fmtRaw.stderr || '').trim()}`, stdio, fmtRaw.code || 1);
+    } else if (unformatted) {
+      fmtRes = failure(`Go files in test/ need formatting (run 'gofmt -s -w .' in test/):\n${unformatted}`, stdio);
+    }
+  }
+
+  const success = lintRes.success && fmtRes.success;
+  return {
+    success,
+    code: success ? 0 : (lintRes.success ? fmtRes.code : lintRes.code) || 1,
+    stdout: [note, lintRes.stdout].filter(Boolean).join('\n'),
+    stderr: [lintRes.stderr, fmtRes.success ? '' : fmtRes.stderr].filter(Boolean).join('\n'),
+  };
+}
+
+/**
  * Executes the linting harness asynchronously.
  *
  * @param {object} [options]
@@ -385,6 +551,22 @@ export async function runLint({
       break;
     case 'terraform':
       result = await commandRunner('terraform', ['fmt', fix ? '.' : '-check'], { cwd: workingDir, stdio });
+      break;
+    case 'shellcheck':
+      // Prefer the repository's own target; fall back to running shellcheck on tracked scripts.
+      if (await makeTargetExists('lint-shellcheck', { cwd: workingDir, commandRunner })) {
+        result = await commandRunner('make', ['lint-shellcheck'], { cwd: workingDir, stdio });
+      } else {
+        result = await runShellcheckDirect(commandRunner, workingDir, stdio);
+      }
+      break;
+    case 'tests':
+      // Prefer the repository's own target; fall back to linting the test/ Go module directly.
+      if (await makeTargetExists('lint-tests', { cwd: workingDir, commandRunner })) {
+        result = await commandRunner('make', ['lint-tests'], { cwd: workingDir, stdio });
+      } else {
+        result = await runTestModuleLintDirect(commandRunner, workingDir, stdio);
+      }
       break;
     default:
       result = await commandRunner('make', [mode === 'all' ? 'lint' : `lint-${mode}`], { cwd: workingDir, stdio });

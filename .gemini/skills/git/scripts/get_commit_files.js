@@ -61,19 +61,34 @@ async function main() {
 
   let commit = 'HEAD';
   let json = false;
+  let commitSet = false;
+
+  const setCommit = (value, flag) => {
+    if (!value) {
+      console.error(`❌ Error: Option '${flag}' requires a value.`);
+      process.exit(1);
+    }
+    if (commitSet) {
+      console.error(`❌ Error: Unexpected argument '${value}': the commit is already '${commit}'.`);
+      process.exit(1);
+    }
+    commit = value;
+    commitSet = true;
+  };
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') {
       json = true;
     } else if (a === '-c' || a === '--commit') {
-      if (i + 1 < args.length) {
-        commit = args[++i];
-      }
+      setCommit(args[++i], a);
     } else if (a.startsWith('-c=') || a.startsWith('--commit=')) {
-      commit = a.slice(a.indexOf('=') + 1);
+      setCommit(a.slice(a.indexOf('=') + 1), a.slice(0, a.indexOf('=')));
     } else if (!a.startsWith('-')) {
-      commit = a;
+      setCommit(a, 'commit');
+    } else {
+      console.error(`❌ Error: Unknown option '${a}'. Run with --help for usage.`);
+      process.exit(1);
     }
   }
 

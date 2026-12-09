@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isMainModule } from './is-main-module.js';
 
@@ -49,12 +49,12 @@ const MAX_DETECTION_DEPTH = 4;
  * Reports whether a directory contains a `.go` file within maxDepth levels.
  * @param {string} dir
  * @param {number} depth
- * @returns {boolean}
+ * @returns {Promise<boolean>}
  */
-function containsGoSource(dir, depth = 0) {
+async function containsGoSource(dir, depth = 0) {
   let entries;
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = await fs.readdir(dir, { withFileTypes: true });
   } catch {
     return false;
   }
@@ -68,7 +68,7 @@ function containsGoSource(dir, depth = 0) {
   }
   for (const entry of entries) {
     if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-      if (containsGoSource(path.join(dir, entry.name), depth + 1)) {
+      if (await containsGoSource(path.join(dir, entry.name), depth + 1)) {
         return true;
       }
     }
@@ -84,19 +84,20 @@ function containsGoSource(dir, depth = 0) {
  * trailing slash; root-level files are returned as exact paths, which
  * `fileAffectsProduct` matches exactly.
  * @param {string} repoRoot
- * @returns {Array<string>} Sorted roots (empty when none found)
+ * @returns {Promise<Array<string>>} Sorted roots (empty when none found)
  */
-export function detectProductRoots(repoRoot) {
+export async function detectProductRoots(repoRoot) {
   let entries;
   try {
-    entries = fs.readdirSync(repoRoot, { withFileTypes: true });
+    entries = await fs.readdir(repoRoot, { withFileTypes: true });
   } catch {
     return [];
   }
-  const dirs = entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !NON_PRODUCT_DIRS.has(e.name.toLowerCase()))
-    .filter((e) => containsGoSource(path.join(repoRoot, e.name)))
-    .map((e) => `${e.name}/`);
+  const candidates = entries.filter(
+    (e) => e.isDirectory() && !e.name.startsWith('.') && !NON_PRODUCT_DIRS.has(e.name.toLowerCase()),
+  );
+  const hasGo = await Promise.all(candidates.map((e) => containsGoSource(path.join(repoRoot, e.name))));
+  const dirs = candidates.filter((_, i) => hasGo[i]).map((e) => `${e.name}/`);
   const rootGoFiles = entries
     .filter((e) => e.isFile() && !e.name.startsWith('.') && e.name.endsWith('.go'))
     .map((e) => e.name);
@@ -106,11 +107,11 @@ export function detectProductRoots(repoRoot) {
 /**
  * Reads `project.productPaths` from `<repoRoot>/.gemini/settings.json`.
  * @param {string} repoRoot
- * @returns {Array<string>|null} Configured roots, or null when unset/invalid
+ * @returns {Promise<Array<string>|null>} Configured roots, or null when unset/invalid
  */
-export function readConfiguredProductRoots(repoRoot) {
+export async function readConfiguredProductRoots(repoRoot) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, '.gemini', 'settings.json'), 'utf8'));
+    const parsed = JSON.parse(await fs.readFile(path.join(repoRoot, '.gemini', 'settings.json'), 'utf8'));
     const paths = parsed?.project?.productPaths;
     if (Array.isArray(paths) && paths.length > 0 && paths.every((p) => typeof p === 'string' && p.trim())) {
       return paths;
@@ -124,11 +125,11 @@ export function readConfiguredProductRoots(repoRoot) {
 /**
  * Reads `project.testFileSuffixes` from `<repoRoot>/.gemini/settings.json`.
  * @param {string} repoRoot
- * @returns {Array<string>} Configured suffixes, or DEFAULT_TEST_FILE_SUFFIXES when unset/invalid
+ * @returns {Promise<Array<string>>} Configured suffixes, or DEFAULT_TEST_FILE_SUFFIXES when unset/invalid
  */
-export function readTestFileSuffixes(repoRoot) {
+export async function readTestFileSuffixes(repoRoot) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, '.gemini', 'settings.json'), 'utf8'));
+    const parsed = JSON.parse(await fs.readFile(path.join(repoRoot, '.gemini', 'settings.json'), 'utf8'));
     const suffixes = parsed?.project?.testFileSuffixes;
     if (Array.isArray(suffixes) && suffixes.every((s) => typeof s === 'string' && s.trim())) {
       return suffixes;
@@ -144,15 +145,15 @@ export function readTestFileSuffixes(repoRoot) {
  * first, then layout detection, then DEFAULT_PRODUCT_ROOTS. Also returns the
  * test file suffixes that `fileAffectsProduct` excludes.
  * @param {string} repoRoot
- * @returns {{roots: Array<string>, source: 'settings'|'detected'|'default', testFileSuffixes: Array<string>}}
+ * @returns {Promise<{roots: Array<string>, source: 'settings'|'detected'|'default', testFileSuffixes: Array<string>}>}
  */
-export function resolveProductRoots(repoRoot) {
-  const testFileSuffixes = readTestFileSuffixes(repoRoot);
-  const configured = readConfiguredProductRoots(repoRoot);
+export async function resolveProductRoots(repoRoot) {
+  const testFileSuffixes = await readTestFileSuffixes(repoRoot);
+  const configured = await readConfiguredProductRoots(repoRoot);
   if (configured) {
     return { roots: configured, source: 'settings', testFileSuffixes };
   }
-  const detected = detectProductRoots(repoRoot);
+  const detected = await detectProductRoots(repoRoot);
   if (detected.length > 0) {
     return { roots: detected, source: 'detected', testFileSuffixes };
   }
@@ -216,13 +217,20 @@ Options:
 `);
 }
 
-if (isMainModule(import.meta.url)) {
+async function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) {
     printHelp();
-  } else {
-    const root = path.resolve(args[0] || process.cwd());
-    const { roots, source } = resolveProductRoots(root);
-    console.log(`${source}: ${roots.join(' ')}`);
+    return;
   }
+  const root = path.resolve(args[0] || process.cwd());
+  const { roots, source } = await resolveProductRoots(root);
+  console.log(`${source}: ${roots.join(' ')}`);
+}
+
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  });
 }

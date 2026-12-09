@@ -1,5 +1,6 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { URL } from 'node:url';
 import test from 'node:test';
@@ -902,12 +903,12 @@ test('github-ci skill - parseRunArgs and parseDownloadArgs CLI parsing unit test
     assert.deepStrictEqual(parseDownloadArgs([]), { runId: null, outputDir: null, failedOnly: false });
     assert.deepStrictEqual(parseDownloadArgs(['12345']), {
       runId: 12345,
-      outputDir: '/tmp/ci-logs-12345',
+      outputDir: null,
       failedOnly: false,
     });
     assert.deepStrictEqual(parseDownloadArgs(['#12345']), {
       runId: 12345,
-      outputDir: '/tmp/ci-logs-12345',
+      outputDir: null,
       failedOnly: false,
     });
     assert.deepStrictEqual(parseDownloadArgs(['12345', '/custom/path']), {
@@ -942,12 +943,12 @@ test('github-ci skill - parseRunArgs and parseDownloadArgs CLI parsing unit test
     });
     assert.deepStrictEqual(parseDownloadArgs(['12345', '--failed-only']), {
       runId: 12345,
-      outputDir: '/tmp/ci-logs-12345',
+      outputDir: null,
       failedOnly: true,
     });
     assert.deepStrictEqual(parseDownloadArgs(['12345', '-f']), {
       runId: 12345,
-      outputDir: '/tmp/ci-logs-12345',
+      outputDir: null,
       failedOnly: true,
     });
   });
@@ -1293,15 +1294,22 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     }
   });
 
-  await t.test('downloadLogs defaults outputDir to /tmp/ci-logs-<run_id>', async (tc) => {
+  await t.test('downloadLogs defaults outputDir to a fresh mkdtemp directory per run', async (tc) => {
     const mkdirCalls = [];
+    const mkdtempCalls = [];
     tc.mock.method(fsp.default, 'mkdir', async (dir) => {
       mkdirCalls.push(dir);
     });
+    tc.mock.method(fsp.default, 'mkdtemp', async (prefix) => {
+      mkdtempCalls.push(prefix);
+      return `${prefix}abc123`;
+    });
     const octokit = { paginate: async () => [], rest: { actions: { listJobsForWorkflowRun: () => {} } } };
     const result = await downloadLogs({ octokit, owner: 'o', repo: 'r', runId: '#77' });
-    assert.strictEqual(result.outputDir, '/tmp/ci-logs-77');
-    assert.deepStrictEqual(mkdirCalls, ['/tmp/ci-logs-77']);
+    const prefix = path.join(tmpdir(), 'ci-logs-77-');
+    assert.deepStrictEqual(mkdtempCalls, [prefix]);
+    assert.strictEqual(result.outputDir, `${prefix}abc123`);
+    assert.deepStrictEqual(mkdirCalls, [], 'the shared default path must not be created with mkdir');
   });
 
   await t.test('safeJobFileName truncates to 100 characters to prevent ENAMETOOLONG errors', () => {
@@ -1311,7 +1319,7 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
   });
 
   await t.test('parseDownloadArgs accepts -r/--run/--run-id and rejects bad input', () => {
-    const expected = { runId: 123, outputDir: '/tmp/ci-logs-123', failedOnly: false };
+    const expected = { runId: 123, outputDir: null, failedOnly: false };
     for (const args of [['-r', '123'], ['--run', '123'], ['--run-id', '#123'], ['--run=123'], ['--run-id=123']]) {
       assert.deepStrictEqual(parseDownloadArgs(args), expected, args.join(' '));
     }

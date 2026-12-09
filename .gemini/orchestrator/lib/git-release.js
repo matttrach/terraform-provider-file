@@ -65,7 +65,7 @@ export async function listChangedFiles(repoRoot) {
 export async function affectsProductFiles({ repoRoot, files } = {}) {
   const root = await resolveRoot(repoRoot);
   const changedFiles = Array.isArray(files) && files.length > 0 ? files : await listChangedFiles(root);
-  const { roots, testFileSuffixes } = resolveProductRoots(root);
+  const { roots, testFileSuffixes } = await resolveProductRoots(root);
   return changedFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
 }
 
@@ -87,7 +87,7 @@ export async function affectsProductFiles({ repoRoot, files } = {}) {
 export async function validateMessage(message, options = {}) {
   const root = await resolveRoot(options.repoRoot);
   const files = Array.isArray(options.files) && options.files.length > 0 ? options.files : await listChangedFiles(root);
-  const { roots, testFileSuffixes } = resolveProductRoots(root);
+  const { roots, testFileSuffixes } = await resolveProductRoots(root);
   return validateCommit({
     message: message || '',
     affectsProduct: files.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes })),

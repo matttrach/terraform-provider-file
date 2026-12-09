@@ -102,18 +102,20 @@ export async function getOctokit(tokenOverride) {
       throw error;
     });
 
-    const origGraphql = octokit.graphql.bind(octokit);
-    octokit.graphql = async (query, vars) => {
+    const originalGraphql = octokit.graphql;
+    const graphqlWithFallback = async (query, vars) => {
       try {
-        return await origGraphql(query, vars);
+        return await originalGraphql(query, vars);
       } catch (err) {
         if (isAuthError(err) && activeToken !== fallbackToken) {
           activeToken = fallbackToken;
-          return await origGraphql(query, vars);
+          return await originalGraphql(query, vars);
         }
         throw err;
       }
     };
+    // Keep the original helpers (graphql.paginate, .defaults, .endpoint) on the wrapper
+    octokit.graphql = Object.assign(graphqlWithFallback, originalGraphql);
   }
 
   return octokit;
@@ -233,12 +235,16 @@ export async function getHeadOwner() {
 
 /**
  * Resolves current pull request number from branch via GitHub API.
- * Falls back to `gh pr view` if available.
+ * When the head owner is known the lookup is filtered server-side (`head=owner:branch`);
+ * otherwise a branch-name match is only accepted when it is unambiguous.
+ * Falls back to `gh pr view` if available. If the API lookup failed and the fallback
+ * also fails, the API error is thrown so auth problems are not reported as "no PR".
  * @param {import('octokit').Octokit} [octokitInstance]
  * @param {{owner: string, repo: string, headOwner?: string}} [repoDetails]
  * @returns {Promise<number|null>}
  */
 export async function getCurrentPRNumber(octokitInstance, repoDetails) {
+  let apiError = null;
   try {
     const branch = await getCurrentBranch();
 
@@ -262,31 +268,23 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
           return !prHeadOwner || prHeadOwner.toLowerCase() === headOwner.toLowerCase();
         };
 
+        const listParams = { owner, repo, state: 'open', per_page: 100 };
+        if (headOwner) {
+          listParams.head = `${headOwner}:${branch}`;
+        }
+
+        const found = [];
         if (octokit.paginate) {
-          const pulls = await octokit.paginate(octokit.rest.pulls.list, {
-            owner,
-            repo,
-            state: 'open',
-            per_page: 100,
-          });
-          const match = pulls.find(matches);
-          if (match) {
-            return match.number;
-          }
+          const pulls = await octokit.paginate(octokit.rest.pulls.list, listParams);
+          found.push(...pulls.filter(matches));
         } else {
           let page = 1;
           while (page <= 15) {
-            const res = await octokit.rest.pulls.list({
-              owner,
-              repo,
-              state: 'open',
-              per_page: 100,
-              page,
-            });
+            const res = await octokit.rest.pulls.list({ ...listParams, page });
             const pagePulls = res.data || [];
-            const match = pagePulls.find(matches);
-            if (match) {
-              return match.number;
+            found.push(...pagePulls.filter(matches));
+            if (headOwner && found.length > 0) {
+              break;
             }
             if (pagePulls.length < 100) {
               break;
@@ -294,8 +292,19 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
             page++;
           }
         }
-      } catch {
-        // If API lookup fails, fall through to CLI fallback
+
+        if (found.length === 1 || (headOwner && found.length > 0)) {
+          return found[0].number;
+        }
+        if (found.length > 1) {
+          console.error(
+            `⚠️  Multiple open PRs use branch '${branch}' (#${found.map((p) => p.number).join(', #')}); ` +
+              'set the origin remote or pass the PR number explicitly.',
+          );
+        }
+      } catch (err) {
+        // Keep the API error so it can be reported if the CLI fallback fails too
+        apiError = err;
       }
     }
   } catch {
@@ -305,10 +314,16 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
   try {
     const { stdout } = await sys.execFileAsync('gh', ['pr', 'view', '--json', 'number', '-q', '.number']);
     const num = parseInt(stdout.trim(), 10);
-    return isNaN(num) ? null : num;
+    if (!isNaN(num)) {
+      return num;
+    }
   } catch {
-    return null;
+    // gh is unavailable or found no PR for this branch
   }
+  if (apiError) {
+    throw apiError;
+  }
+  return null;
 }
 
 /**
@@ -451,5 +466,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

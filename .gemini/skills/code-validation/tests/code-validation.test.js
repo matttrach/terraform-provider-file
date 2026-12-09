@@ -544,6 +544,54 @@ test('code-validation skill - execution integration', async (t) => {
     assert.deepStrictEqual(executed[0].args, ['lint', '--no-progress', '**/*']);
   });
 
+  await t.test('runLint shellcheck and tests modes fall back when make targets are missing', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-lint-fallback-'));
+    try {
+      await fs.writeFile(path.join(dir, 'a.sh'), '#!/bin/sh\n');
+      await fs.writeFile(path.join(dir, '-b.sh'), '#!/bin/sh\n');
+      await fs.mkdir(path.join(dir, 'test'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'test', 'go.mod'), 'module test\n');
+      const executed = [];
+      const runner = async (cmd, args, opts) => {
+        executed.push({ cmd, args, cwd: opts?.cwd });
+        if (cmd === 'make') {
+          return { success: false, code: 2, stdout: '', stderr: `make: *** No rule to make target '${args[1]}'.` };
+        }
+        if (cmd === 'git') {
+          return { success: true, code: 0, stdout: 'a.sh\0-b.sh\0deleted.sh\0', stderr: '' };
+        }
+        if (cmd === 'gofmt') {
+          return { success: true, code: 0, stdout: 'x_test.go\n', stderr: '' };
+        }
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+
+      const sc = await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(sc.success, true);
+      const scCall = executed.find((e) => e.cmd === 'shellcheck');
+      // Deleted files are skipped and dash-prefixed paths cannot be parsed as options
+      assert.deepStrictEqual(scCall.args, ['-x', './-b.sh', 'a.sh']);
+      assert.match(sc.stdout, /lint-shellcheck' not found/);
+
+      const tl = await runLint({ mode: 'tests', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.ok(executed.some((e) => e.cmd === 'golangci-lint' && e.cwd === path.join(dir, 'test')));
+      // Unformatted files fail the run
+      assert.strictEqual(tl.success, false);
+      assert.match(tl.stderr, /need formatting/);
+
+      // A present make target is preferred
+      executed.length = 0;
+      const withTarget = async (cmd, args, opts) => {
+        executed.push({ cmd, args, cwd: opts?.cwd });
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+      await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: withTarget });
+      assert.deepStrictEqual(executed.at(-1).args, ['lint-shellcheck']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('runLint mode all executes make lint', async () => {
     const executed = [];
     const mockRunner = async (cmd, args) => {

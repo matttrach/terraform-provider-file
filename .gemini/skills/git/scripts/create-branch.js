@@ -110,8 +110,10 @@ export function parseCreateBranchArgs(args = []) {
     } else if (!baseBranch && !arg.startsWith('-')) {
       baseBranch = arg;
       i++;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option '${arg}'. Run with --help for usage.`);
     } else {
-      i++;
+      throw new Error(`Unexpected argument '${arg}'.`);
     }
   }
 

@@ -38,7 +38,7 @@ export async function getRepoRoot(git = simpleGit()) {
  * @returns {Promise<Array<string>>}
  */
 export async function getProductRoots(repoRoot = null) {
-  return resolveProductRoots(repoRoot || (await getRepoRoot())).roots;
+  return (await resolveProductRoots(repoRoot || (await getRepoRoot()))).roots;
 }
 
 /**
@@ -402,13 +402,21 @@ export async function createCommit({
     }
   }
 
+  // `git commit -- <paths>` (--only) records the working-tree content of the scoped paths, not
+  // just what is staged, so validation must cover unstaged changes to those paths as well.
+  let committedFiles = stagedFiles;
+  if (scoped) {
+    const unstagedScoped = await listDiffPaths(git, [], files);
+    committedFiles = [...new Set([...stagedFiles, ...unstagedScoped])];
+  }
+
   const root = await getRepoRoot(git);
-  const { roots, testFileSuffixes } = resolveProductRoots(root);
-  const affectsProduct = stagedFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
+  const { roots, testFileSuffixes } = await resolveProductRoots(root);
+  const affectsProduct = committedFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
   const validation = await validateCommit({
     message,
     affectsProduct,
-    files: stagedFiles,
+    files: committedFiles,
     checkSpellingFn,
     lintCommitFn,
     repoRoot: root,
@@ -457,7 +465,8 @@ export async function createCommit({
 /**
  * Parses commit message arguments from CLI tokens.
  * Multiple -m or --message flags are joined with double newlines (\n\n) as paragraphs.
- * Bare unflagged arguments are joined with a space.
+ * Bare unflagged arguments are joined with a space. Mixing the two forms, a message flag
+ * without a value, or an unrecognized option is an error rather than a silently odd message.
  * @param {Array<string>} args
  * @returns {string} Combined commit message
  */
@@ -471,16 +480,28 @@ export function parseCommitArgs(args) {
   let hasMessageFlag = false;
 
   for (let i = 0; i < args.length; i++) {
-    if ((args[i] === '-m' || args[i] === '--message') && i + 1 < args.length) {
+    const arg = args[i];
+    if (arg === '-m' || arg === '--message') {
+      if (i + 1 >= args.length) {
+        throw new Error(`Option '${arg}' requires a value.`);
+      }
       hasMessageFlag = true;
       paragraphs.push(args[i + 1]);
       i++;
-    } else if (args[i].startsWith('-m=') || args[i].startsWith('--message=')) {
+    } else if (arg.startsWith('-m=') || arg.startsWith('--message=')) {
       hasMessageFlag = true;
-      paragraphs.push(args[i].slice(args[i].indexOf('=') + 1));
+      paragraphs.push(arg.slice(arg.indexOf('=') + 1));
+    } else if (arg.startsWith('-') && arg !== '-') {
+      throw new Error(`Unknown option '${arg}'. Run with --help for usage.`);
     } else {
-      positionalWords.push(args[i]);
+      positionalWords.push(arg);
     }
+  }
+
+  if (hasMessageFlag && positionalWords.length > 0) {
+    throw new Error(
+      `Unexpected argument '${positionalWords[0]}': pass every paragraph with -m, or give the message without -m.`,
+    );
   }
 
   if (hasMessageFlag) {
@@ -507,6 +528,7 @@ export function parseCommitOptions(args) {
   let gpgSign = true;
   const files = [];
   let inFiles = false;
+  let sawFilesFlag = false;
   const remainingArgs = [];
 
   // Everything after the first `--` is a file path, even when it looks like a flag
@@ -521,6 +543,7 @@ export function parseCommitOptions(args) {
     const arg = optionArgs[i];
     if (arg === '--files') {
       inFiles = true;
+      sawFilesFlag = true;
       continue;
     }
     if (inFiles) {
@@ -532,7 +555,11 @@ export function parseCommitOptions(args) {
       files.push(arg);
       continue;
     }
-    if (arg === '-p' || arg === '--push') {
+    if (arg === '-m' || arg === '--message') {
+      // Keep the value with its flag so a message such as '-p' is never read as an option.
+      remainingArgs.push(...optionArgs.slice(i, i + 2));
+      i++;
+    } else if (arg === '-p' || arg === '--push') {
       push = true;
     } else if (arg === '-f' || arg === '--force' || arg === '--force-with-lease') {
       force = true;
@@ -545,6 +572,10 @@ export function parseCommitOptions(args) {
     } else {
       remainingArgs.push(arg);
     }
+  }
+
+  if (sawFilesFlag && files.length === 0) {
+    throw new Error("Option '--files' requires at least one path.");
   }
 
   const message = parseCommitArgs(remainingArgs);
@@ -594,7 +625,13 @@ async function main() {
     process.exit(0);
   }
 
-  const parsed = parseCommitOptions(rawArgs);
+  let parsed;
+  try {
+    parsed = parseCommitOptions(rawArgs);
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
 
   if (!parsed.message) {
     console.error('Usage: commit.js [options] [-m <message>] <message>');

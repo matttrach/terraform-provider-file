@@ -86,8 +86,17 @@ async function main() {
     process.exit(1);
   }
 
-  const all = args.includes('--all') || args.includes('-A');
-  const files = args.filter((a) => a !== '--all' && a !== '-A' && a !== '--');
+  // Before `--`, only -A/--all may start with '-'; a mistyped flag must not become a path.
+  const sep = args.indexOf('--');
+  const optionArgs = sep === -1 ? args : args.slice(0, sep);
+  const unknown = optionArgs.find((a) => a.startsWith('-') && a !== '--all' && a !== '-A');
+  if (unknown) {
+    console.error(`❌ Error: Unknown option '${unknown}'. Put paths that start with '-' after '--'.`);
+    process.exit(1);
+  }
+
+  const all = optionArgs.includes('--all') || optionArgs.includes('-A');
+  const files = [...optionArgs.filter((a) => a !== '--all' && a !== '-A'), ...(sep === -1 ? [] : args.slice(sep + 1))];
 
   try {
     const unstaged = await unstageFiles({ files, all });

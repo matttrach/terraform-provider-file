@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { getCurrentBranch, getOctokit, getRepoDetails } from './auth.js';
 import { findFailedRuns } from './find_failed_runs.js';
@@ -17,12 +18,14 @@ import {
 export const MAX_JOB_FILE_NAME_LENGTH = 100;
 
 /**
- * Default directory for downloaded logs of a run.
+ * Prefix for the default per-download directory of a run. A fresh directory is created with
+ * fs.mkdtemp on every download, so stale logs never mix with new ones and a pre-created
+ * directory or symlink in the shared temp dir cannot redirect the writes.
  * @param {number} runId
  * @returns {string}
  */
-export function defaultOutputDir(runId) {
-  return `/tmp/ci-logs-${runId}`;
+export function defaultOutputPrefix(runId) {
+  return path.join(os.tmpdir(), `ci-logs-${runId}-`);
 }
 
 /**
@@ -32,7 +35,7 @@ export function defaultOutputDir(runId) {
  * @param {string} params.owner
  * @param {string} params.repo
  * @param {number|string} params.runId
- * @param {string} [params.outputDir] - Defaults to /tmp/ci-logs-<run_id>
+ * @param {string} [params.outputDir] - Defaults to a new <tmpdir>/ci-logs-<run_id>-XXXXXX directory
  * @param {boolean} [params.failedOnly=false]
  * @returns {Promise<{outputDir: string, jobsCount: number, skippedJobIds: Array<number>}>}
  */
@@ -41,8 +44,11 @@ export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outp
   if (runId === null) {
     throw new Error(`Invalid workflow run ID: '${rawRunId}'`);
   }
-  outputDir = outputDir || defaultOutputDir(runId);
-  await fs.mkdir(outputDir, { recursive: true });
+  if (outputDir) {
+    await fs.mkdir(outputDir, { recursive: true });
+  } else {
+    outputDir = await fs.mkdtemp(defaultOutputPrefix(runId));
+  }
 
   // List all jobs for the workflow run across all pages
   const jobs = octokit.paginate
@@ -161,10 +167,6 @@ export function parseDownloadArgs(args = []) {
     runId = flagRunId;
   }
 
-  if (runId && !outputDir) {
-    outputDir = defaultOutputDir(runId);
-  }
-
   return { runId, outputDir, failedOnly };
 }
 
@@ -177,7 +179,7 @@ export function printHelp() {
 
 Arguments:
   run_id                       Workflow run ID (default: latest failed run on current branch)
-  output_dir                   Directory path to save downloaded logs (default: /tmp/ci-logs-<run_id>).
+  output_dir                   Directory path to save downloaded logs (default: a new <tmpdir>/ci-logs-<run_id>-XXXXXX).
                                A positional starting with a digit is read as a run ID; use -o or a
                                path containing '/' (e.g. ./2024-logs) for such directory names.
 
@@ -206,9 +208,8 @@ async function main() {
     console.error(`❌ ${err.message}`);
     process.exit(1);
   }
-  const { runId: parsedRunId, outputDir: parsedOutputDir, failedOnly } = parsedArgs;
+  const { runId: parsedRunId, outputDir, failedOnly } = parsedArgs;
   let runId = parsedRunId;
-  let outputDir = parsedOutputDir;
 
   const { owner, repo } = await getRepoDetails();
   const octokit = await getOctokit();
@@ -222,14 +223,11 @@ async function main() {
       return;
     }
     runId = failedRuns[0].id;
-    if (!outputDir) {
-      outputDir = defaultOutputDir(runId);
-    }
   }
 
   try {
     const scopeDesc = failedOnly ? 'failed job logs' : 'job logs';
-    console.log(`Downloading ${scopeDesc} for run #${runId} to ${outputDir}...`);
+    console.log(`Downloading ${scopeDesc} for run #${runId} to ${outputDir || 'a new temporary directory'}...`);
     const result = await downloadLogs({
       octokit,
       owner,
@@ -249,5 +247,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

@@ -72,6 +72,85 @@ const BINARY_EXTENSIONS = new Set([
 export const GIT_EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 /**
+ * Upper bound for git stdout captured by captureGitState. Large refactors can produce diffs well
+ * beyond the child_process default, and overflowing must fail loudly instead of silently
+ * degrading to a partial diff.
+ */
+export const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
+/**
+ * Reports whether a git error was caused by HEAD not existing yet (unborn branch / no commits).
+ * Only this error justifies falling back from `git diff HEAD` to diffing the index.
+ *
+ * @param {unknown} err - Error thrown by execFile
+ * @returns {boolean} True when the error indicates an unborn HEAD
+ */
+export function isUnbornHeadError(err) {
+  const text = `${err?.message ?? ''}\n${err?.stderr ?? ''}`;
+  return /ambiguous argument ['"]?HEAD['"]?|bad (?:default )?revision ['"]?HEAD['"]?|not a valid object name:? ['"]?HEAD\b|does not have any commits yet/i.test(
+    text,
+  );
+}
+
+/**
+ * Runs `git diff` against HEAD (or the index when stagedOnly). Falls back to diffing the index
+ * (and then the empty tree) only when HEAD is unborn; any other failure, including maxBuffer
+ * overflow, is rethrown so callers never mistake a failed diff for "no changes".
+ *
+ * @param {Function} runner - execFile-compatible runner
+ * @param {string} root - Repository root
+ * @param {Object} [options]
+ * @param {string[]} [options.extraArgs=[]] - Extra diff flags such as --name-only
+ * @param {string[]} [options.fileArgs=[]] - Pathspec arguments (including the leading '--')
+ * @param {boolean} [options.stagedOnly=false] - Diff the index instead of HEAD
+ * @param {boolean} [options.logFallback=false] - Log a debug notice when using the empty tree fallback
+ * @returns {Promise<string>} Diff stdout
+ */
+async function runGitDiffWithUnbornFallback(
+  runner,
+  root,
+  { extraArgs = [], fileArgs = [], stagedOnly = false, logFallback = false } = {},
+) {
+  const baseArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', ...extraArgs];
+  const execOptions = { cwd: root, maxBuffer: GIT_MAX_BUFFER };
+  const primaryRef = stagedOnly ? '--cached' : 'HEAD';
+
+  try {
+    const { stdout } = await runner('git', [...baseArgs, primaryRef, ...fileArgs], execOptions);
+    return stdout;
+  } catch (err) {
+    if (!isUnbornHeadError(err)) {
+      throw new Error(`Failed to capture repository diff (git diff ${primaryRef}): ${err?.message || err}`, {
+        cause: err,
+      });
+    }
+  }
+
+  // HEAD is unborn (no commits yet): diff the index instead
+  if (!stagedOnly) {
+    try {
+      const { stdout } = await runner('git', [...baseArgs, '--cached', ...fileArgs], execOptions);
+      return stdout;
+    } catch (err) {
+      console.debug(`[DEBUG] git diff --cached failed on unborn HEAD: ${err?.message || err}`);
+    }
+  }
+
+  // Further fallback: compare staged index against empty tree hash
+  try {
+    if (logFallback) {
+      console.debug(`[DEBUG] Comparing staged index against empty tree hash (${GIT_EMPTY_TREE_HASH}) as fallback.`);
+    }
+    const { stdout } = await runner('git', [...baseArgs, '--cached', GIT_EMPTY_TREE_HASH, ...fileArgs], execOptions);
+    return stdout;
+  } catch (err) {
+    throw new Error(`All git diff strategies failed to capture repository diff: ${err?.message || err}`, {
+      cause: err,
+    });
+  }
+}
+
+/**
  * Captures repository state from git and workspace artifacts.
  *
  * Architectural Note on Skills-First Mandate:
@@ -116,75 +195,21 @@ export async function captureGitState({
 
   const fileArgs = scopedFiles && Array.isArray(scopedFiles) && scopedFiles.length > 0 ? ['--', ...scopedFiles] : [];
 
-  // 1. Get git porcelain status
+  // 1. Get git porcelain status. A failure here must surface: an empty status would make the
+  // loop wrongly conclude that nothing changed.
   let status;
   try {
     const { stdout } = await runner('git', ['-c', 'core.quotepath=false', 'status', '--porcelain', ...fileArgs], {
       cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
+      maxBuffer: GIT_MAX_BUFFER,
     });
     status = stdout;
   } catch (err) {
-    console.debug(`[DEBUG] Failed to get git status: ${err.message}`);
-    status = '';
+    throw new Error(`Failed to capture git status: ${err?.message || err}`, { cause: err });
   }
 
-  // 2. Get git diff
-  let diff;
-  const baseDiffArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color'];
-  if (stagedOnly) {
-    baseDiffArgs.push('--cached');
-  } else {
-    baseDiffArgs.push('HEAD');
-  }
-
-  try {
-    const { stdout } = await runner('git', [...baseDiffArgs, ...fileArgs], {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    diff = stdout;
-  } catch {
-    // If HEAD is unborn or error occurs, fallback to diff against the index (--cached)
-    try {
-      const { stdout } = await runner(
-        'git',
-        ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', '--cached', ...fileArgs],
-        {
-          cwd: root,
-          maxBuffer: 10 * 1024 * 1024,
-        },
-      );
-      diff = stdout;
-    } catch {
-      // Further fallback: compare staged index against empty tree hash
-      try {
-        console.debug(`[DEBUG] Comparing staged index against empty tree hash (${GIT_EMPTY_TREE_HASH}) as fallback.`);
-        const { stdout } = await runner(
-          'git',
-          [
-            '-c',
-            'core.quotepath=false',
-            'diff',
-            '--no-ext-diff',
-            '--no-color',
-            '--cached',
-            GIT_EMPTY_TREE_HASH,
-            ...fileArgs,
-          ],
-          {
-            cwd: root,
-            maxBuffer: 10 * 1024 * 1024,
-          },
-        );
-        diff = stdout;
-      } catch (err) {
-        throw new Error(`All git diff strategies failed to capture repository diff: ${err?.message || err}`, {
-          cause: err,
-        });
-      }
-    }
-  }
+  // 2. Get git diff (falls back to the index only when HEAD is unborn)
+  const diff = await runGitDiffWithUnbornFallback(runner, root, { fileArgs, stagedOnly, logFallback: true });
 
   const sanitizedDiff = stripDiffMetadata(diff);
   const diffHash = crypto
@@ -222,69 +247,16 @@ export async function captureGitState({
     }
   }
 
-  // 4. Retrieve modified file paths
-  let changedFiles;
-  const baseNameArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', '--name-only'];
-  if (stagedOnly) {
-    baseNameArgs.push('--cached');
-  } else {
-    baseNameArgs.push('HEAD');
-  }
-
-  try {
-    const { stdout } = await runner('git', [...baseNameArgs, ...fileArgs], {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    changedFiles = stdout
-      .split('\n')
-      .map((f) => f.trim())
-      .filter(Boolean);
-  } catch {
-    // If HEAD is unborn, fallback to --cached to list staged files
-    try {
-      const { stdout } = await runner(
-        'git',
-        ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', '--name-only', '--cached', ...fileArgs],
-        {
-          cwd: root,
-          maxBuffer: 10 * 1024 * 1024,
-        },
-      );
-      changedFiles = stdout
-        .split('\n')
-        .map((f) => f.trim())
-        .filter(Boolean);
-    } catch {
-      // Further fallback: compare staged index against empty tree hash
-      try {
-        const { stdout } = await runner(
-          'git',
-          [
-            '-c',
-            'core.quotepath=false',
-            'diff',
-            '--no-ext-diff',
-            '--no-color',
-            '--name-only',
-            '--cached',
-            GIT_EMPTY_TREE_HASH,
-            ...fileArgs,
-          ],
-          {
-            cwd: root,
-            maxBuffer: 10 * 1024 * 1024,
-          },
-        );
-        changedFiles = stdout
-          .split('\n')
-          .map((f) => f.trim())
-          .filter(Boolean);
-      } catch {
-        changedFiles = [];
-      }
-    }
-  }
+  // 4. Retrieve modified file paths (same unborn-HEAD-only fallback as the diff above)
+  const nameOnlyOutput = await runGitDiffWithUnbornFallback(runner, root, {
+    extraArgs: ['--name-only'],
+    fileArgs,
+    stagedOnly,
+  });
+  const changedFiles = nameOnlyOutput
+    .split('\n')
+    .map((f) => f.trim())
+    .filter(Boolean);
 
   // 5. Read contents of modified files for contextual visibility (capped to prevent token blowup)
   let totalContextBytes = 0;
@@ -1997,7 +1969,13 @@ export async function runImplementationRalphLoop(options = {}) {
     lastValidation = validationResult;
 
     if (validationResult.success) {
-      if (attemptedIds.length > 0) {
+      if (attemptedIds.length > 0 && !stateChanged) {
+        // The agent's claim alone is not evidence: without a repository change the claimed
+        // suggestions stay pending so they are retried instead of silently dropped.
+        logger(
+          `⚠️ [Inner Loop] Implementer claimed suggestion ID(s) ${attemptedIds.join(', ')} but made no repository changes. Keeping them pending.`,
+        );
+      } else if (attemptedIds.length > 0) {
         for (const attemptedId of attemptedIds) {
           const completedIdx = remaining.findIndex((s) => s.id === attemptedId);
           if (completedIdx !== -1) {
@@ -2028,19 +2006,25 @@ export async function runImplementationRalphLoop(options = {}) {
   }
 
   // Only stage code if all suggestions were successfully implemented and last validation passed
+  let stagingError = null;
   if (remaining.length === 0 && (!lastValidation || lastValidation.success)) {
     logger(`\n📦 [Inner Loop] Staging all implemented changes...`);
-    if (typeof stageFn === 'function') {
-      await stageFn({ repoRoot: root });
-    } else {
-      try {
+    try {
+      if (typeof stageFn === 'function') {
+        await stageFn({ repoRoot: root });
+      } else {
         const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
         // --all only covers tracked files; --include-untracked also stages files the fixer created.
         await execFileAsync(process.execPath, [stageScript, '--all', '--include-untracked'], { cwd: root });
         logger(`✅ Successfully staged code via git skill stage-files.js.`);
-      } catch (err) {
-        logger(`⚠️ Could not stage files via skill: ${err.message}`);
       }
+    } catch (err) {
+      if (isAbortError(err)) {
+        throw err;
+      }
+      // Unstaged fixes would be invisible to the next review pass, so a staging failure fails the iteration.
+      stagingError = err;
+      logger(`❌ [Inner Loop] Could not stage implemented changes: ${err?.message || err}`);
     }
   } else {
     logger(
@@ -2048,12 +2032,14 @@ export async function runImplementationRalphLoop(options = {}) {
     );
   }
 
+  const succeeded = remaining.length === 0 && !stagingError;
   return {
-    success: remaining.length === 0,
-    completed: remaining.length === 0,
+    success: succeeded,
+    completed: succeeded,
     totalSuggestions,
     implementedCount,
     iterations: innerIteration,
+    ...(stagingError ? { stagingError } : {}),
   };
 }
 

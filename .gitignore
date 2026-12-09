@@ -20,8 +20,12 @@ modules-dev/
 .idea
 *.iml
 *.test
-*.iml
 report.json
+
+# Local environment files may hold secrets. .envrc is tracked on purpose; agent settings
+# such as GEMINI_SYSTEM_MD come from .dev/variables.sh.
+.env
+.env.*
 
 .nix-script.sh
 .claude/settings.local.json
@@ -32,7 +36,6 @@ plans/*
 plans/current.md
 *.pdf
 agent-scripts/*.log
-.gemini/orchestrator/*.log
 PR_DESCRIPTION.md
 REVIEW_FINDINGS.md
 .gemini/tmp

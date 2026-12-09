@@ -656,7 +656,6 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        planApproved = true;
         console.log('✅ Generated deterministic implementation plan from PR Comments context.');
       } catch (err) {
         console.error(`❌ Failed to fetch PR comments: ${err?.message || err}`);
@@ -696,7 +695,6 @@ async function main() {
         process.exitCode = 1;
         return;
       }
-      planApproved = true;
       console.log('✅ Generated deterministic Refactor implementation plan.');
     } else if (selection === '4') {
       // TEST: Generate a deterministic testing plan programmatically
@@ -731,12 +729,10 @@ async function main() {
         process.exitCode = 1;
         return;
       }
-      planApproved = true;
       console.log('✅ Generated deterministic Testing implementation plan.');
     } else if (selection === '6') {
       // REVIEW LOOP: Preserve existing plans/current.md and proceed directly to review
       console.log('Review Loop workflow selected. Preserving existing plans/current.md...');
-      planApproved = true;
     } else {
       // BUGFIX & FEATURE: Run standard agent planning with user-interview capabilities
       console.log('Bugfix/Feature workflow selected. Invoking @planner agent...');
@@ -1338,6 +1334,15 @@ ${activePlanContent}
 
       finalMsg = candidateMsg;
       commitApproved = true;
+    }
+
+    // Re-verify after the message prompts: the working tree can change while waiting for input
+    const preCommitDiff = await getGitDiff();
+    const preCommitDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(preCommitDiff)).digest('hex');
+    if (preCommitDiffHash !== initialDiffHash) {
+      console.error('❌ Cryptographic Verification Error: Active diff hash changed before commit!');
+      process.exitCode = 1;
+      return;
     }
 
     console.log(`Committing: ${finalMsg}`);

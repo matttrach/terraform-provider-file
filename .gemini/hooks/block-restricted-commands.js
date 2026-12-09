@@ -27,6 +27,8 @@ import {
   GIT_MUTATING_SUBVERBS,
   MUTATING_GH_NOUNS,
   GH_NOUN_MUTATING_VERBS,
+  AWK_BINS,
+  RSYNC_DESTRUCTIVE_OPTION,
 } from './constants.js';
 
 const originalWrite = process.stdout.write;
@@ -212,6 +214,82 @@ function isUnsafeGitConfigPair(pair) {
 // Matches a POSIX function definition such as `f() { ...; }`. The tokenizer drops the
 // parentheses and braces, so the body would otherwise be misread as arguments to `f`.
 const FUNCTION_DEFINITION = /^\s*[A-Za-z_][\w-]*\s*\(\s*\)/;
+
+/**
+ * Returns true when awk arguments can run commands: a program that calls `system()` or
+ * pipes to or from a command (`|`), or a program, extension, or include loaded from a file.
+ * Field separator (-F) and variable (-v) values are skipped, so `awk -F'|'` stays allowed.
+ */
+function isUnsafeAwkInvocation(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-F' || arg === '-v' || arg === '--field-separator' || arg === '--assign') {
+      i++;
+      continue;
+    }
+    if (/^-[Fv]./.test(arg) || arg.startsWith('--field-separator=') || arg.startsWith('--assign=')) {
+      continue;
+    }
+    if (/^-[fEil]/.test(arg) || /^--(?:file|exec|include|load)(?:=|$)/.test(arg)) {
+      return true;
+    }
+    if (/\bsystem\s*\(|\|/.test(arg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when rsync arguments delete files or name a command to run
+ * (`--delete`, `--remove-source-files`, `-e`/`--rsh`, `--rsync-path`).
+ */
+function isUnsafeRsyncInvocation(args) {
+  return args.some(
+    (arg) =>
+      RSYNC_DESTRUCTIVE_OPTION.test(arg) ||
+      /^--(?:rsh|rsync-path)(?:=|$)/.test(arg) ||
+      (/^-[a-zA-Z]*e/.test(arg) && !arg.startsWith('--')),
+  );
+}
+
+/**
+ * Parses the arguments of `flock` (starting after the executable) into the executables it
+ * runs: `flock [opts] <lockfile> <command...>` or `flock [opts] <lockfile> -c '<command>'`.
+ */
+function extractFlockExecutables(args, depth) {
+  let positionals = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const commandFlag = !arg.startsWith('--') && arg.match(/^-[a-zA-Z]*c([\s\S]*)$/);
+    if (commandFlag || arg === '--command' || arg.startsWith('--command=')) {
+      let payload;
+      if (arg.startsWith('--command=')) {
+        payload = arg.slice('--command='.length);
+      } else if (commandFlag && commandFlag[1]) {
+        payload = commandFlag[1];
+      } else {
+        payload = args[i + 1];
+      }
+      if (payload === undefined) {
+        return [denyMarker()];
+      }
+      return splitStatements(payload).flatMap((stmt) => parseStatement(stmt, depth + 1));
+    }
+    if (['-w', '--wait', '--timeout', '-E', '--conflict-exit-code'].includes(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      continue;
+    }
+    positionals++;
+    if (positionals === 2) {
+      return extractExecutables(args.slice(i), depth + 1);
+    }
+  }
+  return [];
+}
 
 /**
  * Parses one statement (as produced by splitStatements) into the executables it runs.
@@ -662,6 +740,18 @@ function extractExecutables(tokens, depth = 0) {
       executables.push(denyMarker());
       return executables;
     }
+    if (
+      (AWK_BINS.has(baseName) && isUnsafeAwkInvocation(args)) ||
+      (baseName === 'rsync' && isUnsafeRsyncInvocation(args))
+    ) {
+      executables.push(denyMarker());
+      return executables;
+    }
+    if (baseName === 'flock') {
+      executables.push({ executable: token, baseName, args });
+      executables.push(...extractFlockExecutables(args, depth));
+      return executables;
+    }
     for (const rawToken of args) {
       let argToken = rawToken;
       if (argToken.startsWith('-')) {
@@ -805,6 +895,20 @@ function isStatementMutatingGit(statement) {
       if (subCmd === 'replace' && subCmdArgs.length > 0 && !subCmdArgs.some((a) => a === '-l' || a === '--list')) {
         return true;
       }
+      // `git fetch origin main:main` updates local branches; refspecs follow the repository.
+      if (subCmd === 'fetch' && subCmdArgs.filter((a) => !a.startsWith('-')).some((a, i) => i > 0 && a.includes(':'))) {
+        return true;
+      }
+      // A clone template or config can install hooks that run during the initial checkout.
+      if (
+        subCmd === 'clone' &&
+        subCmdArgs.some(
+          (a) =>
+            a.startsWith('--template') || a.startsWith('--config') || (/^-[a-zA-Z]*c/.test(a) && !a.startsWith('--')),
+        )
+      ) {
+        return true;
+      }
 
       if (subCmd === 'config') {
         const subArgs = args.slice(subCmdIdx + 1);
@@ -916,8 +1020,6 @@ function isStatementMutatingGit(statement) {
   return false;
 }
 
-const ALLOWED_ENV_FILES = new Set(['.envrc']);
-
 function isPathBlacklisted(target) {
   if (!target) {
     return false;
@@ -959,10 +1061,8 @@ function isPathBlacklisted(target) {
     return true;
   }
   // Check for ".env" as an exact filename or path segment (e.g. .env, dir/.env, .env/file, .env.local).
+  // `.envrc` does not match, because `rc` follows `.env` directly.
   if (/(?:^|\/)\.env(?:\.[^/]*|-[^/]*)*(?:$|\/)/.test(canonicalTarget)) {
-    if (ALLOWED_ENV_FILES.has(path.basename(canonicalTarget))) {
-      return false;
-    }
     return true;
   }
   return false;
@@ -1061,6 +1161,11 @@ function evaluateRules(tool_name, tool_input) {
   ) {
     return 'deny';
   }
+  // no_ignore searches gitignored files (local .env files, logs); read those with the git
+  // skill's read-ignored-file.js, which enforces .aiexclude.
+  if (tool_name === 'grep_search' && tool_input?.no_ignore === true) {
+    return 'deny';
+  }
 
   if (cmdStr) {
     let execs;
@@ -1103,7 +1208,9 @@ function evaluateRules(tool_name, tool_input) {
     }
   }
 
-  // 4. Block unauthorized subagent spawning via hook
+  // 4. Block unauthorized subagent spawning via hook. This rule only applies when a
+  // settings.json BeforeTool matcher routes invoke_agent here; none does by default,
+  // because it would block every subagent, including the planner.
   if (tool_name === 'invoke_agent') {
     return 'deny';
   }

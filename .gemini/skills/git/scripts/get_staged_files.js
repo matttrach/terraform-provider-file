@@ -55,25 +55,25 @@ export async function getStagedFiles({ git = simpleGit() } = {}) {
   const rawStage = await git.raw(['-c', 'core.quotepath=false', 'ls-files', '--stage']);
   const entries = parseStageOutput(rawStage);
 
-  // Retrieve cached diff status (A, M, D, R, etc.)
+  // Retrieve cached diff status (A, M, D, R, etc.). A failure here is reported rather than
+  // treated as "nothing staged", which would hide staged changes.
   const statusMap = new Map();
+  let rawDiff;
   try {
-    const rawDiff = await git.raw(['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--name-status', '--cached']);
-    if (rawDiff.trim()) {
-      for (const line of rawDiff.split('\n')) {
-        if (!line.trim()) {
-          continue;
-        }
-        const parts = line.split('\t');
-        if (parts.length >= 2) {
-          const statusCode = parts[0].trim();
-          const targetFile = parts[parts.length - 1].trim().replace(/^"(.*)"$/, '$1');
-          statusMap.set(targetFile, statusCode);
-        }
-      }
+    rawDiff = await git.raw(['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--name-status', '--cached']);
+  } catch (err) {
+    throw new Error(`Failed to read staged changes (git diff --cached): ${err.message}`, { cause: err });
+  }
+  for (const line of rawDiff.split('\n')) {
+    if (!line.trim()) {
+      continue;
     }
-  } catch {
-    // Ignore error if diff fails
+    const parts = line.split('\t');
+    if (parts.length >= 2) {
+      const statusCode = parts[0].trim();
+      const targetFile = parts[parts.length - 1].trim().replace(/^"(.*)"$/, '$1');
+      statusMap.set(targetFile, statusCode);
+    }
   }
 
   let hasConflicts = false;
@@ -118,7 +118,14 @@ export async function getStagedFiles({ git = simpleGit() } = {}) {
  * @returns {{nameOnly: boolean}}
  */
 export function parseStageArgs(args = []) {
-  const nameOnly = args.includes('--name-only') || args.includes('-n');
+  let nameOnly = false;
+  for (const a of args) {
+    if (a === '--name-only' || a === '-n') {
+      nameOnly = true;
+    } else {
+      throw new Error(`Unknown argument '${a}'. Run with --help for usage.`);
+    }
+  }
   return { nameOnly };
 }
 
@@ -141,8 +148,8 @@ async function main() {
     printHelp();
     process.exit(0);
   }
-  const { nameOnly } = parseStageArgs(process.argv.slice(2));
   try {
+    const { nameOnly } = parseStageArgs(process.argv.slice(2));
     const { entries, paths, hasConflicts } = await getStagedFiles();
     if (nameOnly) {
       for (const p of paths) {

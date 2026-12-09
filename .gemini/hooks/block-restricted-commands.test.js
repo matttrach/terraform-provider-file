@@ -561,6 +561,18 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     }
   });
 
+  await t.test('blocks awk, flock, busybox, rsync, and git fetch/clone forms that run or delete', async () => {
+    await expectShellDecisions(vectors.commandRunnerBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.commandRunnerAllowedCommands, 'allow');
+  });
+
+  await t.test('blocks grep_search over gitignored files (no_ignore)', async () => {
+    for (const payload of vectors.blockedSearchPayloads) {
+      const res = await runHook(payload);
+      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected ${JSON.stringify(payload)} to be denied`);
+    }
+  });
+
   await t.test('fails closed when the hook crashes on unexpected input', async () => {
     // A JSON `null` payload parses, then throws when destructured inside main().
     const res = await runHook(null);

@@ -44,22 +44,22 @@ To function with `.gemini/`, the host repository must satisfy four standard cont
 The host repository must provide a `GNUmakefile` (or `Makefile`) implementing these core targets:
 
 - `make build`: Compiles workspace binaries or packages.
-- `make unit`: Executes unit test suites.
-- `make acc`: Executes acceptance or integration test suites.
 - `make test`: Executes the default test harness (e.g. unit tests or full test suite).
 - `make lint`: Executes all workspace static analysis tools across all codebase languages.
 - `make fmt`: Auto-formats code across all supported formatters.
 
-Optional extended targets (with automated fallback to core targets in `test.js` if omitted):
+Optional targets (`test.js` falls back automatically when they are missing; see `test.js --help`):
 
+- `make unit`: Executes unit test suites (falls back to `make test`).
+- `make acc`: Executes acceptance or integration test suites (falls back to `make testacc`).
 - `make compile`: Compiles both product and test binaries (falls back to `make build`).
-- `make test-all`: Executes full test suites across all languages (falls back to `make test`).
-- `make testaccrelay`: Executes relay/cloud acceptance tests (falls back to `make acc`).
+- `make test-all`: Executes full test suites across all languages. Without it, `test.js all` runs unit tests plus every Node script suite that has test files.
+- `make testaccrelay`: Executes relay/cloud acceptance tests (falls back to `make acc`, then `make testacc`).
 
 ### C2: Tooling & Environment Contract
 
 - `.dev/flake.nix` & `.dev/flake.lock`: Must supply `nodejs_24`, `gemini-cli`, `gh`, `git`, `make`, and repository-specific toolchains.
-- `.envrc`: Must delegate to `.dev/envrc.sh` and export `GEMINI_SYSTEM_MD=.gemini/system.md`.
+- `.envrc`: Must delegate to `.dev/envrc.sh`. The dev shell exports `GEMINI_SYSTEM_MD=.gemini/system.md`, set in `.dev/variables.sh`. A `.gemini/.env` file is optional, local only, and gitignored.
 - Personal Authentication: Place personal Gemini authentication variables in `~/.config/gemini/default` or `.dev/rc.local.sh`, which are automatically sourced by `.dev/rc.sh`.
 
 ### C3: Git and Plan Management Contract
@@ -91,6 +91,8 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 ## 5. Execution Reference
 
+> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the `npm run update` and `./gemini-dir-update.js` wrappers) are for developers to run from a terminal. The `block-restricted-commands` hook denies agent commands that touch `.gemini/orchestrator/` or `.gemini/hooks/`. Agents should ask the developer to run these rather than try to get around the hook.
+
 ### Starting the Developer Orchestrator
 
 ```bash
@@ -118,20 +120,22 @@ node .gemini/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini -
 How the update picks its target and what it removes:
 
 - **Target.** Without `--target`, the target is the Git top-level of the current directory. Under `npm run update` it is the Git top-level of `INIT_CWD`, the directory npm was started from; outside that script `INIT_CWD` is ignored. A trailing `.gemini` is stripped first. The script refuses a default target that has no `.git`, so pass `--target <path>` to install into a directory that is not a repository root.
-- **Type changes.** If a file became a directory, or a directory became a file, the old target entry is removed before copying.
-- **Pruning.** Each sync writes `.gemini/.platform-manifest.json` with the files it installed; commit it. The next sync prunes only stale files listed there, then removes directories left empty. Any other file under `.gemini/` belongs to the repository and is kept. The first sync that has no manifest prunes nothing and lists the target-only files it kept, so remove stale platform files from older syncs by hand.
-- **Summary.** The returned summary lists `prunedEntries`, `keptUnmanagedEntries` and `typeConflictsRemoved`.
+- **Type changes.** If a file became a directory, or a directory became a file, the old target entry is removed before copying, but only when every file in it is listed in the previous manifest. Otherwise the update stops with an error naming the unmanaged files and changes nothing, so move them by hand and rerun.
+- **Pruning.** Each sync writes `.gemini/.platform-manifest.json` with the files it installed; commit it. The next sync prunes only stale files listed there, then removes directories left empty that held such files. Any other file or empty directory under `.gemini/` belongs to the repository and is kept. The first sync that has no manifest prunes nothing and lists the target-only files it kept, so remove stale platform files from older syncs by hand.
+- **Legacy artifacts.** The §2 legacy files are deleted only when the previous manifest records them. The manifest covers only `.gemini/`, so root-level legacy paths such as `agent-scripts/` or `docs/development/` are never deleted automatically. They are logged and listed in `obsoleteKept` for you to remove by hand.
+- **`.agents` mirror.** The sync also mirrors the source repository's `.agents/` symlinks, which point into `.gemini/`, so Antigravity (`agy`) finds the same skills. Real files under the target `.agents/` are left untouched, and stale links are pruned.
+- **Summary.** The returned summary lists `prunedEntries`, `keptUnmanagedEntries`, `typeConflictsRemoved`, `cleaned` and `obsoleteKept`.
 
 ### Running Code Validation Skill
 
 ```bash
-# Full validation (make lint + make test)
+# Full validation (lint all + test unit)
 node .gemini/skills/code-validation/scripts/validate.js
 
 # Linting only (make lint)
 node .gemini/skills/code-validation/scripts/lint.js all
 
-# Unit tests only (make unit)
+# Unit tests only (make unit, falling back to make test)
 node .gemini/skills/code-validation/scripts/test.js unit
 
 # Formatting (make fmt)
@@ -180,10 +184,10 @@ Both produce findings grouped by severity (Critical, Major, Minor) with location
 
 ## 6. Migration Checklist for Autonomous Agents
 
-When an agent enters a target repository to complete `.gemini/` consolidation:
+When an agent enters a target repository to complete `.gemini/` consolidation. Steps 1 and 4 run orchestrator scripts, which the hook blocks for agents, so ask the developer to run them from a terminal:
 
-- [ ] Step 1: Run automated installation: `node /path/to/source/.gemini/orchestrator/gemini-dir-update.js /path/to/source/.gemini`.
-      _(Automatically synchronizes `.gemini/`, cleans legacy boilerplate sync and agent artifacts, patches `.gitignore`, provisions `plans/`, validates/remediates `GNUmakefile` targets, and builds SDK dependencies)._
+- [ ] Step 1 (developer): Run automated installation: `node /path/to/source/.gemini/orchestrator/gemini-dir-update.js /path/to/source/.gemini`.
+      _(Automatically synchronizes `.gemini/`, mirrors the `.agents/` symlinks, removes manifest-owned legacy files and reports other legacy artifacts for manual removal, patches `.gitignore`, provisions `plans/`, validates/remediates `GNUmakefile` targets, and builds SDK dependencies)._
 - [ ] Step 2: Verify test execution via `node .gemini/skills/code-validation/scripts/test.js unit`.
 - [ ] Step 3: Verify static analysis via `node .gemini/skills/code-validation/scripts/lint.js all`.
-- [ ] Step 4: Verify orchestrator dry-run via `node .gemini/orchestrator/inspect-prompts.js`.
+- [ ] Step 4 (developer): Verify orchestrator dry-run via `node .gemini/orchestrator/inspect-prompts.js`.

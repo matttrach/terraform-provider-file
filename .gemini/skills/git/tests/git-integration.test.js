@@ -170,24 +170,24 @@ test('git skill - project.testFileSuffixes', async (t) => {
     try {
       const settings = path.join(dir, '.gemini', 'settings.json');
       await fs.mkdir(path.dirname(settings), { recursive: true });
-      const check = (file) => {
-        const { roots, testFileSuffixes } = resolveProductRoots(dir);
+      const check = async (file) => {
+        const { roots, testFileSuffixes } = await resolveProductRoots(dir);
         return fileAffectsProduct(file, roots, { testFileSuffixes });
       };
 
       await fs.writeFile(settings, JSON.stringify({ project: { productPaths: ['internal/'] } }));
-      assert.strictEqual(check('internal/a_test.go'), false);
-      assert.strictEqual(check('internal/a.go'), true);
+      assert.strictEqual(await check('internal/a_test.go'), false);
+      assert.strictEqual(await check('internal/a.go'), true);
 
       await fs.writeFile(
         settings,
         JSON.stringify({ project: { productPaths: ['internal/'], testFileSuffixes: ['.spec.ts'] } }),
       );
-      assert.strictEqual(check('internal/a_test.go'), true);
-      assert.strictEqual(check('internal/a.spec.ts'), false);
+      assert.strictEqual(await check('internal/a_test.go'), true);
+      assert.strictEqual(await check('internal/a.spec.ts'), false);
 
       await fs.writeFile(settings, JSON.stringify({ project: { productPaths: ['internal/'], testFileSuffixes: [] } }));
-      assert.strictEqual(check('internal/a_test.go'), true);
+      assert.strictEqual(await check('internal/a_test.go'), true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

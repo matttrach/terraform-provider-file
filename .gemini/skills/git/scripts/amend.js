@@ -70,12 +70,21 @@ export function parseAmendArgs(args) {
       if (!branch) {
         error ??= `Option '${arg.slice(0, arg.indexOf('='))}' requires a value.`;
       }
+    } else if (arg === '-m' || arg === '--message') {
+      // Keep the value with its flag so a message such as '-p' is never read as an option.
+      remainingArgs.push(...args.slice(i, i + 2));
+      i++;
     } else {
       remainingArgs.push(arg);
     }
   }
 
-  const message = parseCommitArgs(remainingArgs);
+  let message = '';
+  try {
+    message = parseCommitArgs(remainingArgs);
+  } catch (err) {
+    error ??= err.message;
+  }
 
   const result = {
     message,
@@ -187,7 +196,7 @@ export async function amendCommit({
   }
 
   const repoRoot = await getRepoRoot(git);
-  const { roots, testFileSuffixes } = resolveProductRoots(repoRoot);
+  const { roots, testFileSuffixes } = await resolveProductRoots(repoRoot);
   const affectsProduct = diffFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
 
   const validation = await validateCommit({

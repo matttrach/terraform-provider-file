@@ -12,7 +12,10 @@ import {
   isMaxTurnsError,
   isQuotaError,
   runAgentSession,
+  StreamIdleWatchdog,
   streamIdleTimeoutError,
+  TOOL_EXECUTION_TIMEOUT_CODE,
+  toolExecutionTimeoutError,
 } from './agent-runner.js';
 import { promptTurnBudgetExhaustion } from './turn-accounting.js';
 
@@ -462,7 +465,7 @@ test('isAbortError and uncaughtException handling', async (t) => {
     assert.strictEqual(process.listeners('uncaughtException').includes(handler), false);
   });
 
-  await t.test('activeAbortHandler forwards non-AbortError when another listener exists', async () => {
+  await t.test('activeAbortHandler defers non-AbortError to other listeners without re-emitting', async () => {
     await flushLogs();
     await initializeAgentRunner();
 
@@ -485,7 +488,9 @@ test('isAbortError and uncaughtException handling', async (t) => {
     try {
       const regularErr = new Error('forwarded failure');
       assert.doesNotThrow(() => handler(regularErr, 'uncaughtException'));
-      assert.strictEqual(customListenerFired, true);
+      // Node invokes every listener itself; re-emitting would make other handlers run twice
+      assert.strictEqual(customListenerFired, false);
+      assert.ok(process.listeners('uncaughtException').includes(handler));
     } finally {
       process.removeListener('uncaughtException', customListener);
       for (const l of otherListeners) {
@@ -605,6 +610,103 @@ test('runAgentSession maxTurns override integration', async (t) => {
     } finally {
       GeminiCliAgent.prototype.session = originalSession;
     }
+  });
+
+  await t.test('runAgentSession does not apply the idle timeout while a tool call is running', async () => {
+    try {
+      GeminiCliAgent.prototype.session = function () {
+        return attachMockSendStream(this, async function* () {
+          yield { type: 'tool_call_request', value: { name: 'read_file', args: {}, callId: 'c1' } };
+          yield { type: 'finished' };
+          // Longer than streamIdleTimeoutMs but shorter than toolTimeoutMs, like a slow `make testacc`.
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          yield { type: 'tool_call_result', callId: 'c1', value: { output: 'ok' } };
+          yield { type: 'content', value: 'Done' };
+        });
+      };
+
+      const result = await runAgentSession({
+        initialPrompt: 'Long tool test',
+        isolate: true,
+        streamIdleTimeoutMs: 50,
+        toolTimeoutMs: 1000,
+      });
+      assert.strictEqual(result, 'Done');
+    } finally {
+      GeminiCliAgent.prototype.session = originalSession;
+    }
+  });
+
+  await t.test('runAgentSession throws a tool timeout when a tool call exceeds toolTimeoutMs', async () => {
+    try {
+      GeminiCliAgent.prototype.session = function () {
+        return attachMockSendStream(this, async function* () {
+          yield { type: 'tool_call_request', value: { name: 'read_file', args: {}, callId: 'c1' } };
+          yield { type: 'finished' };
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          yield { type: 'content', value: 'Too late' };
+        });
+      };
+
+      await assert.rejects(
+        runAgentSession({
+          initialPrompt: 'Tool timeout test',
+          isolate: true,
+          streamIdleTimeoutMs: 20,
+          toolTimeoutMs: 60,
+        }),
+        (err) => err.code === TOOL_EXECUTION_TIMEOUT_CODE && /Tool execution timeout exceeded/.test(err.message),
+      );
+    } finally {
+      GeminiCliAgent.prototype.session = originalSession;
+    }
+  });
+
+  await t.test('StreamIdleWatchdog arms the tool timeout only while tool calls are in flight', () => {
+    const timers = [];
+    const fired = [];
+    const watchdog = new StreamIdleWatchdog({
+      idleTimeoutMs: 10,
+      toolTimeoutMs: 1000,
+      setTimer: (fn, ms) => {
+        const timer = { fn, ms, cleared: false };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimer: (timer) => {
+        timer.cleared = true;
+      },
+      onTimeout: (info) => fired.push(info),
+    });
+    const active = () => timers.filter((tm) => !tm.cleared);
+
+    watchdog.start();
+    assert.strictEqual(active().at(-1).ms, 10);
+    watchdog.onChunk({ type: 'tool_call_request' });
+    assert.strictEqual(watchdog.toolsInFlight, 1);
+    assert.strictEqual(active().at(-1).ms, 1000);
+    watchdog.onChunk({ type: 'finished' });
+    assert.strictEqual(active().at(-1).ms, 1000, 'tools still run after the response finishes');
+    watchdog.onChunk({ type: 'content' });
+    assert.strictEqual(watchdog.toolsInFlight, 0, 'a new response implies the tools completed');
+    assert.strictEqual(active().at(-1).ms, 10);
+    assert.strictEqual(active().length, 1, 'only one timer is armed at a time');
+
+    const firedTimer = active().at(-1);
+    firedTimer.fn();
+    firedTimer.cleared = true; // a fired timer is spent
+    assert.deepStrictEqual(fired, [{ kind: 'stream', timeoutMs: 10 }]);
+    assert.strictEqual(watchdog.timedOut, true);
+    assert.match(watchdog.timeoutError().message, /Stream idle timeout exceeded/);
+    watchdog.onChunk({ type: 'content' });
+    assert.strictEqual(active().length, 0, 'the watchdog does not re-arm after it fired');
+
+    watchdog.stop();
+    assert.strictEqual(active().length, 0);
+  });
+
+  await t.test('tool execution timeouts are not quota errors', () => {
+    assert.strictEqual(isQuotaError(toolExecutionTimeoutError(1000)), false);
   });
 
   await t.test('respects precedence of maxTurnsOverride over maxTurns', async () => {

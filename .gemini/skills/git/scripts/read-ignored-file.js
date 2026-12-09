@@ -1,64 +1,12 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { isExcludedByAIExclude, isOutsideRoot } from './path-policy.js';
 
-const execFileAsync = promisify(execFile);
-
-/**
- * Checks if a given path is excluded by .aiexclude policy.
- * @param {string} fullPath - Full absolute path to file
- * @param {string} repoRoot - Root of git repository
- * @returns {Promise<boolean>} True if blocked by .aiexclude
- */
-export async function isExcludedByAIExclude(fullPath, repoRoot) {
-  const aiexcludePath = path.join(repoRoot, '.aiexclude');
-  try {
-    await fs.access(aiexcludePath);
-  } catch (err) {
-    if (err.code === 'ENOENT') {
-      return false; // .aiexclude file does not exist
-    }
-    throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
-  }
-
-  const relPath = path.relative(repoRoot, fullPath);
-  try {
-    const { stdout } = await execFileAsync('git', [
-      '-C',
-      repoRoot,
-      '-c',
-      'core.quotepath=false',
-      'ls-files',
-      '-o',
-      '-c',
-      '-i',
-      '--exclude-from=.aiexclude',
-      '--',
-      relPath,
-    ]);
-    const lines = stdout
-      .split('\n')
-      .map((l) => l.trim().replace(/^"(.*)"$/, '$1'))
-      .filter(Boolean);
-    return lines.includes(relPath) || lines.length > 0;
-  } catch (err) {
-    throw new Error(`Failed to evaluate .aiexclude policy for '${relPath}': ${err.message}`, { cause: err });
-  }
-}
-
-/**
- * Returns true when a path.relative() result escapes its base directory.
- * Names that merely start with '..' (e.g. '..cache/file') stay inside the base.
- * @param {string} rel - Result of path.relative(base, target)
- * @returns {boolean} True if the target is outside the base directory
- */
-function isOutsideRoot(rel) {
-  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
-}
+// Re-exported for existing callers; the implementation lives in path-policy.js.
+export { isExcludedByAIExclude };
 
 /**
  * Reads a file that may be ignored by .gitignore, enforcing .aiexclude rules.

@@ -25,6 +25,17 @@ import {
   tallySuggestionsWithFlashLite,
 } from './ralph-loop.js';
 
+/**
+ * Returns a captureState mock whose diff hash changes on every call, so each implementer
+ * attempt looks like it modified the repository (claimed suggestions need a real change).
+ * @param {object} base - Captured state fields
+ * @returns {Function}
+ */
+function changingCapture(base) {
+  let calls = 0;
+  return async () => ({ ...base, diffHash: `${base.diffHash}-${calls++}` });
+}
+
 test('detectGitStateChange state comparison logic', async (t) => {
   await t.test('detects when diff hash changes', () => {
     const before = { diffHash: 'hash-1', status: '', plan: '' };
@@ -501,9 +512,11 @@ test('captureGitState mock execution', async (t) => {
     }, /stage script execution failed/);
   });
 
-  await t.test('throws an error when all git diff strategies fail', async () => {
+  await t.test('fails loudly on a non-unborn diff error instead of falling back', async () => {
+    const calls = [];
     const mockExec = async (cmd, args) => {
       const fullCmd = `${cmd} ${args.join(' ')}`;
+      calls.push(fullCmd);
       if (fullCmd.includes('status --porcelain')) {
         return { stdout: 'M file.go\n' };
       }
@@ -519,7 +532,45 @@ test('captureGitState mock execution', async (t) => {
         stageBeforeIteration: false,
         execFn: mockExec,
       });
+    }, /Failed to capture repository diff \(git diff HEAD\): fatal: repository corrupted/);
+    assert.ok(!calls.some((c) => c.includes(GIT_EMPTY_TREE_HASH)), 'must not fall back to the empty tree');
+  });
+
+  await t.test('throws an error when all git diff strategies fail on an unborn HEAD', async () => {
+    const mockExec = async (cmd, args) => {
+      const fullCmd = `${cmd} ${args.join(' ')}`;
+      if (fullCmd.includes('status --porcelain')) {
+        return { stdout: 'M file.go\n' };
+      }
+      if (fullCmd.includes('diff') && fullCmd.includes('HEAD')) {
+        throw new Error("fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.");
+      }
+      if (fullCmd.includes('diff')) {
+        throw new Error('fatal: repository corrupted');
+      }
+      return { stdout: '' };
+    };
+
+    await assert.rejects(async () => {
+      await captureGitState({
+        repoRoot: process.cwd(),
+        stageBeforeIteration: false,
+        execFn: mockExec,
+      });
     }, /All git diff strategies failed to capture repository diff/);
+  });
+
+  await t.test('surfaces git status failures instead of reporting a clean tree', async () => {
+    const mockExec = async (cmd, args) => {
+      if (args.includes('status')) {
+        throw new Error('fatal: not a git repository');
+      }
+      return { stdout: '' };
+    };
+    await assert.rejects(
+      captureGitState({ repoRoot: process.cwd(), stageBeforeIteration: false, execFn: mockExec }),
+      /Failed to capture git status: fatal: not a git repository/,
+    );
   });
 });
 
@@ -1503,6 +1554,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
       sessionRunner: async ({ requestedModel }) => {
@@ -1546,6 +1598,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 2,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1593,6 +1646,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 5,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1712,6 +1766,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     let implementerTurns = null;
     let stageCalled = false;
     let reviewIteration = 0;
+    let pendingImplementerChange = false;
 
     const mockCapture = async () => ({
       diff: 'staged diff',
@@ -1729,7 +1784,12 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
       stageFn: async () => {
         stageCalled = true;
       },
-      detectChange: () => ({ hasChanged: reviewIteration === 1 }),
+      // Each implementer attempt "changes" the repository once; other checks see no change.
+      detectChange: () => {
+        const hasChanged = pendingImplementerChange;
+        pendingImplementerChange = false;
+        return { hasChanged };
+      },
       sessionRunner: async ({ requestedModel, isolate, maxTurnsOverride, initialPrompt }) => {
         if (isolate === true) {
           reviewerIsolate = isolate;
@@ -1759,6 +1819,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
         }
         if (initialPrompt.includes('remaining suggestion(s) to implement')) {
           implementerTurns = maxTurnsOverride;
+          pendingImplementerChange = true;
           const match = initialPrompt.match(/ID #(\d+)/i) || initialPrompt.match(/suggestion.*?(\d+)/i);
           const id = match ? match[1] : '1';
           return `<completed_suggestion id="${id}">COMPLETE</completed_suggestion>`;
@@ -1878,6 +1939,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 2,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1920,6 +1982,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 1,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1959,6 +2022,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 2,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -2435,7 +2499,7 @@ Validate nil pointer before lookup.
       const loggedMessages = [];
       let innerIter = 0;
 
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2483,7 +2547,7 @@ Validate nil pointer before lookup.
 
   await t.test('runImplementationRalphLoop scales turns dynamically using calculateScaledTurns', async () => {
     const capturedTurns = [];
-    const mockCapture = async () => ({
+    const mockCapture = changingCapture({
       diff: 'staged diff',
       status: 'M main.go',
       diffHash: 'diff-hash',
@@ -2504,6 +2568,7 @@ Validate nil pointer before lookup.
       maxIterations: 1,
       maxTurnsPerSession: 20,
       captureState: mockCapture,
+      stageFn: async () => {},
       sessionRunner: async ({ maxTurnsOverride }) => {
         capturedTurns.push(maxTurnsOverride);
         return '<completed_suggestion id="1">Done</completed_suggestion>';
@@ -2522,7 +2587,7 @@ Validate nil pointer before lookup.
       let validatorCallCount = 0;
       let stageCalled = false;
 
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2663,6 +2728,7 @@ Validate nil pointer before lookup.
       });
 
       const result = await runImplementationRalphLoop({
+        stageFn: async () => {}, // never stage the real repository
         suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
         maxIterations: 2,
         captureState: mockCapture,
@@ -2682,7 +2748,7 @@ Validate nil pointer before lookup.
     'runImplementationRalphLoop uses proModel for iteration 1 and flashModel for iterations 2+',
     async () => {
       const modelsUsed = [];
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2716,6 +2782,43 @@ Validate nil pointer before lookup.
       assert.strictEqual(modelsUsed[1], 'flash-model-custom', 'Iteration 2 must use flashModel');
     },
   );
+
+  await t.test('runImplementationRalphLoop keeps claimed suggestions pending without a repository change', async () => {
+    const loggedMessages = [];
+    let stageCalled = false;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
+      maxIterations: 2,
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: '' }),
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(stageCalled, false);
+    assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
+  });
+
+  await t.test('runImplementationRalphLoop fails when staging the implemented changes fails', async () => {
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
+      captureState: changingCapture({ diff: 'd', status: 'M main.go', diffHash: 'h', plan: '' }),
+      stageFn: async () => {
+        throw new Error('index.lock exists');
+      },
+      sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(result.implementedCount, 1);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.completed, false);
+    assert.match(result.stagingError.message, /index\.lock exists/);
+  });
 
   await t.test(
     'runReviewRalphLoop uses proModel for review iterations 1-3 and flashModel for iterations 4+',
@@ -2779,7 +2882,7 @@ Validate nil pointer before lookup.
     'runImplementationRalphLoop uses proModel for critical suggestions in subsequent iterations',
     async () => {
       const modelsUsed = [];
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2847,6 +2950,7 @@ Validate nil pointer before lookup.
     let secondAttemptStateChanged = null;
 
     await runImplementationRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       suggestions: [{ id: 1, severity: 'minor', text: 'Task 1' }],
       maxIterations: 1,
       captureState: mockCapture,
@@ -2884,6 +2988,7 @@ Validate nil pointer before lookup.
     });
 
     await runImplementationRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       suggestions: [{ id: 1, severity: 'minor', text: 'Task 1' }],
       maxIterations: 1,
       implementerInstructions: 'CUSTOM_TEST_ONLY_CONSTRAINT: Modify only test files.',

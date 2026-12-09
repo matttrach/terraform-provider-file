@@ -307,6 +307,8 @@ export function parsePushArgs(args) {
       }
     } else if (!arg.startsWith('-')) {
       positionals.push(arg);
+    } else {
+      error ??= `Unknown option '${arg}'. Run with --help for usage.`;
     }
   }
 
