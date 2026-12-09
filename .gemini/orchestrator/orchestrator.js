@@ -20,6 +20,7 @@ import { flushLogs, initializeAgentRunner, isAbortError, runAgentSession } from 
 import { stripDiffMetadata, validateMessage } from './lib/git-release.js';
 import { getPRComments } from './lib/github-context.js';
 import { DEFAULT_QA_COMMANDS, runQAPipeline } from './lib/qa-runner.js';
+import { isMainModule } from './lib/is-main-module.js';
 import { DEFAULT_IMPLEMENTER_INSTRUCTIONS, captureGitState, runReviewRalphLoop } from './lib/ralph-loop.js';
 import { exists, getRepoRoot, loadAgentInstructions, savePlanFromJSON, validateAgentOutput } from './lib/utils.js';
 
@@ -413,71 +414,77 @@ export function parseOrchestratorArgs(args = []) {
 
 let isShuttingDown = false;
 
-// Prevent unhandled AbortError from crashing Node process when SDK streams abort
-process.on('uncaughtException', (err, origin) => {
-  if (isAbortError(err)) {
-    return;
-  }
-  if (isShuttingDown) {
-    return;
-  }
-  isShuttingDown = true;
-  console.error(`❌ Uncaught exception (${origin}):`, err);
-  try {
-    if (rl) {
-      rl.close();
+/**
+ * Installs the orchestrator's crash and SIGINT handlers. Called only when this module is the
+ * process entry point, so importing it (e.g. from tests) does not change process-wide behavior.
+ */
+function registerProcessHandlers() {
+  // Prevent unhandled AbortError from crashing Node process when SDK streams abort
+  process.on('uncaughtException', (err, origin) => {
+    if (isAbortError(err)) {
+      return;
     }
-  } catch (closeErr) {
-    console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
-  }
+    if (isShuttingDown) {
+      return;
+    }
+    isShuttingDown = true;
+    console.error(`❌ Uncaught exception (${origin}):`, err);
+    try {
+      if (rl) {
+        rl.close();
+      }
+    } catch (closeErr) {
+      console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
+    }
 
-  try {
-    flushLogs()
-      .catch((cleanupErr) => {
-        console.debug(`[DEBUG] Error during uncaughtException cleanup: ${cleanupErr?.message || cleanupErr}`);
-      })
-      .finally(() => {
+    try {
+      flushLogs()
+        .catch((cleanupErr) => {
+          console.debug(`[DEBUG] Error during uncaughtException cleanup: ${cleanupErr?.message || cleanupErr}`);
+        })
+        .finally(() => {
+          process.exit(1);
+        });
+      const forceExitTimer = setTimeout(() => {
         process.exit(1);
-      });
-    const forceExitTimer = setTimeout(() => {
+      }, 2000);
+      forceExitTimer.unref();
+    } catch {
       process.exit(1);
-    }, 2000);
-    forceExitTimer.unref();
-  } catch {
-    process.exit(1);
-  }
-});
-
-process.on('SIGINT', () => {
-  if (isShuttingDown) {
-    process.exit(130);
-  }
-  isShuttingDown = true;
-  console.error('\n❌ Process interrupted by user (SIGINT).');
-  try {
-    if (rl) {
-      rl.close();
     }
-  } catch (closeErr) {
-    console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
-  }
+  });
 
-  try {
-    flushLogs()
-      .catch((cleanupErr) => {
-        console.debug(`[DEBUG] Error during SIGINT cleanup: ${cleanupErr?.message || cleanupErr}`);
-      })
-      .finally(() => {
-        process.exit(130);
-      });
-    const forceExitTimer = setTimeout(() => {
+  process.on('SIGINT', () => {
+    if (isShuttingDown) {
       process.exit(130);
-    }, 2000);
-    forceExitTimer.unref();
-  } catch {
-    process.exit(130);
-  }
-});
+    }
+    isShuttingDown = true;
+    console.error('\n❌ Process interrupted by user (SIGINT).');
+    try {
+      if (rl) {
+        rl.close();
+      }
+    } catch (closeErr) {
+      console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
+    }
+
+    try {
+      flushLogs()
+        .catch((cleanupErr) => {
+          console.debug(`[DEBUG] Error during SIGINT cleanup: ${cleanupErr?.message || cleanupErr}`);
+        })
+        .finally(() => {
+          process.exit(130);
+        });
+      const forceExitTimer = setTimeout(() => {
+        process.exit(130);
+      }, 2000);
+      forceExitTimer.unref();
+    } catch {
+      process.exit(130);
+    }
+  });
+}
 
 const USE_CASES = {
   1: { name: 'Bugfix', desc: 'Address a problem the user is facing' },
@@ -1354,7 +1361,8 @@ ${activePlanContent}
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
+  registerProcessHandlers();
   main()
     .catch((err) => {
       if (isShuttingDown) {
