@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { getCurrentPRNumber, getOctokit, getRepoDetails, parsePrTarget } from './auth.js';
+import { getCurrentPRNumber, getOctokit, getRepoDetails, isOptionLike, parsePrTarget } from './auth.js';
 import { hideResolvedCopilotReviews } from './hide_copilot_review.js';
 import { readComments } from './read_comments.js';
 import { replyComment } from './reply-comment.js';
@@ -185,20 +185,20 @@ export function parseRemediateArgs(args = []) {
       }
       result.close = val;
     } else if (a === '-m' || a === '--message') {
-      if (i + 1 >= args.length) {
+      if (i + 1 >= args.length || isOptionLike(args[i + 1])) {
         return { error: `Option '${a}' requires a value.` };
       }
       result.message = args[++i];
     } else if (a.startsWith('-m=') || a.startsWith('--message=')) {
       const val = a.slice(a.indexOf('=') + 1);
-      if (!val) {
+      if (!val || isOptionLike(val)) {
         return { error: `Option '${a.slice(0, a.indexOf('='))}' requires a value.` };
       }
       result.message = val;
-    } else if (!a.startsWith('-')) {
-      if (result.prTarget === 'current') {
-        result.prTarget = a;
-      }
+    } else if (a.startsWith('-')) {
+      return { error: `Unknown option '${a}'.` };
+    } else if (result.prTarget === 'current') {
+      result.prTarget = a;
     }
   }
 

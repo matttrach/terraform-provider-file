@@ -247,7 +247,7 @@ export async function hideResolvedCopilotReviews({
 /**
  * Parses CLI arguments for hide_copilot_review.js.
  * @param {Array<string>} args
- * @returns {{prTarget?: string, dryRun?: boolean, json?: boolean, help?: boolean}}
+ * @returns {{prTarget?: string, dryRun?: boolean, json?: boolean, help?: boolean, error?: string}}
  */
 export function parseHideArgs(args = []) {
   const result = {
@@ -263,10 +263,10 @@ export function parseHideArgs(args = []) {
       result.dryRun = true;
     } else if (a === '--json') {
       result.json = true;
-    } else if (!a.startsWith('-')) {
-      if (result.prTarget === 'current') {
-        result.prTarget = a;
-      }
+    } else if (a.startsWith('-')) {
+      return { error: `Unknown option '${a}'.` };
+    } else if (result.prTarget === 'current') {
+      result.prTarget = a;
     }
   }
 
@@ -299,6 +299,11 @@ async function main() {
   if (parsed.help) {
     printHelp();
     process.exit(0);
+  }
+
+  if (parsed.error) {
+    console.error(`❌ ${parsed.error}`);
+    process.exit(1);
   }
 
   try {

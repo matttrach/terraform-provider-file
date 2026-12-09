@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { getCurrentBranch, getHeadOwner, getOctokit, getRepoDetails, sys } from './auth.js';
+import { getCurrentBranch, getHeadOwner, getOctokit, getRepoDetails, isOptionLike, sys } from './auth.js';
 
 /**
  * Resolves the subject line of the most recent HEAD commit.
@@ -86,7 +86,8 @@ export async function createPR({
 
 /**
  * Value-taking options accepted by create_pr.js.
- * allowDash permits values that start with '-' (markdown bodies often start with '- ').
+ * allowDash permits markdown values that start with '-' (bodies often start with '- '),
+ * but still rejects option-like values such as '--draft'.
  * allowEmpty permits an explicitly empty value.
  */
 const CREATE_VALUE_OPTIONS = [
@@ -138,7 +139,10 @@ export function parseCreateArgs(args) {
       } else {
         return { error: `Option '${name}' requires a value.` };
       }
-      if ((!val && !opt.allowEmpty) || (!opt.allowDash && val.startsWith('-'))) {
+      if (!val && !opt.allowEmpty) {
+        return { error: `Option '${name}' requires a value.` };
+      }
+      if (opt.allowDash ? isOptionLike(val) : val.startsWith('-')) {
         return { error: `Option '${name}' requires a value.` };
       }
       result[opt.key] = val;
@@ -146,7 +150,9 @@ export function parseCreateArgs(args) {
       result.draft = true;
     } else if (a === '--json') {
       result.json = true;
-    } else if (!a.startsWith('-')) {
+    } else if (a.startsWith('-')) {
+      return { error: `Unknown option '${a}'.` };
+    } else {
       positional.push(a);
     }
   }
