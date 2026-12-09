@@ -48,6 +48,12 @@ export function chunkPaths(paths, { maxCount = STAGE_CHUNK_SIZE, maxBytes = STAG
 }
 
 /**
+ * Paths are file names, never pathspecs: without this, a path such as 'x*.go' or ':foo' could glob-match
+ * or apply pathspec magic and stage, or remove from the index, unrelated entries.
+ */
+const LITERAL = '--literal-pathspecs';
+
+/**
  * Stages one chunk of paths. If git rejects a pathspec that no longer exists, the chunk is
  * split into paths that exist (re-added, including broken symlinks) and paths that are gone.
  * A gone path that is still in the index is a deletion and is removed from the index only
@@ -61,7 +67,7 @@ export function chunkPaths(paths, { maxCount = STAGE_CHUNK_SIZE, maxBytes = STAG
 async function addChunk(git, cwd, chunk) {
   try {
     // `--` ends option parsing so paths beginning with `-` are never read as git flags.
-    await git.raw(['add', '--', ...chunk]);
+    await git.raw([LITERAL, 'add', '--', ...chunk]);
   } catch (err) {
     if (!(err.message && err.message.includes('did not match any files'))) {
       throw err;
@@ -84,7 +90,7 @@ async function addChunk(git, cwd, chunk) {
     const indexed = [];
     const unknown = [];
     for (const file of missing) {
-      const listed = await git.raw(['ls-files', '-z', '--', file]);
+      const listed = await git.raw([LITERAL, 'ls-files', '-z', '--', file]);
       // Any non-empty NUL record means the path is indexed; never trim, since a path may be all whitespace
       ((listed || '').split('\0').some((p) => p !== '') ? indexed : unknown).push(file);
     }
@@ -94,10 +100,10 @@ async function addChunk(git, cwd, chunk) {
       });
     }
     if (existing.length > 0) {
-      await git.raw(['add', '--', ...existing]);
+      await git.raw([LITERAL, 'add', '--', ...existing]);
     }
     if (indexed.length > 0) {
-      await git.raw(['rm', '--cached', '--ignore-unmatch', '-r', '-q', '--', ...indexed]);
+      await git.raw([LITERAL, 'rm', '--cached', '--ignore-unmatch', '-r', '-q', '--', ...indexed]);
     }
   }
 }

@@ -312,9 +312,15 @@ test('git skill - stageFiles unit tests', async (t) => {
     const rawCalls = [];
     const lsCalls = [];
     const indexCalls = [];
+    const nonLiteral = [];
     const git = {
       revparse: async () => root,
-      raw: async (args) => {
+      raw: async (rawArgs) => {
+        // Every path-taking call must use literal pathspecs; strip the flag so assertions stay readable.
+        const args = rawArgs[0] === '--literal-pathspecs' ? rawArgs.slice(1) : rawArgs;
+        if (args === rawArgs && ['add', 'ls-files', 'rm'].includes(args[0])) {
+          nonLiteral.push(rawArgs);
+        }
         // Per-path index lookup for paths missing on disk: `ls-files -z -- <path>`.
         if (args[0] === 'ls-files') {
           indexCalls.push(args);
@@ -335,7 +341,7 @@ test('git skill - stageFiles unit tests', async (t) => {
         return '';
       },
     };
-    return { git, addCalls, rawCalls, lsCalls, indexCalls };
+    return { git, addCalls, rawCalls, lsCalls, indexCalls, nonLiteral };
   }
 
   await t.test('stages specified files when not blocked', async () => {
@@ -405,6 +411,22 @@ test('git skill - stageFiles unit tests', async (t) => {
     assert.strictEqual(addCalls.length, 1, 'no retry once a path is unknown');
     assert.deepStrictEqual(rawCalls, []);
     assert.deepStrictEqual(indexCalls, [['ls-files', '-z', '--', 'typo.go']]);
+  });
+
+  await t.test('passes every staged, looked-up, and removed path as a literal pathspec', async () => {
+    const { git, addCalls, rawCalls, indexCalls, nonLiteral } = makeStageGit({
+      indexed: ['gone*.go'],
+      onAdd: (_args, n) => {
+        if (n === 1) {
+          throw new Error("fatal: pathspec 'gone*.go' did not match any files");
+        }
+      },
+    });
+    await stageFiles({ git, files: ['.gemini/package.json', 'gone*.go'] });
+    assert.strictEqual(addCalls.length, 2);
+    assert.strictEqual(indexCalls.length, 1);
+    assert.strictEqual(rawCalls.length, 1);
+    assert.deepStrictEqual(nonLiteral, []);
   });
 
   await t.test('stages the deletion of a tracked whitespace-only path', async () => {

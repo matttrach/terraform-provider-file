@@ -289,6 +289,28 @@ test('git skill - real repositories', async (t) => {
     }
   });
 
+  await t.test('stageFiles treats paths literally, never as globs or pathspec magic', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'x1.go', 'package main\n', 'docs: x1');
+      await commitFile(dir, 'x*.go', 'package main\n\nfunc star() {}\n', 'docs: star');
+      const git = simpleGit(dir);
+
+      // A glob that names no real file must not stage the files it would match.
+      await fs.appendFile(path.join(dir, 'x1.go'), '// change\n');
+      await assert.rejects(stageFiles({ git, files: ['x?.go'] }), /not found on disk or in the index/);
+      assert.strictEqual(runGit(dir, 'diff', '--cached', '--name-only').trim(), '');
+
+      // Deleting the file literally named 'x*.go' removes only that index entry.
+      await fs.rm(path.join(dir, 'x*.go'));
+      await stageFiles({ git, files: ['x*.go'] });
+      assert.deepStrictEqual(runGit(dir, 'diff', '--cached', '--name-status').trim().split('\n'), ['D\tx*.go']);
+      assert.strictEqual(runGit(dir, 'ls-files', '--', 'x1.go').trim(), 'x1.go');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('stageFiles --all --include-untracked from a subdirectory covers the whole repository', async () => {
     const dir = await makeRepo();
     try {
