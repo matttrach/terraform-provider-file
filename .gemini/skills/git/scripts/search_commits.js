@@ -1,0 +1,483 @@
+#!/usr/bin/env node
+import { simpleGit } from 'simple-git';
+import { isMainModule } from './is-main-module.js';
+
+export const DEFAULT_SEARCH_LIMIT = 20;
+
+// ASCII unit and record separators never appear in commit metadata, so they delimit fields safely.
+const FIELD_SEP = '\x1f';
+const RECORD_SEP = '\x1e';
+const LOG_FORMAT = `${RECORD_SEP}%H${FIELD_SEP}%h${FIELD_SEP}%an${FIELD_SEP}%ae${FIELD_SEP}%aI${FIELD_SEP}%s${FIELD_SEP}%b${FIELD_SEP}`;
+
+const NO_COMMITS_PATTERN = /does not have any commits yet|bad default revision 'HEAD'/i;
+
+/**
+ * @typedef {object} CommitSearchOptions
+ * @property {Array<string>} [grep] Patterns matched against the commit message (subject and body).
+ * @property {string} [pickaxe] Commits that change the number of occurrences of this string (git log -S).
+ * @property {string} [diffRegex] Commits whose diff adds or removes lines matching this regex (git log -G).
+ * @property {string} [author] Pattern matched against the author name and email.
+ * @property {string} [committer] Pattern matched against the committer name and email.
+ * @property {string} [since] Only commits newer than this date.
+ * @property {string} [until] Only commits older than this date.
+ * @property {boolean} [ignoreCase] Case-insensitive matching for all patterns.
+ * @property {boolean} [fixedStrings] Treat message, author, and committer patterns as literal strings.
+ * @property {boolean} [extendedRegexp] Treat message, author, and committer patterns as extended regexes.
+ * @property {boolean} [allMatch] Require every --grep pattern to match instead of any.
+ * @property {boolean} [invertGrep] Return commits whose message does not match the --grep patterns.
+ * @property {string} [branch] Search history reachable from this ref instead of HEAD.
+ * @property {boolean} [allRefs] Search history reachable from every ref.
+ * @property {Array<string>} [paths] Only commits touching these paths.
+ * @property {number} [limit] Maximum number of commits to return.
+ * @property {boolean} [includeFiles] Include the files changed by each commit.
+ */
+
+/**
+ * @typedef {object} CommitSearchResult
+ * @property {string} hash
+ * @property {string} shortHash
+ * @property {string} author
+ * @property {string} email
+ * @property {string} date ISO 8601 author date.
+ * @property {string} subject
+ * @property {string} body
+ * @property {Array<string>} [files]
+ */
+
+/**
+ * Returns true when at least one search criterion is set.
+ * @param {CommitSearchOptions} options
+ * @returns {boolean}
+ */
+export function hasSearchCriteria(options) {
+  return Boolean(
+    (options.grep && options.grep.length > 0) ||
+    options.pickaxe ||
+    options.diffRegex ||
+    options.author ||
+    options.committer ||
+    options.since ||
+    options.until,
+  );
+}
+
+/**
+ * Validates option combinations that git would reject or that would silently do nothing.
+ * @param {CommitSearchOptions} options
+ */
+export function validateSearchOptions(options) {
+  if (!hasSearchCriteria(options)) {
+    throw new Error(
+      'At least one search criterion is required (pattern, --grep, -S, -G, --author, --committer, --since, or --until). Use get_commit_log.js to list recent commits.',
+    );
+  }
+  if (options.pickaxe && options.diffRegex) {
+    throw new Error('-S and -G cannot be combined.');
+  }
+  if (options.fixedStrings && options.extendedRegexp) {
+    throw new Error('-F and -E cannot be combined.');
+  }
+  if (options.branch && options.allRefs) {
+    throw new Error('--branch and --all cannot be combined.');
+  }
+  if (options.branch && options.branch.startsWith('-')) {
+    throw new Error(`Invalid branch or ref '${options.branch}'.`);
+  }
+  const hasGrep = Boolean(options.grep && options.grep.length > 0);
+  if (options.allMatch && !hasGrep) {
+    throw new Error('--all-match requires at least one message pattern.');
+  }
+  if (options.invertGrep && !hasGrep) {
+    throw new Error('--invert-grep requires at least one message pattern.');
+  }
+  if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 1)) {
+    throw new Error(`Limit must be a positive integer, got '${options.limit}'.`);
+  }
+}
+
+/**
+ * Builds the git log argument vector for a commit search.
+ * Every user-supplied value is attached to its flag (`--grep=value`, `-Svalue`) or placed after `--`,
+ * so a value starting with `-` can never be interpreted as a git option.
+ * @param {CommitSearchOptions} options
+ * @returns {Array<string>}
+ */
+export function buildSearchArgs(options) {
+  validateSearchOptions(options);
+  const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
+  const args = ['-c', 'core.quotepath=false', 'log', '--no-color', `--max-count=${limit}`, `--format=${LOG_FORMAT}`];
+
+  for (const pattern of options.grep || []) {
+    args.push(`--grep=${pattern}`);
+  }
+  if (options.author) {
+    args.push(`--author=${options.author}`);
+  }
+  if (options.committer) {
+    args.push(`--committer=${options.committer}`);
+  }
+  if (options.since) {
+    args.push(`--since=${options.since}`);
+  }
+  if (options.until) {
+    args.push(`--until=${options.until}`);
+  }
+  if (options.pickaxe) {
+    args.push(`-S${options.pickaxe}`);
+  }
+  if (options.diffRegex) {
+    args.push(`-G${options.diffRegex}`);
+  }
+  if (options.ignoreCase) {
+    args.push('--regexp-ignore-case');
+  }
+  if (options.fixedStrings) {
+    args.push('--fixed-strings');
+  }
+  if (options.extendedRegexp) {
+    args.push('--extended-regexp');
+  }
+  if (options.allMatch) {
+    args.push('--all-match');
+  }
+  if (options.invertGrep) {
+    args.push('--invert-grep');
+  }
+  if (options.includeFiles) {
+    args.push('--name-only');
+  }
+  if (options.allRefs) {
+    args.push('--all');
+  } else if (options.branch) {
+    args.push(options.branch);
+  }
+  args.push('--', ...(options.paths || []));
+  return args;
+}
+
+/**
+ * Parses raw `git log` output produced with LOG_FORMAT.
+ * @param {string} raw
+ * @param {boolean} [includeFiles]
+ * @returns {Array<CommitSearchResult>}
+ */
+export function parseSearchOutput(raw, includeFiles = false) {
+  if (!raw) {
+    return [];
+  }
+  return raw
+    .split(RECORD_SEP)
+    .filter((record) => record.trim())
+    .map((record) => {
+      const [hash, shortHash, author, email, date, subject, body, rest = ''] = record.split(FIELD_SEP);
+      const commit = {
+        hash,
+        shortHash,
+        author,
+        email,
+        date,
+        subject,
+        body: (body || '').trim(),
+      };
+      if (includeFiles) {
+        commit.files = rest
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+      }
+      return commit;
+    });
+}
+
+/**
+ * Searches commit history by message, diff content, author, committer, date, and path.
+ * @param {CommitSearchOptions & {git?: import('simple-git').SimpleGit}} [params]
+ * @returns {Promise<Array<CommitSearchResult>>}
+ */
+export async function searchCommits({ git = simpleGit(), ...options } = {}) {
+  const args = buildSearchArgs(options);
+
+  if (options.branch) {
+    // No --quiet: simple-git only rejects a failed command when it writes to stderr.
+    try {
+      await git.raw(['rev-parse', '--verify', '--end-of-options', `${options.branch}^{commit}`]);
+    } catch {
+      throw new Error(`Unknown branch or ref '${options.branch}'.`);
+    }
+  }
+
+  let raw;
+  try {
+    raw = await git.raw(args);
+  } catch (err) {
+    if (NO_COMMITS_PATTERN.test(err?.message || '')) {
+      return [];
+    }
+    throw err;
+  }
+  return parseSearchOutput(raw, Boolean(options.includeFiles));
+}
+
+/**
+ * Reads the value for a flag given either as `--flag value` or `--flag=value`.
+ * @param {Array<string>} args
+ * @param {number} i Index of the flag.
+ * @param {string} flag Flag name without any `=value` suffix.
+ * @param {string|undefined} inline Value after `=`, if present.
+ * @returns {{value: string, next: number}}
+ */
+function readValue(args, i, flag, inline) {
+  if (inline !== undefined) {
+    if (!inline) {
+      throw new Error(`Flag '${flag}' requires a value.`);
+    }
+    return { value: inline, next: i };
+  }
+  if (i + 1 >= args.length) {
+    throw new Error(`Flag '${flag}' requires a value.`);
+  }
+  return { value: args[i + 1], next: i + 1 };
+}
+
+const VALUE_FLAGS = {
+  '-g': 'grep',
+  '--grep': 'grep',
+  '-S': 'pickaxe',
+  '--pickaxe': 'pickaxe',
+  '-G': 'diffRegex',
+  '--diff-regex': 'diffRegex',
+  '--author': 'author',
+  '--committer': 'committer',
+  '--since': 'since',
+  '--after': 'since',
+  '--until': 'until',
+  '--before': 'until',
+  '-b': 'branch',
+  '--branch': 'branch',
+  '-f': 'paths',
+  '--file': 'paths',
+  '-n': 'limit',
+  '--limit': 'limit',
+};
+
+const BOOLEAN_FLAGS = {
+  '-i': 'ignoreCase',
+  '--ignore-case': 'ignoreCase',
+  '-F': 'fixedStrings',
+  '--fixed-strings': 'fixedStrings',
+  '-E': 'extendedRegexp',
+  '--extended-regexp': 'extendedRegexp',
+  '--all-match': 'allMatch',
+  '--invert-grep': 'invertGrep',
+  '--all': 'allRefs',
+  '--files': 'includeFiles',
+  '--body': 'showBody',
+  '--json': 'json',
+};
+
+/**
+ * Parses CLI arguments for search_commits.js.
+ * Positional arguments are message patterns (equivalent to --grep). Paths go after `--` or `-f`.
+ * @param {Array<string>} [args]
+ * @returns {CommitSearchOptions & {help: boolean, json: boolean, showBody: boolean}}
+ */
+export function parseSearchArgs(args = []) {
+  const options = { help: false, json: false, showBody: false, grep: [], paths: [] };
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      options.paths.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg === '-h' || arg === '--help') {
+      options.help = true;
+      return options;
+    }
+    if (Object.hasOwn(BOOLEAN_FLAGS, arg)) {
+      options[BOOLEAN_FLAGS[arg]] = true;
+      continue;
+    }
+
+    let flag = arg;
+    let inline;
+    if (/^-[SG][^=]/.test(arg)) {
+      // git-style attached value: -Sneedle, -G'regex'
+      flag = arg.slice(0, 2);
+      inline = arg.slice(2);
+    } else if (arg.startsWith('-') && arg.indexOf('=') > 0) {
+      flag = arg.slice(0, arg.indexOf('='));
+      inline = arg.slice(arg.indexOf('=') + 1);
+    }
+    if (Object.hasOwn(VALUE_FLAGS, flag)) {
+      const { value, next } = readValue(args, i, flag, inline);
+      i = next;
+      const key = VALUE_FLAGS[flag];
+      if (key === 'grep' || key === 'paths') {
+        options[key].push(value);
+      } else if (key === 'limit') {
+        if (!/^\d+$/.test(value) || Number(value) < 1) {
+          throw new Error(`Flag '${flag}' requires a positive integer, got '${value}'.`);
+        }
+        options.limit = Number(value);
+      } else {
+        options[key] = value;
+      }
+      continue;
+    }
+
+    if (arg.startsWith('-') && arg !== '-') {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+    options.grep.push(arg);
+  }
+
+  return options;
+}
+
+/**
+ * Describes the active search criteria for the output header.
+ * @param {CommitSearchOptions} options
+ * @returns {string}
+ */
+export function describeSearch(options) {
+  const parts = [];
+  for (const pattern of options.grep || []) {
+    parts.push(`message ${options.invertGrep ? '!~' : '~'} "${pattern}"`);
+  }
+  if (options.pickaxe) {
+    parts.push(`diff changes count of "${options.pickaxe}"`);
+  }
+  if (options.diffRegex) {
+    parts.push(`diff ~ "${options.diffRegex}"`);
+  }
+  if (options.author) {
+    parts.push(`author ~ "${options.author}"`);
+  }
+  if (options.committer) {
+    parts.push(`committer ~ "${options.committer}"`);
+  }
+  if (options.since) {
+    parts.push(`since ${options.since}`);
+  }
+  if (options.until) {
+    parts.push(`until ${options.until}`);
+  }
+  if (options.paths && options.paths.length > 0) {
+    parts.push(`paths: ${options.paths.join(', ')}`);
+  }
+  parts.push(options.allRefs ? 'all refs' : `ref: ${options.branch || 'HEAD'}`);
+  return parts.join('; ');
+}
+
+/**
+ * Formats search results as human-readable text.
+ * @param {Array<CommitSearchResult>} commits
+ * @param {CommitSearchOptions & {showBody?: boolean}} options
+ * @returns {string}
+ */
+export function formatSearchResults(commits, options) {
+  const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
+  const lines = [`=== ${commits.length} commit(s) matching ${describeSearch(options)} ===`];
+  for (const c of commits) {
+    lines.push(`${c.shortHash} ${c.date.slice(0, 10)} ${c.author}: ${c.subject}`);
+    if (options.showBody && c.body) {
+      for (const bodyLine of c.body.split('\n')) {
+        lines.push(`    ${bodyLine}`.trimEnd());
+      }
+    }
+    if (c.files) {
+      for (const file of c.files) {
+        lines.push(`    ${file}`);
+      }
+    }
+  }
+  if (commits.length === limit) {
+    lines.push(`(Showing the first ${limit} result(s). Raise -n/--limit to see more.)`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Prints help and usage information.
+ */
+export function printHelp() {
+  console.log(`Usage: search_commits.js [pattern...] [options] [-- path...]
+
+Searches commit history. Positional arguments are commit message patterns (same as --grep).
+At least one search criterion is required.
+
+Search criteria:
+  -g, --grep <pattern>        Match commit messages (subject and body). Repeatable; any pattern matches
+                              unless --all-match is given
+  -S, --pickaxe <string>      Commits that add or remove occurrences of <string> (git log -S)
+  -G, --diff-regex <regex>    Commits whose diff adds or removes lines matching <regex> (git log -G)
+      --author <pattern>      Match author name or email
+      --committer <pattern>   Match committer name or email
+      --since <date>          Commits newer than <date> (alias --after), e.g. "2 weeks ago", 2026-01-31
+      --until <date>          Commits older than <date> (alias --before)
+
+Matching:
+  -i, --ignore-case           Case-insensitive matching for all patterns
+  -F, --fixed-strings         Treat message/author/committer patterns as literal strings
+  -E, --extended-regexp       Treat message/author/committer patterns as extended regexes
+      --all-match             Require every message pattern to match
+      --invert-grep           Show commits whose message does not match the message patterns
+
+Scope:
+  -b, --branch <ref>          Search history reachable from <ref> (default: HEAD)
+      --all                   Search history reachable from every branch, tag, and remote ref
+  -f, --file <path>           Only commits touching <path>. Repeatable; paths after "--" work too
+  -n, --limit <count>         Maximum number of commits to return (default: ${DEFAULT_SEARCH_LIMIT})
+
+Output:
+      --body                  Include the full commit message body
+      --files                 List the files changed by each commit
+      --json                  Output results as JSON (always includes the body)
+  -h, --help                  Show this help message
+
+Examples:
+  node ./scripts/search_commits.js "install-sdk"
+  node ./scripts/search_commits.js -i --grep fix --grep hook --all-match
+  node ./scripts/search_commits.js -S parseCommitLogOptions --files
+  node ./scripts/search_commits.js -G "func .*Schema\\(" -- internal/
+  node ./scripts/search_commits.js --author alice --since "1 month ago" --json
+`);
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseSearchArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}\nRun with --help for usage.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (options.help) {
+    printHelp();
+    return;
+  }
+
+  const { json, showBody, ...searchOptions } = options;
+  delete searchOptions.help;
+  try {
+    const commits = await searchCommits(searchOptions);
+    if (json) {
+      console.log(JSON.stringify(commits, null, 2));
+      return;
+    }
+    if (commits.length === 0) {
+      console.log(`No commits found matching ${describeSearch(searchOptions)}.`);
+      return;
+    }
+    console.log(formatSearchResults(commits, { ...searchOptions, showBody }));
+  } catch (err) {
+    console.error(`❌ Error: ${String(err?.message || err).trim()}`);
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  main();
+}

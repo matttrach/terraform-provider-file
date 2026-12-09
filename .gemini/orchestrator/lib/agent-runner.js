@@ -490,8 +490,33 @@ export {
   TurnTracker,
 };
 
-function isQuotaError(err) {
-  if (!err) {
+export const STREAM_IDLE_TIMEOUT_CODE = 'STREAM_IDLE_TIMEOUT';
+
+/**
+ * Builds the error thrown when the model stream stays idle past the timeout.
+ * The code lets isQuotaError tell it apart from quota errors, since its message contains "exceeded".
+ * @param {number} timeoutMs
+ * @param {unknown} [cause]
+ * @returns {Error}
+ */
+export function streamIdleTimeoutError(timeoutMs, cause) {
+  const timeoutSec = Math.round(timeoutMs / 1000);
+  const err = new Error(
+    `Stream idle timeout exceeded (${timeoutSec}s). No response from model.`,
+    cause === undefined ? undefined : { cause },
+  );
+  err.code = STREAM_IDLE_TIMEOUT_CODE;
+  return err;
+}
+
+/**
+ * Reports whether an error is a quota or capacity error that warrants retrying on a lesser model.
+ * A stream idle timeout is not one: retrying would rerun a session that may already have edited files.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isQuotaError(err) {
+  if (!err || err.code === STREAM_IDLE_TIMEOUT_CODE) {
     return false;
   }
   const message = String(err.message || err).toLowerCase();
@@ -503,8 +528,7 @@ function isQuotaError(err) {
     message.includes('429') ||
     message.includes('rate limit') ||
     message.includes('capacity') ||
-    message.includes('exhausted') ||
-    message.includes('exceeded')
+    message.includes('exhausted')
   );
 }
 
@@ -886,8 +910,7 @@ export async function runAgentSession({
 
               for await (const chunk of stream) {
                 if (streamTimedOut) {
-                  const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                  throw new Error(`Stream idle timeout exceeded (${timeoutSec}s). No response from model.`);
+                  throw streamIdleTimeoutError(streamIdleTimeoutMs);
                 }
 
                 resetIdleTimeout();
@@ -1000,8 +1023,7 @@ export async function runAgentSession({
 
               flushProse();
               if (streamTimedOut) {
-                const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                throw new Error(`Stream idle timeout exceeded (${timeoutSec}s). No response from model.`);
+                throw streamIdleTimeoutError(streamIdleTimeoutMs);
               }
               for (const pending of pendingToolCalls) {
                 if (!pending.rendered) {
@@ -1013,10 +1035,7 @@ export async function runAgentSession({
             } catch (err) {
               flushProse();
               if (streamTimedOut) {
-                const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                throw new Error(`Stream idle timeout exceeded (${timeoutSec}s). No response from model.`, {
-                  cause: err,
-                });
+                throw streamIdleTimeoutError(streamIdleTimeoutMs, err);
               }
               if (isMaxTurnsError(err)) {
                 writeLogAsync(`[Turn Budget Reached] SDK threw max turns error during stream: ${err.message}`);

@@ -5,8 +5,41 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { flushLogs, initializeAgentRunner, isAbortError, isMaxTurnsError, runAgentSession } from './agent-runner.js';
+import {
+  flushLogs,
+  initializeAgentRunner,
+  isAbortError,
+  isMaxTurnsError,
+  isQuotaError,
+  runAgentSession,
+  streamIdleTimeoutError,
+} from './agent-runner.js';
 import { promptTurnBudgetExhaustion } from './turn-accounting.js';
+
+test('isQuotaError', async (t) => {
+  await t.test('matches quota, rate limit, and capacity errors', () => {
+    const terminal = new TerminalQuotaError('You have exhausted your capacity on this model.', { code: 429 }, 5);
+    assert.strictEqual(isQuotaError(terminal), true);
+    assert.strictEqual(isQuotaError(new Error('[429] Resource has been exhausted (e.g. check quota).')), true);
+    assert.strictEqual(isQuotaError(new Error('RESOURCE_EXHAUSTED')), true);
+    assert.strictEqual(isQuotaError(new Error('Rate limit exceeded')), true);
+  });
+
+  await t.test('does not treat a stream idle timeout or other "exceeded" errors as quota errors', () => {
+    assert.strictEqual(isQuotaError(streamIdleTimeoutError(180000)), false);
+    assert.strictEqual(isQuotaError(streamIdleTimeoutError(180000, new Error('quota'))), false);
+    assert.strictEqual(isQuotaError(new Error('Maximum call stack size exceeded')), false);
+    assert.strictEqual(isQuotaError(null), false);
+  });
+
+  await t.test('streamIdleTimeoutError keeps the message and cause', () => {
+    const cause = new Error('aborted');
+    const err = streamIdleTimeoutError(90400, cause);
+    assert.strictEqual(err.message, 'Stream idle timeout exceeded (90s). No response from model.');
+    assert.strictEqual(err.cause, cause);
+    assert.strictEqual('cause' in streamIdleTimeoutError(1000), false);
+  });
+});
 
 test('TerminalQuotaError massive delay interceptor patch', async (t) => {
   await t.test('keeps small retry delay and original message untouched', () => {

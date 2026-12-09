@@ -1,9 +1,11 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
 import {
   checkSpelling,
@@ -20,7 +22,12 @@ import {
 import { createBranch, parseCreateBranchArgs } from '../scripts/create-branch.js';
 import { getBranchChanges, parseBranchChangesArgs } from '../scripts/get_branch_changes.js';
 import { getCommitFiles } from '../scripts/get_commit_files.js';
-import { getCommitLog, parseCommitLogArgs, parseCommitLogOptions } from '../scripts/get_commit_log.js';
+import {
+  getCommitLog,
+  parseCommitLogArgs,
+  parseCommitLogOptions,
+  resolveRefOrPath,
+} from '../scripts/get_commit_log.js';
 import { getDeletedFile } from '../scripts/get_deleted_file.js';
 import { getDiffToReview, parseDiffArgs } from '../scripts/get_diff_to_review.js';
 import { getFilesChanged, parseFilesChangedArgs } from '../scripts/get_files_changed.js';
@@ -46,6 +53,8 @@ import {
 } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
 import { unstageFiles } from '../scripts/unstage-files.js';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Builds a simple-git mock for createCommit, amendCommit, and pushBranch. `raw()` dispatches
@@ -251,6 +260,42 @@ test('git skill - readIgnoredFile with line slicing', async (t) => {
       } catch {
         // cleanup
       }
+    }
+  });
+
+  await t.test('blocks a symlink whose target is excluded by .aiexclude', async () => {
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'read-ignored-aiexclude-'));
+    try {
+      await execFileAsync('git', ['init', '-q', tmpRepo]);
+      await fs.mkdir(path.join(tmpRepo, 'secrets'));
+      await fs.writeFile(path.join(tmpRepo, 'secrets', 'token.txt'), 'top-secret\n');
+      await fs.writeFile(path.join(tmpRepo, '.aiexclude'), 'secrets/\n');
+      await fs.symlink(path.join('secrets', 'token.txt'), path.join(tmpRepo, 'innocent.txt'));
+
+      await assert.rejects(
+        readIgnoredFile({ targetPath: 'secrets/token.txt', repoRoot: tmpRepo }),
+        /blocked by \.aiexclude policy/,
+      );
+      await assert.rejects(
+        readIgnoredFile({ targetPath: 'innocent.txt', repoRoot: tmpRepo }),
+        /blocked by \.aiexclude policy/,
+      );
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('allows in-repo names that merely start with ".."', async () => {
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'read-ignored-dotdot-'));
+    try {
+      await execFileAsync('git', ['init', '-q', tmpRepo]);
+      await fs.mkdir(path.join(tmpRepo, '..cache'));
+      await fs.writeFile(path.join(tmpRepo, '..cache', 'file.txt'), 'cached\n');
+
+      const content = await readIgnoredFile({ targetPath: '..cache/file.txt', repoRoot: tmpRepo });
+      assert.strictEqual(content, 'cached\n');
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
     }
   });
 });
@@ -1308,7 +1353,7 @@ test('git skill - getCommitLog unit tests', async (t) => {
   await t.test('formats commit log with limit', async () => {
     let capturedLimit = null;
     const mockGit = {
-      log: async (opts) => {
+      log: async (_args, opts) => {
         capturedLimit = opts.maxCount;
         return {
           all: [
@@ -1326,7 +1371,7 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.strictEqual(commits[0].message, 'feat: add feature');
   });
 
-  await t.test('returns empty array when git log throws or repo has no commits', async () => {
+  await t.test('returns empty array only when the repo has no commits yet', async () => {
     const mockGit = {
       log: async () => {
         throw new Error('fatal: your current branch does not have any commits yet');
@@ -1335,6 +1380,16 @@ test('git skill - getCommitLog unit tests', async (t) => {
 
     const commits = await getCommitLog({ git: mockGit });
     assert.deepStrictEqual(commits, []);
+  });
+
+  await t.test('rethrows other git failures instead of reporting an empty history', async () => {
+    const mockGit = {
+      log: async () => {
+        throw new Error("fatal: ambiguous argument 'nope': unknown revision or path not in the working tree.");
+      },
+    };
+    await assert.rejects(getCommitLog({ git: mockGit, branch: 'nope' }), /ambiguous argument 'nope'/);
+    await assert.rejects(getCommitLog({ git: mockGit, branch: '--output=x' }), /Invalid branch or ref/);
   });
 
   await t.test('parseCommitLogArgs supports positional, -n, and --limit flags', () => {
@@ -1346,33 +1401,90 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.strictEqual(parseCommitLogArgs(['--limit=15']), 15);
   });
 
-  await t.test('supports file and branch scoping in getCommitLog', async () => {
+  await t.test('passes the branch as a revision, not as a symmetric range', async () => {
+    let capturedArgs = null;
     let capturedOpts = null;
     const mockGit = {
-      log: async (opts) => {
+      log: async (args, opts) => {
+        capturedArgs = args;
         capturedOpts = opts;
         return { all: [{ hash: '1234567890', message: 'test', date: '2026-10-15' }] };
       },
     };
 
     await getCommitLog({ git: mockGit, limit: 3, file: 'main.go', branch: 'feat' });
+    assert.deepStrictEqual(capturedArgs, ['feat']);
     assert.strictEqual(capturedOpts.maxCount, 3);
     assert.strictEqual(capturedOpts.file, 'main.go');
-    assert.strictEqual(capturedOpts.from, 'feat');
+    assert.strictEqual(capturedOpts.from, undefined);
   });
 
   await t.test('parseCommitLogOptions parses file and branch options', () => {
-    assert.deepStrictEqual(parseCommitLogOptions([]), { limit: 5, file: undefined, branch: undefined });
+    assert.deepStrictEqual(parseCommitLogOptions([]), { limit: 5, file: undefined, branch: undefined, help: false });
     assert.deepStrictEqual(parseCommitLogOptions(['-n', '10', '-f', 'file.go', '-b', 'main']), {
       limit: 10,
       file: 'file.go',
       branch: 'main',
+      help: false,
     });
     assert.deepStrictEqual(parseCommitLogOptions(['--file=main.go', '--branch=dev']), {
       limit: 5,
       file: 'main.go',
       branch: 'dev',
+      help: false,
     });
+  });
+
+  await t.test('parseCommitLogOptions leaves a lone positional for resolution against the repo', () => {
+    assert.strictEqual(parseCommitLogOptions(['release/v1.2']).refOrPath, 'release/v1.2');
+    assert.strictEqual(parseCommitLogOptions(['README']).refOrPath, 'README');
+    assert.deepStrictEqual(parseCommitLogOptions(['-b', 'dev', 'main.go']), {
+      limit: 5,
+      file: 'main.go',
+      branch: 'dev',
+      help: false,
+    });
+    assert.deepStrictEqual(parseCommitLogOptions(['-f', 'main.go', 'v1.2']), {
+      limit: 5,
+      file: 'main.go',
+      branch: 'v1.2',
+      help: false,
+    });
+    assert.deepStrictEqual(parseCommitLogOptions(['3', '--', 'main']), {
+      limit: 3,
+      file: 'main',
+      branch: undefined,
+      help: false,
+    });
+  });
+
+  await t.test('parseCommitLogOptions rejects missing values, bad limits, unknown flags, and extra positionals', () => {
+    assert.throws(() => parseCommitLogOptions(['-n']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['-f']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['10', '-b']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['--branch=']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['-n', 'abc']), /positive integer/);
+    assert.throws(() => parseCommitLogOptions(['-n', '0']), /positive integer/);
+    assert.throws(() => parseCommitLogOptions(['--grep', 'foo']), /Unknown option: --grep/);
+    assert.throws(() => parseCommitLogOptions(['main', 'dev']), /Unexpected argument 'dev'/);
+    assert.throws(() => parseCommitLogOptions(['--', 'a', 'b']), /Only one file path/);
+    assert.strictEqual(parseCommitLogOptions(['-h', '--bogus']).help, true);
+  });
+
+  await t.test('resolveRefOrPath treats commit-ish values as branches and everything else as files', async () => {
+    const seen = [];
+    const mockGit = {
+      raw: async (args) => {
+        seen.push(args);
+        if (args.at(-1) === 'release/v1.2^{commit}') {
+          return 'abc\n';
+        }
+        throw new Error('fatal: Needed a single revision');
+      },
+    };
+    assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'release/v1.2' }), { branch: 'release/v1.2' });
+    assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'main.go' }), { file: 'main.go' });
+    assert.deepStrictEqual(seen[0], ['rev-parse', '--verify', '--end-of-options', 'release/v1.2^{commit}']);
   });
 });
 

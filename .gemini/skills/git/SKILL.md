@@ -1,6 +1,6 @@
 ---
 name: git
-description: Execute safe Git operations and workflows including branch creation with fork sync, compliant commits, safe amend with signature and signoff, safe push operations, reading gitignored files, status checks, diff reviews, and history. Use whenever agents need to interact with git or inspect repository changes.
+description: Execute safe Git operations and workflows including branch creation with fork sync, compliant commits, safe amend with signature and signoff, safe push operations, reading gitignored files, status checks, diff reviews, history, and commit log search (by message, code change, author, date, or path). Use whenever agents need to interact with git, inspect repository changes, or find when and why something changed.
 ---
 
 # Git Management and Safe Operations
@@ -230,6 +230,54 @@ node ./scripts/push.js --dry-run
   ```bash
   node ./scripts/get_deleted_file.js <file_path> [commit_or_rev]
   ```
+
+### 10. Search Commit History
+
+Use `search_commits.js` to find commits by message, by code they added or removed, by author, by date, or by path. Use it instead of `git log --grep`, `git log -S`, or `git log -G`:
+
+```bash
+node ./scripts/search_commits.js [pattern...] [options] [-- path...]
+```
+
+At least one search criterion is required. Criteria combine with AND. Multiple message patterns match if any one of them matches, unless you pass `--all-match`.
+
+| Goal                                             | Option                                                      |
+| ------------------------------------------------ | ----------------------------------------------------------- |
+| Commit message (subject or body) matches         | `pattern` positional or `-g, --grep <pattern>` (repeatable) |
+| Commit added or removed occurrences of a string  | `-S, --pickaxe <string>`                                    |
+| Commit diff adds or removes lines matching regex | `-G, --diff-regex <regex>`                                  |
+| Author or committer name or email matches        | `--author <pattern>`, `--committer <pattern>`               |
+| Date window                                      | `--since <date>`, `--until <date>`                          |
+| Only commits touching paths                      | `-f, --file <path>` (repeatable) or `-- <path...>`          |
+
+Modifiers:
+
+- `-i` makes every pattern case-insensitive. `-F` treats message, author, and committer patterns as literal strings. `-E` treats them as extended regexes.
+- `--all-match` requires every message pattern to match. `--invert-grep` returns commits whose message does not match.
+- `-b <ref>` searches history reachable from a branch, tag, or SHA instead of `HEAD`. `--all` searches every ref, including remotes.
+- `-n <count>` limits results (default 20). The output says when the limit was reached.
+- `--body` prints full commit bodies, `--files` lists the files each commit changed, and `--json` prints structured results with the full body.
+
+Examples:
+
+```bash
+# When was install-sdk mentioned in a commit message?
+node ./scripts/search_commits.js install-sdk
+
+# Which commit introduced or removed a function, and what files did it touch?
+node ./scripts/search_commits.js -S parseCommitLogOptions --files
+
+# Commits whose message mentions both "fix" and "hook", case-insensitively
+node ./scripts/search_commits.js -i --grep fix --grep hook --all-match
+
+# Diff-regex search scoped to a directory
+node ./scripts/search_commits.js -G 'func .*Schema\(' -- internal/
+
+# Recent commits by an author, as JSON
+node ./scripts/search_commits.js --author alice --since "1 month ago" --json
+```
+
+Unknown options, missing values, an unknown ref, or an invalid regex exit non-zero with an error. Every user-supplied value is attached to its git flag or placed after `--`, so a pattern that starts with `-` is never treated as a git option.
 
 ## Implementation Notes
 

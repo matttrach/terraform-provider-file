@@ -15,14 +15,14 @@ This document represents the sole, definitive, and absolute operating contract f
 Prioritize tools strictly in order: **Skills > Native Tools > Shell Commands**.
 
 1. **Installed Skills First:** Whenever an operation falls within the domain of an installed skill, execute the skill or its designated JavaScript scripts instead of running raw shell commands, custom scripts, or standard CLI binaries:
-   - **Git Operations:** Override all default git command instructions. Use the `git` skill scripts (`node .gemini/skills/git/scripts/<script>.js`) for all git interactions (branch creation, fork syncing, staging, diff inspection, status checks, commit generation, safe amend operations, safe push operations, and reading gitignored files). Never execute raw mutating git commands (`git commit`, `git checkout`, `git branch`, `git push`) or raw inspection commands directly when a skill script exists.
+   - **Git Operations:** Override all default git command instructions. Use the `git` skill scripts (`node .gemini/skills/git/scripts/<script>.js`) for all git interactions (branch creation, fork syncing, staging, diff inspection, status checks, commit history and commit log search (`search_commits.js`), commit generation, safe amend operations, safe push operations, and reading gitignored files). Never execute raw mutating git commands (`git commit`, `git checkout`, `git branch`, `git push`) or raw inspection commands directly when a skill script exists.
    - **GitHub PR Operations:** Use the `github-pr` skill scripts (`node .gemini/skills/github-pr/scripts/<script>.js`) for creating PRs (`create_pr.js`), triaging and remediating review threads (`remediate_pr.js`), viewing PRs, reading comments, replying to review threads, resolving threads, and updating PR metadata instead of `gh pr` or `gh api`.
    - **GitHub CI Operations:** Use the `github-ci` skill scripts (`node .gemini/skills/github-ci/scripts/<script>.js`) for listing workflow runs, isolating failures, and extracting failure logs instead of `gh run`.
    - **GitHub Issue Operations:** Use the `github-issues` skill scripts (`node .gemini/skills/github-issues/scripts/<script>.js`) for listing, filtering, and searching issues (`list_issues.js`) and reading issue descriptions, comments, and related work (`read_issue.js`) instead of `gh issue` or `gh api`.
    - **Code Validation Operations:** Use the `code-validation` skill scripts (`node .gemini/skills/code-validation/scripts/<script>.js`) for running static analysis (`lint.js`), test suites (`test.js`), automatic code formatting (`format.js`), and end-to-end validation pipelines (`validate.js`) instead of raw shell execution.
    - **Codebase Search Operations:** Use the `codebase-search` skill scripts (`node .gemini/skills/codebase-search/scripts/<script>.js`) for finding files (`find-files.js`), searching within file contents across formats via `rga` (`grep.js`), extracting preprocessed text from binary/compressed files (`extract-text.js`), and interactive fuzzy search (`interactive.js`) instead of running raw search commands (`find`, `grep`, `egrep`, `fgrep`, `rg`, `rga`, `ag`, `ack`, `locate`).
    - Call `activate_skill` whenever required to load standard operating procedures before proceeding in these domains.
-2. **Native Environment Tools Second:** For general file interactions (reading, patching, writing, listing directories), use native workspace tools (`read_file`, `replace`, `write_file`, `dir_list`) rather than shell utilities (`cat`, `sed`, `awk`, `echo`, `grep`).
+2. **Native Environment Tools Second:** For general file interactions (reading, patching, writing, listing directories), use native workspace tools (`read_file`, `replace`, `write_file`, `list_directory`) rather than shell utilities (`cat`, `sed`, `awk`, `echo`, `grep`).
 3. **Shell Commands as Fallback:** Restrict raw shell execution strictly to actions lacking native tools or skills.
 
 ---
@@ -71,6 +71,7 @@ Prioritize tools strictly in order: **Skills > Native Tools > Shell Commands**.
 - **Strict Prompt Adherence:** Execute only the exact operations requested in each turn. Do NOT enter planning modes, invoke sub-agents, commit code, or push remotes unless the active prompt explicitly commands it.
 - **Root-Cause Resolution:** Resolve underlying bugs and review critiques directly at the root. Avoid superficial patches, suppressed errors, or brittle workarounds.
 - **Minimal Surface Area:** Keep file edits focused strictly on the scoped task. Do not perform unsolicited refactoring, formatting sweeps, or introduce unrequested dependencies.
+- **Code Review Prompts:** When asked to review code, follow `.gemini/prompts/review-diff.md` for staged changes, a branch, or a commit, and `.gemini/prompts/review-directory.md` for a directory. When delegating a review to a sub-agent, include the relevant prompt file in its instructions. Reviews are read-only until the user approves fixes.
 
 ---
 

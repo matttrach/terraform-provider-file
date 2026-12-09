@@ -14,29 +14,9 @@
           "maxTurns": 10
         }
       },
-      "generic_subagent": {
+      "generalist": {
         "runConfig": {
           "maxTurns": 10
-        }
-      },
-      "quality_assurance": {
-        "runConfig": {
-          "maxTurns": 5
-        }
-      },
-      "developer": {
-        "runConfig": {
-          "maxTurns": 10
-        }
-      },
-      "architect": {
-        "runConfig": {
-          "maxTurns": 10
-        }
-      },
-      "test_runner": {
-        "runConfig": {
-          "maxTurns": 5
         }
       }
     }
@@ -52,43 +32,31 @@
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.js",
             "timeout": 5000,
-            "description": "Prevents running destructive commands."
+            "description": "Blocks destructive commands, mutating git/gh commands, command substitution, exec-injecting env/config, and protected paths."
           }
         ]
       },
       {
-        "matcher": "write_file",
+        "matcher": "^(write_file|replace)$",
         "hooks": [
           {
             "name": "block-restricted-commands",
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.js",
             "timeout": 5000,
-            "description": "Prevents running destructive commands."
+            "description": "Blocks writes to protected paths (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code)."
           }
         ]
       },
       {
-        "matcher": "replace",
+        "matcher": "^(read_file|read_many_files|list_directory|glob|grep_search)$",
         "hooks": [
           {
             "name": "block-restricted-commands",
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.js",
             "timeout": 5000,
-            "description": "Prevents running destructive commands."
-          }
-        ]
-      },
-      {
-        "matcher": "read_file",
-        "hooks": [
-          {
-            "name": "block-restricted-commands",
-            "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
-            "timeout": 5000,
-            "description": "Prevents running destructive commands."
+            "description": "Blocks reads of protected paths (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code)."
           }
         ]
       },
@@ -100,7 +68,7 @@
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.js",
             "timeout": 5000,
-            "description": "Prevents running destructive commands."
+            "description": "Blocks fetching GitHub pull request and issue pages; use the github-pr and github-issues skills instead."
           }
         ]
       }

@@ -509,6 +509,63 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
       assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected writing "${file}" to be denied`);
     }
   });
+
+  /**
+   * Runs each shell command through the hook and asserts the expected decision.
+   */
+  async function expectShellDecisions(commands, decision) {
+    const expected = decision === 'deny' ? 'denied' : 'allowed';
+    for (const cmd of commands) {
+      const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command: cmd } });
+      assert.strictEqual(parseJSON(res.stdout).decision, decision, `Expected "${cmd}" to be ${expected}`);
+    }
+  }
+
+  await t.test('looks past shell reserved words and denies unparseable compound commands', async () => {
+    await expectShellDecisions(vectors.reservedWordBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.reservedWordAllowedCommands, 'allow');
+  });
+
+  await t.test('blocks unlink, dd, and commands behind setsid, stdbuf, ionice, and caffeinate', async () => {
+    await expectShellDecisions(vectors.newWrapperBlockedCommands, 'deny');
+  });
+
+  await t.test('blocks git config, options, and environment variables that execute commands', async () => {
+    await expectShellDecisions(vectors.execInjectionCommands, 'deny');
+    await expectShellDecisions(vectors.execInjectionAllowedCommands, 'allow');
+  });
+
+  await t.test('blocks additional mutating git commands and sub-verbs', async () => {
+    await expectShellDecisions(vectors.newMutatingGitCommands, 'deny');
+    await expectShellDecisions(vectors.newSafeGitCommands, 'allow');
+  });
+
+  await t.test('blocks mutating gh commands and secret management while allowing read-only gh', async () => {
+    await expectShellDecisions(vectors.ghBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.ghAllowedCommands, 'allow');
+  });
+
+  await t.test('treats .agents/ paths as their .gemini/ symlink targets', async () => {
+    await expectShellDecisions(vectors.agentsSymlinkBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.agentsSymlinkAllowedCommands, 'allow');
+  });
+
+  await t.test('checks every path and glob parameter of the file tools', async () => {
+    for (const payload of vectors.blockedFileToolPayloads) {
+      const res = await runHook(payload);
+      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected ${JSON.stringify(payload)} to be denied`);
+    }
+    for (const payload of vectors.allowedFileToolPayloads) {
+      const res = await runHook(payload);
+      assert.strictEqual(parseJSON(res.stdout).decision, 'allow', `Expected ${JSON.stringify(payload)} to be allowed`);
+    }
+  });
+
+  await t.test('fails closed when the hook crashes on unexpected input', async () => {
+    // A JSON `null` payload parses, then throws when destructured inside main().
+    const res = await runHook(null);
+    assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+  });
 });
 
 test('block-restricted-commands.js runs when invoked through a symlink', async () => {

@@ -13,6 +13,20 @@ import {
   BLACKLIST_PATHS,
   TMUX_EXEC_SUBCOMMANDS,
   MUTATING_REMOTE_SUBCOMMANDS,
+  SHELL_RESERVED_WORDS,
+  LOOP_HEADER_WORDS,
+  UNPARSEABLE_WORDS,
+  EXEC_ENV_VARS,
+  PAGER_VARS,
+  SAFE_PAGER_VALUE,
+  ASSIGNING_BUILTINS,
+  SAFE_GIT_CONFIG_KEY,
+  GIT_PAGER_CONFIG_KEY,
+  GIT_GLOBAL_OPTIONS_WITH_ARG,
+  GIT_EXEC_OPTION,
+  GIT_MUTATING_SUBVERBS,
+  MUTATING_GH_NOUNS,
+  GH_NOUN_MUTATING_VERBS,
 } from './constants.js';
 
 const originalWrite = process.stdout.write;
@@ -127,7 +141,87 @@ function isFlagConsumingArg(wrapper, flag) {
       flag === '-p'
     );
   }
+  if (wrapper === 'ionice') {
+    return (
+      flag === '-c' ||
+      flag === '-n' ||
+      flag === '-p' ||
+      flag === '-P' ||
+      flag === '-u' ||
+      flag === '--class' ||
+      flag === '--classdata' ||
+      flag === '--pid' ||
+      flag === '--pgid' ||
+      flag === '--uid'
+    );
+  }
+  if (wrapper === 'caffeinate') {
+    return flag === '-t' || flag === '-w';
+  }
+  if (wrapper === 'stdbuf') {
+    return (
+      flag === '-i' || flag === '-o' || flag === '-e' || flag === '--input' || flag === '--output' || flag === '--error'
+    );
+  }
   return false;
+}
+
+/**
+ * A synthetic executable that every rule treats as destructive. Pushed whenever a
+ * statement cannot be analysed safely, so the whole tool call is denied.
+ */
+function denyMarker() {
+  return { executable: 'rm', baseName: 'rm', args: [] };
+}
+
+/**
+ * Returns true for an assignment token (`NAME=value`) that sets a variable whose value
+ * is executed as a command (GIT_SSH_COMMAND, PAGER, LD_PRELOAD, GIT_CONFIG_*, ...).
+ * Pager variables are allowed when set to a plain pager such as `cat` or `less -R`.
+ */
+function isUnsafeEnvAssignment(token) {
+  const match = token.match(/^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/);
+  if (!match) {
+    return false;
+  }
+  const [, name, rawValue] = match;
+  if (!EXEC_ENV_VARS.has(name) && !name.startsWith('GIT_CONFIG_')) {
+    return false;
+  }
+  const value = rawValue.replace(/^["']|["']$/g, '').trim();
+  return !(PAGER_VARS.has(name) && SAFE_PAGER_VALUE.test(value));
+}
+
+/**
+ * Returns true when a `git -c key=value` pair could make git execute a command. Only
+ * allowlisted keys, and pager keys set to a plain pager, are considered safe.
+ */
+function isUnsafeGitConfigPair(pair) {
+  if (typeof pair !== 'string') {
+    return false;
+  }
+  const eq = pair.indexOf('=');
+  const key = (eq === -1 ? pair : pair.slice(0, eq)).toLowerCase();
+  const value = eq === -1 ? '' : pair.slice(eq + 1).trim();
+  if (SAFE_GIT_CONFIG_KEY.test(key)) {
+    return false;
+  }
+  return !(GIT_PAGER_CONFIG_KEY.test(key) && SAFE_PAGER_VALUE.test(value));
+}
+
+// Matches a POSIX function definition such as `f() { ...; }`. The tokenizer drops the
+// parentheses and braces, so the body would otherwise be misread as arguments to `f`.
+const FUNCTION_DEFINITION = /^\s*[A-Za-z_][\w-]*\s*\(\s*\)/;
+
+/**
+ * Parses one statement (as produced by splitStatements) into the executables it runs.
+ * Function definitions are denied outright because their bodies cannot be analysed.
+ */
+function parseStatement(statement, depth = 0) {
+  if (FUNCTION_DEFINITION.test(statement)) {
+    return [denyMarker()];
+  }
+  return extractExecutables(tokenize(statement), depth);
 }
 
 /**
@@ -295,10 +389,29 @@ function extractExecutables(tokens, depth = 0) {
   while (idx < tokens.length) {
     const token = tokens[idx];
 
-    // Skip environment variable assignments like FOO=bar
+    // Skip environment variable assignments like FOO=bar, unless the variable's value
+    // would be executed as a command (e.g. GIT_SSH_COMMAND='...').
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      if (isUnsafeEnvAssignment(token)) {
+        executables.push(denyMarker());
+        return executables;
+      }
       idx++;
       continue;
+    }
+
+    // Skip reserved words that precede a command (`if rm -rf x`, `do rm -rf x`).
+    if (SHELL_RESERVED_WORDS.has(token)) {
+      idx++;
+      continue;
+    }
+    // A loop header (`for f in a b`) only lists words; nothing in it is executed.
+    if (LOOP_HEADER_WORDS.has(token)) {
+      return executables;
+    }
+    if (UNPARSEABLE_WORDS.has(token)) {
+      executables.push(denyMarker());
+      return executables;
     }
 
     const baseName = path.basename(token).toLowerCase();
@@ -327,6 +440,10 @@ function extractExecutables(tokens, depth = 0) {
       while (idx < tokens.length) {
         const flag = tokens[idx];
         if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(flag)) {
+          if (isUnsafeEnvAssignment(flag)) {
+            executables.push(denyMarker());
+            return executables;
+          }
           idx++;
           continue;
         }
@@ -393,7 +510,7 @@ function extractExecutables(tokens, depth = 0) {
               }
               const payloadStmts = splitStatements(payloadText);
               for (const stmt of payloadStmts) {
-                const subExecs = extractExecutables(tokenize(stmt), depth + 1);
+                const subExecs = parseStatement(stmt, depth + 1);
                 executables.push(...subExecs);
               }
             } else {
@@ -512,7 +629,7 @@ function extractExecutables(tokens, depth = 0) {
           const remaining = tokens.slice(idx).join(' ');
           const payloadStmts = splitStatements(remaining);
           for (const stmt of payloadStmts) {
-            const subExecs = extractExecutables(tokenize(stmt), depth + 1);
+            const subExecs = parseStatement(stmt, depth + 1);
             executables.push(...subExecs);
           }
           payloadFoundInWrapper = true;
@@ -540,6 +657,11 @@ function extractExecutables(tokens, depth = 0) {
 
     // Standard executable found
     const args = tokens.slice(idx + 1);
+    // `export GIT_PAGER='...'` sets the variable for every later command in the session.
+    if (ASSIGNING_BUILTINS.has(baseName) && args.some((arg) => isUnsafeEnvAssignment(arg))) {
+      executables.push(denyMarker());
+      return executables;
+    }
     for (const rawToken of args) {
       let argToken = rawToken;
       if (argToken.startsWith('-')) {
@@ -584,7 +706,7 @@ function isStatementDestructive(statement) {
     return false;
   }
   try {
-    const execs = extractExecutables(tokens);
+    const execs = parseStatement(statement);
     return execs.some((exec) => DESTRUCTIVE_BINS.has(exec.baseName));
   } catch {
     return true; // Deny if recursion depth exceeded
@@ -598,7 +720,7 @@ function isStatementMutatingGit(statement) {
   }
   let execs;
   try {
-    execs = extractExecutables(tokens);
+    execs = parseStatement(statement);
   } catch {
     return true; // Deny if recursion depth exceeded
   }
@@ -609,6 +731,7 @@ function isStatementMutatingGit(statement) {
     }
 
     if (baseName === 'gh') {
+      const positionals = [];
       let ghIdx = 0;
       while (ghIdx < args.length) {
         const arg = args[ghIdx];
@@ -620,11 +743,15 @@ function isStatementMutatingGit(statement) {
           ghIdx++;
           continue;
         }
-        const verb = arg.toLowerCase();
-        if (verb.includes('$') || MUTATING_GH_VERBS.has(verb) || MUTATING_GIT_SUBCOMMANDS.has(verb)) {
-          return true;
-        }
+        positionals.push(arg.toLowerCase());
         ghIdx++;
+      }
+      const [noun, verb] = positionals;
+      if (noun && (MUTATING_GH_NOUNS.has(noun) || GH_NOUN_MUTATING_VERBS.get(noun)?.has(verb))) {
+        return true;
+      }
+      if (positionals.some((p) => p.includes('$') || MUTATING_GH_VERBS.has(p) || MUTATING_GIT_SUBCOMMANDS.has(p))) {
+        return true;
       }
       continue;
     }
@@ -632,7 +759,18 @@ function isStatementMutatingGit(statement) {
     let subCmdIdx = 0;
     while (subCmdIdx < args.length) {
       const arg = args[subCmdIdx];
-      if (arg === '-C' || arg === '-c' || arg === '--git-dir' || arg === '--work-tree') {
+      if (arg === '-c') {
+        // `git -c alias.x='!cmd'`, `-c core.sshCommand=...` and similar run commands.
+        if (isUnsafeGitConfigPair(args[subCmdIdx + 1])) {
+          return true;
+        }
+        subCmdIdx += 2;
+        continue;
+      }
+      if (arg.startsWith('--config-env') || arg.startsWith('--exec-path=')) {
+        return true;
+      }
+      if (GIT_GLOBAL_OPTIONS_WITH_ARG.has(arg)) {
         subCmdIdx += 2;
         continue;
       }
@@ -645,6 +783,28 @@ function isStatementMutatingGit(statement) {
 
     if (subCmdIdx < args.length) {
       const subCmd = args[subCmdIdx].toLowerCase();
+      const subCmdArgs = args.slice(subCmdIdx + 1);
+
+      // Options that make git run a command they name (`--upload-pack=...`, `grep -O...`).
+      if (subCmdArgs.some((a) => GIT_EXEC_OPTION.test(a))) {
+        return true;
+      }
+      if (
+        (subCmd === 'clone' || subCmd === 'ls-remote') &&
+        subCmdArgs.some((a) => /^-[a-zA-Z]*u/.test(a) && !a.startsWith('--'))
+      ) {
+        return true;
+      }
+      if (subCmd === 'grep' && subCmdArgs.some((a) => /^-[a-zA-Z]*O/.test(a) && !a.startsWith('--'))) {
+        return true;
+      }
+      const mutatingSubVerbs = GIT_MUTATING_SUBVERBS.get(subCmd);
+      if (mutatingSubVerbs && subCmdArgs.some((a) => mutatingSubVerbs.has(a.toLowerCase()))) {
+        return true;
+      }
+      if (subCmd === 'replace' && subCmdArgs.length > 0 && !subCmdArgs.some((a) => a === '-l' || a === '--list')) {
+        return true;
+      }
 
       if (subCmd === 'config') {
         const subArgs = args.slice(subCmdIdx + 1);
@@ -762,7 +922,8 @@ function isPathBlacklisted(target) {
   if (!target) {
     return false;
   }
-  const canonicalTarget = path.posix.normalize(target);
+  // `.agents/` is a symlink farm into `.gemini/`, so check `.agents/x` as `.gemini/x`.
+  const canonicalTarget = path.posix.normalize(target).replace(/(?<=^|\/)\.agents\//g, '.gemini/');
   const normalizedTarget = canonicalTarget.endsWith('/') ? canonicalTarget : canonicalTarget + '/';
 
   // Check for exact match or sub-directory match
@@ -862,19 +1023,49 @@ function evaluateRules(tool_name, tool_input) {
   }
 
   // 3. Check sensitive file paths - canonicalize paths to defeat traversal
-  const rawTargetPath = (tool_input?.file_path || tool_input?.path || tool_input?.dir_path || '').replace(/\\/g, '/');
-
-  if (rawTargetPath) {
-    const canonicalTarget = path.posix.normalize(rawTargetPath.toLowerCase());
+  for (const rawTarget of [tool_input?.file_path, tool_input?.path, tool_input?.dir_path]) {
+    if (typeof rawTarget !== 'string' || !rawTarget) {
+      continue;
+    }
+    const canonicalTarget = path.posix.normalize(rawTarget.replace(/\\/g, '/').toLowerCase());
     if (isPathBlacklisted(canonicalTarget)) {
       return 'deny';
     }
   }
 
+  // 3b. Check glob-style targets of the file tools (glob, grep_search, read_many_files).
+  const globTargets = [];
+  if (typeof tool_input?.include_pattern === 'string') {
+    globTargets.push(tool_input.include_pattern);
+  }
+  if (Array.isArray(tool_input?.include)) {
+    globTargets.push(...tool_input.include.filter((entry) => typeof entry === 'string'));
+  } else if (typeof tool_input?.include === 'string') {
+    globTargets.push(tool_input.include);
+  }
+  if (tool_name === 'glob' && typeof tool_input?.pattern === 'string') {
+    globTargets.push(tool_input.pattern);
+  }
+  for (const pattern of globTargets) {
+    const canonicalPattern = path.posix.normalize(pattern.replace(/\\/g, '/').toLowerCase());
+    // Also test with wildcards removed, so `**/.env*` is checked as `/.env`.
+    if (isPathBlacklisted(canonicalPattern) || isPathBlacklisted(canonicalPattern.replace(/[*?]/g, ''))) {
+      return 'deny';
+    }
+  }
+  // Without the default excludes, a wildcard include also matches .env and .git files.
+  if (
+    tool_name === 'read_many_files' &&
+    tool_input?.useDefaultExcludes === false &&
+    globTargets.some((pattern) => /[*?[{]/.test(pattern))
+  ) {
+    return 'deny';
+  }
+
   if (cmdStr) {
     let execs;
     try {
-      execs = splitStatements(cmdStr).flatMap((stmt) => extractExecutables(tokenize(stmt)));
+      execs = splitStatements(cmdStr).flatMap((stmt) => parseStatement(stmt));
     } catch {
       return 'deny';
     }
@@ -978,8 +1169,8 @@ function isMainModule() {
 
 if (isMainModule()) {
   main().catch(() => {
-    // Fail-open on unexpected crash to avoid locking developer workflow
-    outputResult({ decision: 'allow' });
+    // Fail closed on an unexpected crash: a security hook must never allow by default.
+    outputResult({ decision: 'deny', reason: 'Hook crashed; denying for safety.' });
     process.exit(0);
   });
 }

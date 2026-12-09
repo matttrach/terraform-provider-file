@@ -263,7 +263,9 @@
     },
     {
       "tool_name": "web_fetch",
-      "tool_input": { "prompt": "Fetch https://github.com/owner/repo/pull/10" }
+      "tool_input": {
+        "prompt": "Fetch https://github.com/owner/repo/pull/10"
+      }
     },
     {
       "tool_name": "web_fetch",
@@ -282,7 +284,9 @@
     },
     {
       "tool_name": "web_fetch",
-      "tool_input": { "prompt": "Read documentation on terraform.io" }
+      "tool_input": {
+        "prompt": "Read documentation on terraform.io"
+      }
     }
   ],
   "blockedFlagCmds": [
@@ -307,5 +311,187 @@
     "bash -c 'bash -c \"rm -rf ./tmp\"'",
     "sh -c 'sh -c \"rm -rf ./tmp\"'",
     "bash -c 'node -e \"require(\"fs\").rmSync(\"./tmp\")\"'"
+  ],
+  "reservedWordBlockedCommands": [
+    "if rm -rf x; then :; fi",
+    "while true; do rm -rf x; done",
+    "until false; do git push; done",
+    "! rm -rf x",
+    "for f in a b; do rm -f $f; done",
+    "f() { rm -rf x; }; f",
+    "case a in a) rm -rf x;; esac",
+    "function f { rm -rf x; }",
+    "coproc rm -rf x"
+  ],
+  "reservedWordAllowedCommands": [
+    "if [ -f x ]; then echo yes; fi",
+    "for f in *.go; do echo $f; done",
+    "while read -r l; do echo \"$l\"; done < file.txt",
+    "time go test ./..."
+  ],
+  "newWrapperBlockedCommands": [
+    "unlink file",
+    "dd if=/dev/zero of=disk.img",
+    "setsid rm -rf x",
+    "stdbuf -oL rm -rf x",
+    "ionice -c 3 rm -rf x",
+    "caffeinate -i git push"
+  ],
+  "execInjectionCommands": [
+    "git -c alias.x='!rm -rf .' x",
+    "git -c core.sshCommand='rm -rf .' fetch",
+    "git -c core.pager='rm -rf .' log",
+    "git --config-env=core.editor=EDITOR log",
+    "git ls-remote --upload-pack='rm -rf .' origin",
+    "git ls-remote -u 'rm -rf .' origin",
+    "git clone -u 'rm -rf .' https://example.com/repo.git",
+    "git grep --open-files-in-pager='rm -rf' foo",
+    "git grep -O'rm -rf' foo",
+    "git difftool -x 'rm -rf' HEAD",
+    "git submodule foreach 'rm -rf .'",
+    "GIT_SSH_COMMAND='rm -rf .' git fetch",
+    "PAGER='rm -rf .' git log",
+    "env GIT_EXTERNAL_DIFF=./evil.sh git diff",
+    "export GIT_PAGER='rm -rf .'",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=evil git log"
+  ],
+  "execInjectionAllowedCommands": [
+    "git -c core.quotepath=false log",
+    "git -c color.ui=always diff",
+    "git -c core.pager=cat log",
+    "GIT_PAGER=cat git log",
+    "PAGER=less git log",
+    "git --no-pager log -5"
+  ],
+  "newMutatingGitCommands": [
+    "git am patch.mbox",
+    "git filter-branch --tree-filter x HEAD",
+    "git notes add -m hi",
+    "git replace abc def",
+    "git update-index --assume-unchanged x",
+    "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{1}",
+    "git credential fill",
+    "git sparse-checkout set dir",
+    "git send-pack origin main"
+  ],
+  "newSafeGitCommands": [
+    "git reflog",
+    "git reflog show HEAD",
+    "git notes show HEAD",
+    "git replace -l",
+    "git submodule status",
+    "git sparse-checkout list",
+    "git log --oneline -5"
+  ],
+  "ghBlockedCommands": [
+    "gh secret list",
+    "gh secret set FOO",
+    "gh variable set FOO",
+    "gh workflow run ci.yml",
+    "gh workflow disable ci.yml",
+    "gh run rerun 123",
+    "gh run cancel 123",
+    "gh repo fork",
+    "gh repo archive",
+    "gh pr ready 12",
+    "gh auth token",
+    "gh extension install foo/bar",
+    "gh -R owner/repo secret list"
+  ],
+  "ghAllowedCommands": [
+    "gh pr view 12",
+    "gh pr list",
+    "gh run list",
+    "gh run view 123",
+    "gh workflow list",
+    "gh workflow view ci.yml",
+    "gh repo view",
+    "gh auth status",
+    "gh issue list"
+  ],
+  "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
+  "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
+  "blockedFileToolPayloads": [
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": ".agents/orchestrator/orchestrator.js"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/*",
+        "dir_path": ".gemini/hooks"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/.env*"
+      }
+    },
+    {
+      "tool_name": "list_directory",
+      "tool_input": {
+        "dir_path": "/etc"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "KEY",
+        "dir_path": ".",
+        "include_pattern": ".env"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["README.md", ".env"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*"],
+        "useDefaultExcludes": false
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "README.md",
+        "dir_path": ".gemini/hooks"
+      }
+    }
+  ],
+  "allowedFileToolPayloads": [
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.go"]
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/*.go"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "func",
+        "dir_path": "internal"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": ".agents/skills/git/SKILL.md"
+      }
+    }
   ]
 }

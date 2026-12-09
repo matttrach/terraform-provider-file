@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DEFAULT_PRODUCT_ROOTS, detectProductRoots } from '../skills/git/scripts/product-roots.js';
+import { isMainModule } from './lib/is-main-module.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1266,6 +1265,8 @@ export function gitCheckIgnore(targetRoot, relPaths) {
     });
     child.stderr.on('data', () => {});
     child.on('error', reject);
+    // git exits without reading stdin when the target is not a repository; ignore the resulting EPIPE.
+    child.stdin.on('error', () => {});
     child.on('close', (code) => {
       // 0: some paths ignored, 1: none ignored, 128: fatal (e.g. not a git repo)
       resolve(code === 0 || code === 1 ? stdout : null);
@@ -1661,22 +1662,9 @@ export async function main() {
   }
 }
 
-/**
- * Reports whether this module is the process entry point, resolving symlinks
- * (e.g. `.agents/orchestrator -> ../.gemini/orchestrator`) on both sides.
- * @returns {boolean}
- */
-function isMainModule() {
-  if (!process.argv[1]) {
-    return false;
-  }
-  try {
-    return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) {
-  main().catch(console.error);
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }

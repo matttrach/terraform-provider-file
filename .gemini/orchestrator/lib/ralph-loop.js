@@ -108,7 +108,7 @@ export async function captureGitState({
 
   if (stageBeforeIteration) {
     const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-    await runner('node', [stageScript, '--all', '--include-untracked'], {
+    await runner(process.execPath, [stageScript, '--all', '--include-untracked'], {
       cwd: root,
       maxBuffer: 10 * 1024 * 1024,
     });
@@ -2035,7 +2035,8 @@ export async function runImplementationRalphLoop(options = {}) {
     } else {
       try {
         const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-        await execFileAsync('node', [stageScript, '--all'], { cwd: root });
+        // --all only covers tracked files; --include-untracked also stages files the fixer created.
+        await execFileAsync(process.execPath, [stageScript, '--all', '--include-untracked'], { cwd: root });
         logger(`✅ Successfully staged code via git skill stage-files.js.`);
       } catch (err) {
         logger(`⚠️ Could not stage files via skill: ${err.message}`);

@@ -84,7 +84,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 - No root `package.json` requirement: Non-Node repositories (Go, Rust, Python, C) do not need root Node artifacts.
 - No `.github/workflows/scripts/test.sh` or `lint.sh` dependency: The `code-validation` skill calls `make` targets directly.
-- No hardcoded product directory assumptions: Product detection scans standard roots (`internal/`, `src/`, `lib/`, `pkg/`, `cmd/`) or custom paths in `.gemini/settings.json`.
+- No hardcoded product directory assumptions: Product roots resolve from `project.productPaths` in `.gemini/settings.json` first, then from layout detection (every top-level directory containing Go sources, excluding tests, examples, docs, tooling, and vendored code, plus root-level `.go` files), and finally fall back to `internal/`.
 - Flexible test boundary detection: Orchestrator test boundary enforcement accepts standard conventions across languages (`*_test.go`, `*.test.*`, `*.spec.*`, `test_*.*`, and test directories), while host test execution delegates to standard make targets (`make test`, `make unit`, `make compile`, `make test-all`).
 
 ---
@@ -146,6 +146,10 @@ node .gemini/skills/git/scripts/create-branch.js <branch-name>
 
 # Conventional commit with spell-checking and boundary enforcement
 node .gemini/skills/git/scripts/commit.js -m "feat: descriptive title"
+
+# Search commit history by message, code change (-S/-G), author, date, or path
+node .gemini/skills/git/scripts/search_commits.js -i "install-sdk"
+node .gemini/skills/git/scripts/search_commits.js -S parseCommitLogOptions --files
 ```
 
 ### Running Codebase Search Operations
@@ -162,6 +166,15 @@ node .gemini/skills/codebase-search/scripts/grep.js -i "terraform" -g "*.md"
 # Extract preprocessed text from documents or archives
 node .gemini/skills/codebase-search/scripts/extract-text.js path/to/document.pdf
 ```
+
+### Code Review Prompts
+
+Reusable review guides live in `.gemini/prompts/`. Ask an agent to read one and follow it, or include it in a sub-agent's instructions:
+
+- `review-diff.md`: reviews staged changes by default, or a named branch, base, or commit, using the `git` skill diff scripts.
+- `review-directory.md`: reviews all code in a named directory.
+
+Both produce findings grouped by severity (Critical, Major, Minor) with location, issue, and fix, end with the top three priorities, and make no edits until approved.
 
 ---
 

@@ -51,6 +51,16 @@ export async function isExcludedByAIExclude(fullPath, repoRoot) {
 }
 
 /**
+ * Returns true when a path.relative() result escapes its base directory.
+ * Names that merely start with '..' (e.g. '..cache/file') stay inside the base.
+ * @param {string} rel - Result of path.relative(base, target)
+ * @returns {boolean} True if the target is outside the base directory
+ */
+function isOutsideRoot(rel) {
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+/**
  * Reads a file that may be ignored by .gitignore, enforcing .aiexclude rules.
  * @param {object} params
  * @param {string} params.targetPath
@@ -63,21 +73,21 @@ export async function readIgnoredFile({ targetPath, startLine, endLine, repoRoot
   const root = repoRoot || (await simpleGit().revparse(['--show-toplevel'])).trim();
   const fullPath = path.isAbsolute(targetPath) ? targetPath : path.resolve(root, targetPath);
 
-  const relativeFromRoot = path.relative(root, fullPath);
-  if (relativeFromRoot.startsWith('..') || path.isAbsolute(relativeFromRoot)) {
+  if (isOutsideRoot(path.relative(root, fullPath))) {
     throw new Error(`Cannot read file outside repository root: '${targetPath}'.`);
   }
 
+  let realPath;
+  let realRoot;
   try {
     const stat = await fs.stat(fullPath);
     if (stat.isDirectory()) {
       throw new Error(`Path '${targetPath}' is a directory, not a file.`);
     }
 
-    const realPath = await fs.realpath(fullPath);
-    const realRoot = await fs.realpath(root);
-    const realRel = path.relative(realRoot, realPath);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    realPath = await fs.realpath(fullPath);
+    realRoot = await fs.realpath(root);
+    if (isOutsideRoot(path.relative(realRoot, realPath))) {
       throw new Error(`Cannot read file outside repository root: '${targetPath}'.`);
     }
   } catch (err) {
@@ -87,12 +97,13 @@ export async function readIgnoredFile({ targetPath, startLine, endLine, repoRoot
     throw err;
   }
 
-  const isBlocked = await isExcludedByAIExclude(fullPath, root);
+  // Check both the requested path and its symlink-resolved target so a link cannot bypass .aiexclude.
+  const isBlocked = (await isExcludedByAIExclude(fullPath, root)) || (await isExcludedByAIExclude(realPath, realRoot));
   if (isBlocked) {
     throw new Error(`Access to '${targetPath}' is blocked by .aiexclude policy.`);
   }
 
-  const rawContent = await fs.readFile(fullPath, 'utf8');
+  const rawContent = await fs.readFile(realPath, 'utf8');
   if (startLine === undefined && endLine === undefined) {
     return rawContent;
   }

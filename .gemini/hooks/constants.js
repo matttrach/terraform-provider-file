@@ -1,4 +1,128 @@
-export const DESTRUCTIVE_BINS = new Set(['rm', 'rmdir', 'shred', 'truncate', 'mv', 'chmod', 'chown', 'eval']);
+export const DESTRUCTIVE_BINS = new Set([
+  'rm',
+  'rmdir',
+  'shred',
+  'truncate',
+  'mv',
+  'chmod',
+  'chown',
+  'eval',
+  'unlink',
+  'dd',
+]);
+
+/**
+ * Shell reserved words that may precede the real command in a statement
+ * (e.g. `if rm -rf x`, `do rm -rf x`, `! rm -rf x`). They are skipped at command
+ * position the same way environment assignments are.
+ */
+export const SHELL_RESERVED_WORDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'fi',
+  'while',
+  'until',
+  'do',
+  'done',
+  'esac',
+  '!',
+]);
+
+/**
+ * Reserved words that start a loop header (`for f in a b`, `select f in a b`). The rest
+ * of the statement is a word list, not a command, so nothing in it is executed.
+ */
+export const LOOP_HEADER_WORDS = new Set(['for', 'select']);
+
+/**
+ * Reserved words whose bodies cannot be split into statements reliably (case patterns
+ * end in `)`, function bodies are deferred, and `coproc` takes an optional name before
+ * its command), so any statement using them is denied.
+ */
+export const UNPARSEABLE_WORDS = new Set(['case', 'function', 'coproc']);
+
+/**
+ * Environment variables whose value is executed as a command by git, ssh, or common
+ * tools. Assigning them in a command line can run arbitrary code behind a read-only command.
+ */
+export const EXEC_ENV_VARS = new Set([
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_PAGER',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_ASKPASS',
+  'GIT_PROXY_COMMAND',
+  'GIT_EXEC_PATH',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CONFIG',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'SSH_ASKPASS',
+  'PAGER',
+  'MANPAGER',
+  'EDITOR',
+  'VISUAL',
+  'LESSOPEN',
+  'LESSCLOSE',
+  'BASH_ENV',
+  'ENV',
+  'PROMPT_COMMAND',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'NODE_OPTIONS',
+]);
+
+/**
+ * Pager variables and git pager config may still be set to a plain pager (e.g.
+ * `GIT_PAGER=cat git log`), which agents commonly do to avoid an interactive pager.
+ */
+export const PAGER_VARS = new Set(['GIT_PAGER', 'PAGER', 'MANPAGER']);
+export const SAFE_PAGER_VALUE = /^(?:cat|less|more)?(?:\s+-[A-Za-z]+)*$/;
+
+/**
+ * Builtins that assign variables from their arguments (`export GIT_PAGER=...`).
+ */
+export const ASSIGNING_BUILTINS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
+
+/**
+ * Git config keys that are safe to override with `git -c key=value`. Any other key is
+ * denied, because many keys (alias.*, core.sshCommand, core.pager, diff.external,
+ * credential.helper, filter.*, ...) make git execute their value as a command.
+ */
+export const SAFE_GIT_CONFIG_KEY =
+  /^(?:color\..+|core\.(?:quotepath|abbrev)|log\..+|status\..+|advice\..+|i18n\..+|pretty\..+|format\.pretty|column\.ui|user\.(?:name|email)|init\.defaultbranch|grep\.(?:linenumber|patterntype|extendedregexp|column|fullname)|diff\.(?:renames|algorithm|context|noprefix|mnemonicprefix|relative|interhunkcontext|indentheuristic|colormoved|statgraphwidth))$/;
+
+/**
+ * Git config keys whose value is a pager command; allowed only with a SAFE_PAGER_VALUE.
+ */
+export const GIT_PAGER_CONFIG_KEY = /^(?:core\.pager|pager\.[^.]+)$/;
+
+/**
+ * Git global options (before the subcommand) that consume the next argument.
+ */
+export const GIT_GLOBAL_OPTIONS_WITH_ARG = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--list-cmds',
+  '--attr-source',
+]);
+
+/**
+ * Git options that make git run a command they name, on any subcommand.
+ */
+export const GIT_EXEC_OPTION = /^--(?:upload-pack|receive-pack|exec|open-files-in-pager|extcmd)(?:=|$)/;
 
 export const SHELL_WRAPPERS = new Set([
   'command',
@@ -32,6 +156,10 @@ export const SHELL_WRAPPERS = new Set([
   'unshare',
   'screen',
   'tmux',
+  'setsid',
+  'stdbuf',
+  'ionice',
+  'caffeinate',
 ]);
 
 export const MUTATING_GIT_SUBCOMMANDS = new Set([
@@ -59,6 +187,37 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'config',
   'update-ref',
   'symbolic-ref',
+  'am',
+  'filter-branch',
+  'filter-repo',
+  'update-index',
+  'read-tree',
+  'fast-import',
+  'prune',
+  'credential',
+  'credential-store',
+  'credential-cache',
+  'difftool',
+  'mergetool',
+  'send-email',
+  'instaweb',
+  'daemon',
+  'send-pack',
+  'http-push',
+]);
+
+/**
+ * Git subcommands that are read-only by default but mutate (or run commands) with
+ * one of these sub-verbs, e.g. `git reflog expire` or `git submodule foreach`.
+ */
+export const GIT_MUTATING_SUBVERBS = new Map([
+  ['reflog', new Set(['expire', 'delete'])],
+  ['notes', new Set(['add', 'append', 'copy', 'edit', 'merge', 'prune', 'remove'])],
+  [
+    'submodule',
+    new Set(['add', 'update', 'deinit', 'sync', 'set-url', 'set-branch', 'absorbgitdirs', 'init', 'foreach']),
+  ],
+  ['sparse-checkout', new Set(['init', 'set', 'add', 'reapply', 'disable'])],
 ]);
 
 export const MUTATING_REMOTE_SUBCOMMANDS = new Set([
@@ -85,7 +244,64 @@ export const MUTATING_GH_VERBS = new Set([
   'api',
   'alias',
   'config',
+  'ready',
+  'lock',
+  'unlock',
+  'update-branch',
+  'transfer',
+  'pin',
+  'unpin',
+  'develop',
+  'upload',
+  'rerun',
+  'cancel',
+  'fork',
+  'rename',
+  'archive',
+  'unarchive',
+  'sync',
+  'set-default',
+  'login',
+  'logout',
+  'refresh',
+  'setup-git',
+  'token',
+  'install',
+  'upgrade',
+  'item-add',
+  'item-archive',
+  'item-create',
+  'item-delete',
+  'item-edit',
+  'field-create',
+  'field-delete',
+  'mark-template',
+  'link',
+  'unlink',
+  'copy',
 ]);
+
+/**
+ * gh command groups denied outright: they manage secrets, credentials, or code that
+ * runs locally or remotely (extensions, codespaces).
+ */
+export const MUTATING_GH_NOUNS = new Set([
+  'secret',
+  'variable',
+  'extension',
+  'ext',
+  'extensions',
+  'ssh-key',
+  'gpg-key',
+  'codespace',
+  'cs',
+]);
+
+/**
+ * gh sub-verbs that mutate only within a specific command group, because the same word
+ * is a read-only command group elsewhere (e.g. `gh workflow run` versus `gh run list`).
+ */
+export const GH_NOUN_MUTATING_VERBS = new Map([['workflow', new Set(['run', 'enable', 'disable'])]]);
 
 export const GH_FLAGS_CONSUMING_ARG = new Set([
   '-R',
