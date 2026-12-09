@@ -241,6 +241,27 @@ test('tools/validate-commit.js - commit file list (COMMIT_FILES_FILE)', async (t
       }
     });
 
+    await t.test("the repository's make lint-commit target validates directly, without recursing", async () => {
+      // commit.js runs this exact target; the target runs this script, which must not call make again
+      const docs = await writeList('make-docs', ['docs/a.md']);
+      const make = (msg) =>
+        execFileAsync('make', ['-s', 'lint-commit', `COMMIT_FILES_FILE=${docs}`], {
+          cwd: path.dirname(path.dirname(script)),
+          env: { ...process.env, COMMIT_MSG: msg },
+          timeout: 60000,
+        }).then(
+          (r) => ({ code: 0, ...r }),
+          (err) => ({ code: err.code, killed: err.killed, stdout: err.stdout, stderr: err.stderr }),
+        );
+      const ok = await make('dev: add a thing');
+      assert.strictEqual(ok.code, 0, ok.stderr);
+      assert.match(ok.stdout, /Commit message is valid/);
+      const bad = await make('feat: add a thing');
+      assert.strictEqual(bad.killed, false);
+      assert.notStrictEqual(bad.code, 0);
+      assert.match(bad.stderr, /Non-product change/);
+    });
+
     await t.test('CLI fails clearly when the file list cannot be read', async () => {
       const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: path.join(tmp, 'missing') });
       assert.strictEqual(res.code, 1);
