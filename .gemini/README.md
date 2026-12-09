@@ -167,6 +167,10 @@ node .gemini/skills/codebase-search/scripts/find-files.js -e go internal/
 node .gemini/skills/codebase-search/scripts/grep.js "Schema" internal/
 node .gemini/skills/codebase-search/scripts/grep.js -i "terraform" -g "*.md"
 
+# Read the head, tail, or a line range of a file (instead of cat | head/tail/sed -n)
+node .gemini/skills/codebase-search/scripts/read-lines.js go.mod --head 20
+node .gemini/skills/codebase-search/scripts/read-lines.js internal/provider/provider.go --lines 40:80
+
 # Extract preprocessed text from documents or archives
 node .gemini/skills/codebase-search/scripts/extract-text.js path/to/document.pdf
 ```

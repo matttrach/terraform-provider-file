@@ -1,6 +1,6 @@
 ---
 name: codebase-search
-description: Search for files and search within files across code, text, documents (PDF, DOCX, EPUB), archives (ZIP, TAR, GZ), and databases (SQLite) using ripgrep-all (rga) and preprocessor tools. Use when finding files by name/glob/extension or searching code and content across the repository instead of find, grep, or rg.
+description: Search for files, search within files, and read the head, tail, or a line range of a file across code, text, documents (PDF, DOCX, EPUB), archives (ZIP, TAR, GZ), and databases (SQLite) using ripgrep-all (rga) and preprocessor tools. Use when finding files by name/glob/extension, searching code and content across the repository, or viewing part of a file instead of find, grep, rg, head, tail, sed -n, or cat piped into any of them.
 ---
 
 # Codebase Search and Content Inspection Harness
@@ -9,7 +9,16 @@ description: Search for files and search within files across code, text, documen
 
 The `codebase-search` skill provides standardized, asynchronous Node.js utilities for searching files and searching within file contents across the repository. Powered by `rga` (`ripgrep-all`), it seamlessly searches not only source code and plain text, but also rich document formats (PDFs, Markdown, E-Books, Office documents), compressed archives (ZIP, TAR, GZ), and databases (SQLite).
 
-**Rule:** You should always prefer using the scripts in this skill over running raw shell commands (`find`, `grep`, `egrep`, `fgrep`, `rg`, `rga`, `ag`, `ack`, `locate`) directly to search the codebase.
+**Rule:** You should always prefer using the scripts in this skill over running raw shell commands (`find`, `grep`, `egrep`, `fgrep`, `rg`, `rga`, `ag`, `ack`, `locate`, `head`, `tail`, `sed -n`, `awk 'NR...'`) directly to search or view the codebase. Never pipe `cat <file>` into `grep`, `sed`, `head`, or `tail`:
+
+| Instead of                                   | Use                                                      |
+| -------------------------------------------- | -------------------------------------------------------- |
+| `cat file \| grep -C 5 "text" \|\| true`     | `grep.js "text" -C 5 path/to/file` (exits 0 on no match) |
+| `cat file \| sed -n '1094,1126p'`            | `read-lines.js path/to/file --lines 1094:1126`           |
+| `cat file \| head -n 30` / `head -n 30 file` | `read-lines.js path/to/file --head 30`                   |
+| `cat file \| tail -n 30` / `tail -n 30 file` | `read-lines.js path/to/file --tail 30`                   |
+| `sed -n "$((n-10)),$((n+10))p" file`         | `read-lines.js path/to/file --around n -C 10`            |
+| `cat file` (whole text file)                 | `read-lines.js path/to/file` or the native `read_file`   |
 
 ## Universal Options & Script Discovery
 
@@ -17,7 +26,7 @@ The `codebase-search` skill provides standardized, asynchronous Node.js utilitie
   ```bash
   node .gemini/skills/codebase-search/scripts/<script_name>.js --help
   ```
-- **Paths are relative to the repository root**: `find-files.js` and `grep.js` resolve the search path against the repository root, not the current directory, so `.` always means the whole repository, even when run from a sub-directory. Paths that escape the repository root are rejected.
+- **Paths are relative to the repository root**: `find-files.js`, `grep.js`, `read-lines.js`, and `extract-text.js` resolve paths against the repository root, not the current directory, so `.` always means the whole repository, even when run from a sub-directory. Paths that escape the repository root are rejected.
 - **End of options (`--`)**: Arguments after a bare `--` are treated as positionals, so patterns and paths that start with `-` can be passed. Positional arguments beyond the ones a script accepts are rejected with `Unexpected argument`.
 - **Partial errors become warnings**: When `rg`/`rga` exits with an error for some paths (for example an unreadable file or a corrupt archive) but still produced results, `find-files.js` and `grep.js` keep the results and report the errors as warnings, printed to stderr or included as a `warnings` array with `--json`.
 
@@ -86,6 +95,10 @@ node .gemini/skills/codebase-search/scripts/grep.js "license" -t md
 # Include surrounding context lines (before and after)
 node .gemini/skills/codebase-search/scripts/grep.js "ValidateConfig" -C 3 internal/
 
+# Search one file with context (replaces `cat file | grep -C 5 "text" || true`).
+# Zero matches is exit code 0, so `|| true` is never needed.
+node .gemini/skills/codebase-search/scripts/grep.js -F "some text" -C 5 .github/workflows/scripts/report.test.js
+
 # List only files with matches
 node .gemini/skills/codebase-search/scripts/grep.js -l "LocalDirectory"
 
@@ -96,7 +109,30 @@ node .gemini/skills/codebase-search/scripts/grep.js -c "FIXME"
 node .gemini/skills/codebase-search/scripts/grep.js "NewClient" --json
 ```
 
-### 3. Extract Text from Rich/Compressed Documents (`extract-text.js`)
+### 3. Read the Head, Tail, or a Line Range of a File (`read-lines.js`)
+
+Print part of a source or text file with line numbers (`  42: text`). Selections are clamped to the file, and a selection past the end of the file prints a note and exits 0. Output is capped at 200 lines and 50000 bytes (`--limit`, `--max-bytes`); when the selection is longer, the output ends with the `--lines` range to continue from. Binary files are rejected with a pointer to `extract-text.js`.
+
+```bash
+# First or last lines (replaces head -n / tail -n)
+node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/scripts/report.test.js --head 30
+node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/scripts/report.test.js --tail 30
+
+# A line range (replaces sed -n '1094,1126p'); also accepts 1094,1126 / 1094-1126 / 1094: (to end of file)
+node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/scripts/report.test.js --lines 1094:1126
+node .gemini/skills/codebase-search/scripts/read-lines.js go.mod -s 3 -e 10
+
+# Lines around a line number reported by grep.js, a stack trace, or a linter
+node .gemini/skills/codebase-search/scripts/read-lines.js internal/provider/provider.go --around 210 -C 10
+
+# Raw lines without numbers, or structured JSON
+node .gemini/skills/codebase-search/scripts/read-lines.js go.mod --head 5 --no-line-numbers
+node .gemini/skills/codebase-search/scripts/read-lines.js go.mod --lines 1:5 --json
+```
+
+Only one selection mode (`--head`, `--tail`, `--lines`/`-s`/`-e`, or `--around`) can be used at a time.
+
+### 4. Extract Text from Rich/Compressed Documents (`extract-text.js`)
 
 Extract plain text from supported document formats (PDF, DOCX, EPUB, SQLite, ZIP, etc.) using `rga-preproc`:
 
@@ -108,7 +144,7 @@ node .gemini/skills/codebase-search/scripts/extract-text.js path/to/document.pdf
 node .gemini/skills/codebase-search/scripts/extract-text.js path/to/archive.zip -s 10 -e 50
 ```
 
-### 4. Interactive Fuzzy Search (`interactive.js`)
+### 5. Interactive Fuzzy Search (`interactive.js`)
 
 In interactive human terminal sessions with a TTY, launch interactive fuzzy search powered by `rga-fzf` / `rga-fzf-open`:
 

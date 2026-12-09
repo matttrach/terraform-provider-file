@@ -16,6 +16,7 @@ import {
 } from '../scripts/find-files.js';
 import { collapseSeparators, grepContent, parseGrepArgs, parseRgaLineFile } from '../scripts/grep.js';
 import { launchInteractive } from '../scripts/interactive.js';
+import { parseLineSpec, parseReadLinesArgs, readLines, selectRange, splitLines } from '../scripts/read-lines.js';
 import {
   escapesRoot,
   fileExists,
@@ -267,7 +268,7 @@ test('codebase-search skill - utils.js', async (t) => {
 
   await t.test('scripts run their main entry when invoked without the .js extension', async () => {
     const scriptsDir = fileURLToPath(new URL('../scripts/', import.meta.url));
-    for (const name of ['grep', 'find-files', 'extract-text', 'interactive']) {
+    for (const name of ['grep', 'find-files', 'extract-text', 'read-lines', 'interactive']) {
       const help = await runCommand(process.execPath, [path.join(scriptsDir, name), '-h']);
       assert.strictEqual(help.code, 0, `${name}: ${help.stderr}`);
       assert.match(help.stdout, /Usage:/, `${name} printed no usage`);
@@ -1705,5 +1706,223 @@ test('codebase-search skill - interactive.js', async (t) => {
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+test('codebase-search skill - read-lines.js', async (t) => {
+  const numbered = (count) => `${Array.from({ length: count }, (_, i) => `line ${i + 1}`).join('\n')}\n`;
+  const fakeRead = (content) => async () => content;
+
+  await t.test('parseReadLinesArgs defaults and help flag', () => {
+    const opts = parseReadLinesArgs(['README.md']);
+    assert.strictEqual(opts.filePath, 'README.md');
+    assert.strictEqual(opts.head, null);
+    assert.strictEqual(opts.tail, null);
+    assert.strictEqual(opts.startLine, null);
+    assert.strictEqual(opts.endLine, null);
+    assert.strictEqual(opts.lineNumbers, true);
+    assert.strictEqual(opts.limit, 200);
+    assert.strictEqual(opts.error, undefined);
+    assert.strictEqual(parseReadLinesArgs(['--help']).help, true);
+  });
+
+  await t.test('parseReadLinesArgs parses each selection mode', () => {
+    assert.strictEqual(parseReadLinesArgs(['f', '-n', '30']).head, 30);
+    assert.strictEqual(parseReadLinesArgs(['f', '--head=30']).head, 30);
+    assert.strictEqual(parseReadLinesArgs(['f', '--tail', '5']).tail, 5);
+
+    const range = parseReadLinesArgs(['f', '-s', '10', '-e', '20']);
+    assert.deepStrictEqual([range.startLine, range.endLine], [10, 20]);
+
+    const lines = parseReadLinesArgs(['f', '--lines', '1094:1126']);
+    assert.deepStrictEqual([lines.startLine, lines.endLine], [1094, 1126]);
+
+    const around = parseReadLinesArgs(['f', '--around', '50', '-C', '0', '-N', '--json']);
+    assert.strictEqual(around.around, 50);
+    assert.strictEqual(around.context, 0);
+    assert.strictEqual(around.lineNumbers, false);
+    assert.strictEqual(around.json, true);
+  });
+
+  await t.test('parseLineSpec accepts sed-style and open-ended ranges', () => {
+    assert.deepStrictEqual(parseLineSpec('10:20'), { startLine: 10, endLine: 20 });
+    assert.deepStrictEqual(parseLineSpec('10,20'), { startLine: 10, endLine: 20 });
+    assert.deepStrictEqual(parseLineSpec('10-20'), { startLine: 10, endLine: 20 });
+    assert.deepStrictEqual(parseLineSpec('10:'), { startLine: 10, endLine: null });
+    assert.deepStrictEqual(parseLineSpec('7'), { startLine: 7, endLine: 7 });
+    for (const bad of ['', 'a:b', '0:5', '5:0', '20:10', '1.5', ':10', '10:20p']) {
+      assert.ok(parseLineSpec(bad).error, `Expected error for '${bad}'`);
+    }
+  });
+
+  await t.test('parseReadLinesArgs rejects invalid input', () => {
+    assert.match(parseReadLinesArgs(['f', '-n', '3', '-t', '2']).error, /--head and --tail cannot be combined/);
+    assert.match(parseReadLinesArgs(['f', '--lines', '1:5', '--around', '3']).error, /cannot be combined/);
+    assert.match(parseReadLinesArgs(['f', '--lines', '1:5', '-s', '2']).error, /cannot be combined with --lines/);
+    assert.match(parseReadLinesArgs(['f', '-C', '3']).error, /requires --around/);
+    assert.match(parseReadLinesArgs(['f', '-s', '9', '-e', '3']).error, /cannot be less than/);
+    assert.match(parseReadLinesArgs(['f', '--lines']).error, /requires a value/);
+    assert.match(parseReadLinesArgs(['f', '-n', '--json']).error, /requires a numeric value/);
+    assert.match(parseReadLinesArgs(['f', '--max-bytse', '5']).error, /Unknown option: --max-bytse/);
+    assert.strictEqual(parseReadLinesArgs(['a.txt', 'b.txt']).error, "Unexpected argument: 'b.txt'");
+    for (const bad of ['0', '-1', '1.5', 'abc']) {
+      assert.match(parseReadLinesArgs(['f', '-n', bad]).error, /positive integer/, `Expected error for -n ${bad}`);
+    }
+    assert.match(parseReadLinesArgs(['f', '--around', '3', '-C', '-1']).error, /non-negative integer/);
+  });
+
+  await t.test('parseReadLinesArgs honors -- for dash-prefixed paths', () => {
+    const opts = parseReadLinesArgs(['-n', '2', '--', '-notes.txt']);
+    assert.strictEqual(opts.error, undefined);
+    assert.strictEqual(opts.filePath, '-notes.txt');
+    assert.strictEqual(opts.head, 2);
+  });
+
+  await t.test('selectRange clamps every mode to the file', () => {
+    assert.deepStrictEqual(selectRange(100, {}), { start: 1, end: 100 });
+    assert.deepStrictEqual(selectRange(100, { head: 30 }), { start: 1, end: 30 });
+    assert.deepStrictEqual(selectRange(10, { head: 30 }), { start: 1, end: 10 });
+    assert.deepStrictEqual(selectRange(100, { tail: 5 }), { start: 96, end: 100 });
+    assert.deepStrictEqual(selectRange(3, { tail: 5 }), { start: 1, end: 3 });
+    assert.deepStrictEqual(selectRange(100, { startLine: 90, endLine: 120 }), { start: 90, end: 100 });
+    assert.deepStrictEqual(selectRange(100, { startLine: 90, endLine: null }), { start: 90, end: 100 });
+    assert.deepStrictEqual(selectRange(100, { around: 50, context: 2 }), { start: 48, end: 52 });
+    assert.deepStrictEqual(selectRange(100, { around: 2 }), { start: 1, end: 7 });
+    assert.deepStrictEqual(selectRange(100, { around: 99, context: 5 }), { start: 94, end: 100 });
+    const pastEnd = selectRange(10, { startLine: 50 });
+    assert.ok(pastEnd.start > pastEnd.end, 'A start past EOF must produce an empty selection');
+  });
+
+  await t.test('splitLines ignores a trailing newline and normalizes CRLF', () => {
+    assert.deepStrictEqual(splitLines(''), []);
+    assert.deepStrictEqual(splitLines('one\ntwo\n'), ['one', 'two']);
+    assert.deepStrictEqual(splitLines('one\r\ntwo\r\n'), ['one', 'two']);
+    assert.deepStrictEqual(splitLines('\n'), ['']);
+    assert.deepStrictEqual(splitLines('one'), ['one']);
+  });
+
+  await t.test('readLines returns numbered lines for a range', async () => {
+    const res = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '--lines', '8:11']), {
+      fsRead: fakeRead(numbered(20)),
+    });
+    assert.strictEqual(res.error, undefined);
+    assert.strictEqual(res.totalLines, 20);
+    assert.deepStrictEqual(res.lines, ['line 8', 'line 9', 'line 10', 'line 11']);
+    assert.deepStrictEqual(res.output, [' 8: line 8', ' 9: line 9', '10: line 10', '11: line 11']);
+    assert.strictEqual(res.startLine, 8);
+    assert.strictEqual(res.endLine, 11);
+    assert.strictEqual(res.truncated, false);
+  });
+
+  await t.test('readLines prints raw lines with --no-line-numbers and reads the tail', async () => {
+    const res = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '-t', '2', '-N']), {
+      fsRead: fakeRead(numbered(20)),
+    });
+    assert.deepStrictEqual(res.output, ['line 19', 'line 20']);
+    assert.strictEqual(res.startLine, 19);
+  });
+
+  await t.test('readLines treats a selection past EOF as empty, not as an error', async () => {
+    const res = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '-s', '50']), {
+      fsRead: fakeRead(numbered(10)),
+    });
+    assert.strictEqual(res.error, undefined);
+    assert.deepStrictEqual(res.lines, []);
+    assert.strictEqual(res.totalLines, 10);
+  });
+
+  await t.test('readLines enforces --limit and reports where to continue', async () => {
+    const res = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '--lines', '10:40', '-l', '5']), {
+      fsRead: fakeRead(numbered(100)),
+    });
+    assert.strictEqual(res.lines.length, 5);
+    assert.strictEqual(res.endLine, 14);
+    assert.strictEqual(res.requestedLines, 31);
+    assert.strictEqual(res.remainingLines, 26);
+    assert.strictEqual(res.nextLine, 15);
+    assert.strictEqual(res.requestedEnd, 40);
+    assert.strictEqual(res.truncated, true);
+  });
+
+  await t.test('readLines enforces --max-bytes, including on a single oversized line', async () => {
+    const longLine = 'x'.repeat(500);
+    const res = await readLines(
+      '.gemini/system.md',
+      { maxBytes: 600 },
+      {
+        fsRead: fakeRead(`${longLine}\n${longLine}\n${longLine}\n`),
+      },
+    );
+    assert.strictEqual(res.lines.length, 1);
+    assert.strictEqual(res.nextLine, 2);
+    assert.strictEqual(res.truncated, true);
+
+    const cut = await readLines('.gemini/system.md', { maxBytes: 100 }, { fsRead: fakeRead(`${longLine}\n`) });
+    assert.strictEqual(cut.lines.length, 1);
+    assert.ok(Buffer.byteLength(cut.output[0], 'utf8') <= 100);
+    assert.strictEqual(cut.truncated, true);
+  });
+
+  await t.test('readLines rejects binary content and points at extract-text.js', async () => {
+    const res = await readLines('.gemini/system.md', {}, { fsRead: fakeRead(Buffer.from([0x50, 0x4b, 0x00, 0x01])) });
+    assert.match(res.error, /binary file/);
+    assert.match(res.error, /extract-text\.js/);
+  });
+
+  await t.test('readLines rejects missing paths, directories, and paths outside the repository', async () => {
+    assert.match((await readLines('', {})).error, /File path is required/);
+    assert.match((await readLines('no/such/file.txt', {})).error, /File not found/);
+    assert.match((await readLines('../outside.txt', {})).error, /escapes repository root/);
+    assert.match((await readLines('.gemini', {})).error, /is a directory/);
+    assert.match((await readLines('f', { error: 'boom' })).error, /boom/);
+  });
+
+  await t.test('readLines blocks files covered by .aiexclude without reading them', async () => {
+    const root = await getRepoRoot();
+    const blockedDir = path.join(root, 'blocked-read-lines-dir');
+    await fs.mkdir(blockedDir, { recursive: true });
+    await fs.writeFile(path.join(blockedDir, 'secret.txt'), 'secret\n', 'utf8');
+    let readCalled = false;
+    try {
+      await withAIExclude(root, 'blocked-read-lines-dir/\n', async () => {
+        const res = await readLines(
+          'blocked-read-lines-dir/secret.txt',
+          {},
+          {
+            fsRead: async () => {
+              readCalled = true;
+              return 'secret\n';
+            },
+          },
+        );
+        assert.match(res.error, /blocked by \.aiexclude policy/);
+        assert.strictEqual(readCalled, false, 'Blocked files must not be read');
+      });
+    } finally {
+      await fs.rm(blockedDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('CLI prints numbered lines, notes empty selections, and exits 1 on errors', async () => {
+    const script = fileURLToPath(new URL('../scripts/read-lines.js', import.meta.url));
+
+    const head = await runCommand(process.execPath, [script, '.gemini/system.md', '--head', '2']);
+    assert.strictEqual(head.code, 0, head.stderr);
+    assert.match(head.stdout, /^1: # /);
+    assert.match(head.stdout, /\n2: /);
+
+    const json = await runCommand(process.execPath, [script, '.gemini/system.md', '--lines', '1:1', '--json']);
+    assert.strictEqual(json.code, 0, json.stderr);
+    const parsed = JSON.parse(json.stdout);
+    assert.strictEqual(parsed.startLine, 1);
+    assert.strictEqual(parsed.lines.length, 1);
+
+    const empty = await runCommand(process.execPath, [script, '.gemini/system.md', '-s', '999999']);
+    assert.strictEqual(empty.code, 0);
+    assert.match(empty.stderr, /no lines selected/);
+
+    const conflict = await runCommand(process.execPath, [script, '.gemini/system.md', '-n', '1', '-t', '1', '--json']);
+    assert.strictEqual(conflict.code, 1);
+    assert.match(JSON.parse(conflict.stdout).error, /cannot be combined/);
   });
 });
