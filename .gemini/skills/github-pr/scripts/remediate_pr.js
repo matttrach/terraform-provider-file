@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { getCurrentPRNumber, getOctokit, getRepoDetails } from './auth.js';
+import { getCurrentPRNumber, getOctokit, getRepoDetails, parsePrTarget } from './auth.js';
 import { hideResolvedCopilotReviews } from './hide_copilot_review.js';
 import { readComments } from './read_comments.js';
 import { replyComment } from './reply-comment.js';
@@ -155,7 +155,8 @@ export async function closeThread({ octokit, owner, repo, threadId, prNumber, me
  *   json?: boolean,
  *   close?: string,
  *   message?: string,
- *   help?: boolean
+ *   help?: boolean,
+ *   error?: string
  * }}
  */
 export function parseRemediateArgs(args = []) {
@@ -173,17 +174,27 @@ export function parseRemediateArgs(args = []) {
     } else if (a === '--json') {
       result.json = true;
     } else if (a === '--close' || a === '-c') {
-      if (i + 1 < args.length) {
-        result.close = args[++i];
+      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+        return { error: `Option '${a}' requires a thread ID value.` };
       }
+      result.close = args[++i];
     } else if (a.startsWith('--close=') || a.startsWith('-c=')) {
-      result.close = a.slice(a.indexOf('=') + 1);
-    } else if (a === '-m' || a === '--message') {
-      if (i + 1 < args.length) {
-        result.message = args[++i];
+      const val = a.slice(a.indexOf('=') + 1);
+      if (!val || val.startsWith('-')) {
+        return { error: `Option '${a.slice(0, a.indexOf('='))}' requires a thread ID value.` };
       }
+      result.close = val;
+    } else if (a === '-m' || a === '--message') {
+      if (i + 1 >= args.length) {
+        return { error: `Option '${a}' requires a value.` };
+      }
+      result.message = args[++i];
     } else if (a.startsWith('-m=') || a.startsWith('--message=')) {
-      result.message = a.slice(a.indexOf('=') + 1);
+      const val = a.slice(a.indexOf('=') + 1);
+      if (!val) {
+        return { error: `Option '${a.slice(0, a.indexOf('='))}' requires a value.` };
+      }
+      result.message = val;
     } else if (!a.startsWith('-')) {
       if (result.prTarget === 'current') {
         result.prTarget = a;
@@ -224,16 +235,16 @@ async function main() {
     process.exit(0);
   }
 
+  if (parsed.error) {
+    console.error(`❌ ${parsed.error}`);
+    process.exit(1);
+  }
+
   try {
+    const explicitPr = parsePrTarget(parsed.prTarget);
     const octokit = await getOctokit();
     const repoDetails = await getRepoDetails();
-    let resolvedPr;
-    const targetNum = parseInt(parsed.prTarget, 10);
-    if (!Number.isNaN(targetNum) && parsed.prTarget !== 'current') {
-      resolvedPr = targetNum;
-    } else {
-      resolvedPr = await getCurrentPRNumber(octokit, repoDetails);
-    }
+    const resolvedPr = explicitPr ?? (await getCurrentPRNumber(octokit, repoDetails));
 
     if (!resolvedPr) {
       throw new Error(`Unable to determine PR number for target '${parsed.prTarget}'.`);

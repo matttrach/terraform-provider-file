@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { getCurrentBranch, getCurrentPRNumber, getRepoDetails, sys } from '../scripts/auth.js';
+import { getCurrentBranch, getCurrentPRNumber, getRepoDetails, parsePrTarget, sys } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
 import { findPR } from '../scripts/find_pr.js';
 import {
@@ -2187,6 +2187,42 @@ test('github-pr skill - parseCreateArgs unit tests', async (t) => {
       json: false,
     });
   });
+
+  await t.test('returns an error when a value option is missing its value', () => {
+    assert.deepStrictEqual(parseCreateArgs(['-t']), { error: "Option '-t' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['--body']), { error: "Option '--body' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['--head=']), { error: "Option '--head' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['--title=']), { error: "Option '--title' requires a value." });
+  });
+
+  await t.test('rejects option-like values for title, repo, head, and base', () => {
+    assert.deepStrictEqual(parseCreateArgs(['--repo', '--draft']), { error: "Option '--repo' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['-r', '-d']), { error: "Option '-r' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['--head', '--json']), { error: "Option '--head' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['--base=-x']), { error: "Option '--base' requires a value." });
+    assert.deepStrictEqual(parseCreateArgs(['-t', '--draft']), { error: "Option '-t' requires a value." });
+  });
+
+  await t.test('accepts dash-prefixed and explicitly empty body values', () => {
+    assert.deepStrictEqual(parseCreateArgs(['-t', 'docs: list', '-b', '- item one']), {
+      title: 'docs: list',
+      body: '- item one',
+      draft: false,
+      json: false,
+    });
+    assert.deepStrictEqual(parseCreateArgs(['-t', 'docs: empty', '-b', '']), {
+      title: 'docs: empty',
+      body: '',
+      draft: false,
+      json: false,
+    });
+    assert.deepStrictEqual(parseCreateArgs(['-t', 'docs: empty', '--body=']), {
+      title: 'docs: empty',
+      body: '',
+      draft: false,
+      json: false,
+    });
+  });
 });
 
 test('github-pr skill - createPR unit tests', async (t) => {
@@ -2426,6 +2462,23 @@ test('github-pr skill - remediate_pr unit tests', async (t) => {
     });
   });
 
+  await t.test('parseRemediateArgs returns an error for missing or option-like values', () => {
+    assert.deepStrictEqual(parseRemediateArgs(['--close']), { error: "Option '--close' requires a thread ID value." });
+    assert.deepStrictEqual(parseRemediateArgs(['-c', '--json']), { error: "Option '-c' requires a thread ID value." });
+    assert.deepStrictEqual(parseRemediateArgs(['--close=']), { error: "Option '--close' requires a thread ID value." });
+    assert.deepStrictEqual(parseRemediateArgs(['-c=-m']), { error: "Option '-c' requires a thread ID value." });
+    assert.deepStrictEqual(parseRemediateArgs(['--close', 'PRRT_1', '-m']), { error: "Option '-m' requires a value." });
+    assert.deepStrictEqual(parseRemediateArgs(['--message=']), { error: "Option '--message' requires a value." });
+  });
+
+  await t.test('parseRemediateArgs accepts dash-prefixed message values', () => {
+    assert.deepStrictEqual(parseRemediateArgs(['-c', 'PRRT_1', '-m', '- fixed in abc123']), {
+      prTarget: 'current',
+      close: 'PRRT_1',
+      message: '- fixed in abc123',
+    });
+  });
+
   await t.test('closeThread throws when threadId or message is missing', async () => {
     await assert.rejects(async () => closeThread({ threadId: '', message: 'test' }), /Thread ID is required/);
     await assert.rejects(async () => closeThread({ threadId: 'T1', message: '   ' }), /Reply message is required/);
@@ -2634,4 +2687,46 @@ test('github-pr skill - hide_copilot_review unit tests', async (t) => {
     assert.strictEqual(res.skippedReviews.length, 1);
     assert.strictEqual(minimizedIds.length, 0);
   });
+});
+
+test('github-pr skill - parsePrTarget unit tests', async (t) => {
+  await t.test('returns null for the current PR', () => {
+    assert.strictEqual(parsePrTarget(undefined), null);
+    assert.strictEqual(parsePrTarget(null), null);
+    assert.strictEqual(parsePrTarget(''), null);
+    assert.strictEqual(parsePrTarget('current'), null);
+    assert.strictEqual(parsePrTarget('  current  '), null);
+  });
+
+  await t.test('returns the number for valid PR targets', () => {
+    assert.strictEqual(parsePrTarget('458'), 458);
+    assert.strictEqual(parsePrTarget('#458'), 458);
+    assert.strictEqual(parsePrTarget(' 458 '), 458);
+    assert.strictEqual(parsePrTarget(458), 458);
+  });
+
+  await t.test('throws for malformed PR targets', () => {
+    for (const bad of ['123abc', 'abc', '0', '007', '-5', '1.5', '#', '99999999999999999999', 0, -1, 1.5, NaN]) {
+      assert.throws(() => parsePrTarget(bad), /Invalid PR target/, `expected ${String(bad)} to be rejected`);
+    }
+  });
+
+  await t.test(
+    'hideResolvedCopilotReviews rejects malformed or missing PR numbers before calling the API',
+    async () => {
+      const octokit = {
+        graphql: async () => {
+          throw new Error('graphql should not be called');
+        },
+      };
+      await assert.rejects(
+        () => hideResolvedCopilotReviews({ octokit, owner: 'o', repo: 'r', prNumber: '12abc' }),
+        /Invalid PR target/,
+      );
+      await assert.rejects(
+        () => hideResolvedCopilotReviews({ octokit, owner: 'o', repo: 'r', prNumber: 'current' }),
+        /A PR number is required/,
+      );
+    },
+  );
 });

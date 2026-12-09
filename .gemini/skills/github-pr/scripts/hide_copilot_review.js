@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { getCurrentPRNumber, getOctokit, getRepoDetails } from './auth.js';
+import { getCurrentPRNumber, getOctokit, getRepoDetails, parsePrTarget } from './auth.js';
 
 export const MINIMIZE_COMMENT_MUTATION = `
 mutation MinimizeComment($input: MinimizeCommentInput!) {
@@ -138,7 +138,10 @@ export async function hideResolvedCopilotReviews({
   classifier = 'RESOLVED',
   dryRun = false,
 }) {
-  const numericPr = typeof prNumber === 'string' ? parseInt(prNumber.replace(/^#/, ''), 10) : prNumber;
+  const numericPr = parsePrTarget(prNumber);
+  if (numericPr === null) {
+    throw new Error('A PR number is required to hide Copilot reviews.');
+  }
 
   // 1. Paginate all review threads
   const allThreads = [];
@@ -299,16 +302,11 @@ async function main() {
   }
 
   try {
+    const explicitPr = parsePrTarget(parsed.prTarget);
     const octokit = await getOctokit();
     const repoDetails = await getRepoDetails();
 
-    let resolvedPr;
-    const targetNum = parseInt(parsed.prTarget, 10);
-    if (!Number.isNaN(targetNum) && parsed.prTarget !== 'current') {
-      resolvedPr = targetNum;
-    } else {
-      resolvedPr = await getCurrentPRNumber(octokit, repoDetails);
-    }
+    const resolvedPr = explicitPr ?? (await getCurrentPRNumber(octokit, repoDetails));
 
     if (!resolvedPr) {
       throw new Error(`Unable to determine PR number for target '${parsed.prTarget}'.`);

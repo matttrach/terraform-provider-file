@@ -85,6 +85,19 @@ export async function createPR({
 }
 
 /**
+ * Value-taking options accepted by create_pr.js.
+ * allowDash permits values that start with '-' (markdown bodies often start with '- ').
+ * allowEmpty permits an explicitly empty value.
+ */
+const CREATE_VALUE_OPTIONS = [
+  { names: ['-t', '--title'], key: 'title', allowDash: false, allowEmpty: false },
+  { names: ['-b', '--body', '-m', '--message'], key: 'body', allowDash: true, allowEmpty: true },
+  { names: ['--head'], key: 'head', allowDash: false, allowEmpty: false },
+  { names: ['--base'], key: 'base', allowDash: false, allowEmpty: false },
+  { names: ['-r', '--repo'], key: 'repo', allowDash: false, allowEmpty: false },
+];
+
+/**
  * Parses CLI arguments for create_pr.js.
  * @param {Array<string>} args
  * @returns {{
@@ -94,7 +107,8 @@ export async function createPR({
  *   base?: string,
  *   repo?: string,
  *   draft?: boolean,
- *   json?: boolean
+ *   json?: boolean,
+ *   error?: string
  * }}
  */
 export function parseCreateArgs(args) {
@@ -111,37 +125,23 @@ export function parseCreateArgs(args) {
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    const eq = a.startsWith('-') ? a.indexOf('=') : -1;
+    const name = eq > 0 ? a.slice(0, eq) : a;
+    const opt = CREATE_VALUE_OPTIONS.find((o) => o.names.includes(name));
 
-    if (a === '-t' || a === '--title') {
-      if (i + 1 < args.length) {
-        result.title = args[++i];
+    if (opt) {
+      let val;
+      if (eq > 0) {
+        val = a.slice(eq + 1);
+      } else if (i + 1 < args.length) {
+        val = args[++i];
+      } else {
+        return { error: `Option '${name}' requires a value.` };
       }
-    } else if (a.startsWith('-t=') || a.startsWith('--title=')) {
-      result.title = a.slice(a.indexOf('=') + 1);
-    } else if (a === '-b' || a === '--body' || a === '-m' || a === '--message') {
-      if (i + 1 < args.length) {
-        result.body = args[++i];
+      if ((!val && !opt.allowEmpty) || (!opt.allowDash && val.startsWith('-'))) {
+        return { error: `Option '${name}' requires a value.` };
       }
-    } else if (a.startsWith('-b=') || a.startsWith('--body=') || a.startsWith('-m=') || a.startsWith('--message=')) {
-      result.body = a.slice(a.indexOf('=') + 1);
-    } else if (a === '--head') {
-      if (i + 1 < args.length) {
-        result.head = args[++i];
-      }
-    } else if (a.startsWith('--head=')) {
-      result.head = a.slice(a.indexOf('=') + 1);
-    } else if (a === '--base') {
-      if (i + 1 < args.length) {
-        result.base = args[++i];
-      }
-    } else if (a.startsWith('--base=')) {
-      result.base = a.slice(a.indexOf('=') + 1);
-    } else if (a === '-r' || a === '--repo') {
-      if (i + 1 < args.length) {
-        result.repo = args[++i];
-      }
-    } else if (a.startsWith('-r=') || a.startsWith('--repo=')) {
-      result.repo = a.slice(a.indexOf('=') + 1);
+      result[opt.key] = val;
     } else if (a === '-d' || a === '--draft') {
       result.draft = true;
     } else if (a === '--json') {
@@ -196,6 +196,10 @@ async function main() {
   }
 
   const parsed = parseCreateArgs(args);
+  if (parsed.error) {
+    console.error(`❌ ${parsed.error}`);
+    process.exit(1);
+  }
 
   try {
     const octokit = await getOctokit();
