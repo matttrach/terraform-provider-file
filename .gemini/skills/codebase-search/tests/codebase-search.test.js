@@ -802,6 +802,17 @@ test('codebase-search skill - find-files.js', async (t) => {
     );
     assert.ok(!captured.includes('*test*'));
     assert.deepStrictEqual(res.files, ['pkg/b_test.go']);
+
+    // type all: rg gets only the extension globs, and the glob is applied to files with the directories
+    const resAll = await findFiles(
+      { pattern: '*test*', extensions: ['go'], type: 'all', limit: 10000, maxBytes: 10000000 },
+      { runCmd: mockRunCmd, searchBinary: 'rg' },
+    );
+    assert.ok(!captured.includes('*test*'));
+    assert.ok(resAll.files.includes('pkg/b_test.go'));
+    for (const excluded of ['a.go', 'c_test.md', 'd.md']) {
+      assert.ok(!resAll.files.includes(excluded), excluded);
+    }
   });
 
   await t.test('findFiles passes -- before the search path', async () => {

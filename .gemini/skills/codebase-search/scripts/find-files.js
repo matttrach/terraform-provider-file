@@ -518,6 +518,7 @@ export async function findFiles(
 
   // Handle explicit glob patterns directly via rga. rg ORs multiple -g include globs, so when
   // extension globs are present the pattern is applied afterwards to get their intersection.
+  // For type dir/all the pattern never goes to rg; it is applied below to files and directories together.
   const hasGlobPattern = Boolean(options.pattern) && /[*?[\]]/.test(options.pattern);
   const isFileType = !options.type || options.type === 'file';
   const filterGlobInJs = hasGlobPattern && isFileType && options.extensions?.length > 0;
