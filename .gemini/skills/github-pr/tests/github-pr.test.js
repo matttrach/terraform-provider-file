@@ -1460,6 +1460,22 @@ test('github-pr skill - parseReplyArgs unit tests', async (t) => {
     });
   });
 
+  await t.test("reads two leading numbers as '<pr> <comment_id>', so a trailing '#N' stays in the body", () => {
+    // A body ending in an issue reference is common; reading '#470' as the PR would misroute the reply
+    assert.deepStrictEqual(parseReplyArgs(['469', '3012345678', 'Fixed', 'in', '#470']), {
+      prNumber: 469,
+      commentId: 3012345678,
+      body: 'Fixed in #470',
+    });
+    assert.deepStrictEqual(parseReplyArgs(['100', '200', '#5']), { prNumber: 100, commentId: 200, body: '#5' });
+    // '-p' removes the ambiguity
+    assert.deepStrictEqual(parseReplyArgs(['100', '-m', '200', '-p', '5']), {
+      prNumber: 5,
+      commentId: 100,
+      body: '200',
+    });
+  });
+
   await t.test('keeps a trailing bare number in the body instead of treating it as the PR', () => {
     const parsed = parseReplyArgs(['3012345678', 'Fixed', 'in', 'PR', '42']);
     assert.deepStrictEqual(parsed, {

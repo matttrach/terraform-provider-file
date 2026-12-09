@@ -142,7 +142,7 @@ Unknown flags (e.g. `--unresolved-only`) and more than one PR target are rejecte
   node ./scripts/reply-comment.js [pr_number_or_current] <comment_id_or_thread_id> [-m "Your reply text"]
   ```
 
-  A PR given after the body must be written as `#123`, a PR URL, or `current`, or passed with `-p`. A trailing bare number stays in the body, so `reply-comment.js 3012345678 Fixed in PR 42` posts "Fixed in PR 42". Without a PR target, the script looks up the PR that owns the comment before falling back to the current branch PR. An explicit `-p` target that cannot be resolved is an error.
+  A PR given after the body must be written as `#123`, a PR URL, or `current`, or passed with `-p`. A trailing bare number stays in the body, so `reply-comment.js 3012345678 Fixed in PR 42` posts "Fixed in PR 42". When the first two arguments are both numbers, they are read as `<pr> <comment_id>` and a trailing `#N` stays in the body, so `reply-comment.js 469 3012345678 Fixed in #470` replies on PR 469. Use `-p` when the body itself is a number. Without a PR target, the script looks up the PR that owns the comment before falling back to the current branch PR. An explicit `-p` target that cannot be resolved is an error.
 
 - **Add general PR comment or reply via respond_comment**:
   - Add general conversation comment:
