@@ -103,6 +103,8 @@ async function main() {
 
   // 1. Clean up stale directories
   await cleanDir(tmpDir);
+  // .gemini/tmp is gitignored and may not exist on a fresh checkout
+  await fs.mkdir(path.dirname(tmpDir), { recursive: true });
 
   try {
     // 2. Clone the repository single branch/tag
