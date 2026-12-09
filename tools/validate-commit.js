@@ -127,6 +127,8 @@ export async function checkSpelling(message, repoRoot = REPO_ROOT) {
     );
 
     if (child.stdin) {
+      // cspell can exit before reading all input; its exit status is reported instead of EPIPE.
+      child.stdin.on('error', () => {});
       child.stdin.end(message);
     }
   });
