@@ -1906,6 +1906,14 @@ test('github-pr skill - parseRespondArgs unit tests', async (t) => {
     assert.strictEqual(parseRespondArgs(['#10', 'general', 'hi']).prTarget, '#10');
   });
 
+  await t.test("sets pinCurrent only for an explicit '-p current'", () => {
+    assert.strictEqual(parseRespondArgs(['-p', 'current', 'PRRT_abc', 'Thanks']).pinCurrent, true);
+    assert.strictEqual(parseRespondArgs(['--pr', 'current', '-m', 'Thanks']).pinCurrent, true);
+    assert.strictEqual(parseRespondArgs(['current', 'PRRT_abc', 'Thanks']).pinCurrent, undefined);
+    assert.strictEqual(parseRespondArgs(['PRRT_abc', 'Thanks']).pinCurrent, undefined);
+    assert.strictEqual(parseRespondArgs(['-p', '42', 'general', 'hi']).pinCurrent, undefined);
+  });
+
   await t.test('returns empty object when args is empty', () => {
     assert.deepStrictEqual(parseRespondArgs([]), {});
     assert.deepStrictEqual(parseRespondArgs(), {});

@@ -55,12 +55,22 @@ export async function respondComment({ octokit, owner, repo, prNumber, commentId
  * Unknown options and options without a value return `{ error }`.
  * @param {Array<string>} args
  * A PR number that is not positive (e.g. '#0' or '-p 0') is an error.
- * @returns {{prTarget?: string, commentId?: string|number, body?: string, error?: string}}
+ * `-p current` sets `pinCurrent`: the current branch must have an open PR, even for a thread reply.
+ * A positional or default 'current' lets a PRRT_ thread reply proceed without a PR.
+ * @returns {{prTarget?: string, commentId?: string|number, body?: string, pinCurrent?: boolean, error?: string}}
  */
 export function parseRespondArgs(args) {
   const parsed = parseRespondArgsLoose(args);
-  if (!parsed.error && /^#?0+$/.test(String(parsed.prTarget ?? '').trim())) {
+  if (parsed.error) {
+    return parsed;
+  }
+  if (/^#?0+$/.test(String(parsed.prTarget ?? '').trim())) {
     return { error: 'The PR number must be a positive integer.' };
+  }
+  // Same lookup the loose parser uses for -p/--pr, so both agree on which argument is the target
+  const prIndex = (args || []).findIndex((a) => a === '-p' || a === '--pr');
+  if (prIndex !== -1 && String(args[prIndex + 1]).trim() === 'current') {
+    parsed.pinCurrent = true;
   }
   return parsed;
 }
@@ -222,7 +232,8 @@ Arguments:
   body                         Comment body text
 
 Options:
-  -p, --pr <pr_target>         Target PR number, URL, branch, or 'current' (unambiguous)
+  -p, --pr <pr_target>         Target PR number, URL, branch, or 'current' (unambiguous; '-p current'
+                               requires an open PR for the current branch, even for a thread reply)
   -m, --body <text>            Specify comment body explicitly
   -h, --help                   Show this help message
 
@@ -244,7 +255,7 @@ async function main() {
     process.exit(0);
   }
 
-  const { prTarget, commentId, body, error: parseError } = parseRespondArgs(args);
+  const { prTarget, commentId, body, pinCurrent, error: parseError } = parseRespondArgs(args);
 
   if (parseError) {
     console.error(`❌ Error: ${parseError}`);
@@ -269,8 +280,9 @@ async function main() {
     });
     prNumber = pr.number;
   } catch (err) {
-    // A thread reply does not need a PR number, but an explicit PR target that fails to resolve is an error
-    if (!String(commentId).startsWith('PRRT_') || prTarget !== 'current') {
+    // A thread reply does not need a PR number, but an explicit PR target (including '-p current')
+    // that fails to resolve is an error
+    if (pinCurrent || !String(commentId).startsWith('PRRT_') || prTarget !== 'current') {
       console.error(`❌ Error: ${err.message}`);
       process.exit(1);
     }
