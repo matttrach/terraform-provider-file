@@ -2521,6 +2521,30 @@ test('github-pr skill - remediate_pr unit tests', async (t) => {
     assert.deepStrictEqual(parseRemediateArgs(['458', '--force']), { error: "Unknown option '--force'." });
   });
 
+  await t.test('parseRemediateArgs rejects empty or blank separated values', () => {
+    assert.deepStrictEqual(parseRemediateArgs(['--close', '', '-m', 'x']), {
+      error: "Option '--close' requires a thread ID value.",
+    });
+    assert.deepStrictEqual(parseRemediateArgs(['-c', 'PRRT_1', '--message', '']), {
+      error: "Option '--message' requires a value.",
+    });
+    assert.deepStrictEqual(parseRemediateArgs(['-c', 'PRRT_1', '-m', '   ']), {
+      error: "Option '-m' requires a value.",
+    });
+    assert.deepStrictEqual(parseRemediateArgs(['-c=  ', '-m', 'x']), {
+      error: "Option '-c' requires a thread ID value.",
+    });
+  });
+
+  await t.test('parseRemediateArgs requires --close and --message together', () => {
+    assert.deepStrictEqual(parseRemediateArgs(['--close', 'PRRT_1']), {
+      error: 'Option --close requires -m/--message to specify the resolution explanation.',
+    });
+    assert.deepStrictEqual(parseRemediateArgs(['458', '-m', 'Fixed']), {
+      error: 'Option -m/--message is only valid together with --close.',
+    });
+  });
+
   await t.test('parseRemediateArgs rejects extra positional arguments', () => {
     assert.deepStrictEqual(parseRemediateArgs(['458', '123abc']), {
       error: "Unexpected extra argument '123abc'. Only one PR target is allowed.",

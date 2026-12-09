@@ -175,24 +175,28 @@ export function parseRemediateArgs(args = []) {
     } else if (a === '--json') {
       result.json = true;
     } else if (a === '--close' || a === '-c') {
-      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+      const val = args[i + 1];
+      if (val === undefined || !val.trim() || val.startsWith('-')) {
         return { error: `Option '${a}' requires a thread ID value.` };
       }
-      result.close = args[++i];
+      result.close = val;
+      i++;
     } else if (a.startsWith('--close=') || a.startsWith('-c=')) {
       const val = a.slice(a.indexOf('=') + 1);
-      if (!val || val.startsWith('-')) {
+      if (!val.trim() || val.startsWith('-')) {
         return { error: `Option '${a.slice(0, a.indexOf('='))}' requires a thread ID value.` };
       }
       result.close = val;
     } else if (a === '-m' || a === '--message') {
-      if (i + 1 >= args.length || isOptionLike(args[i + 1])) {
+      const val = args[i + 1];
+      if (val === undefined || !val.trim() || isOptionLike(val)) {
         return { error: `Option '${a}' requires a value.` };
       }
-      result.message = args[++i];
+      result.message = val;
+      i++;
     } else if (a.startsWith('-m=') || a.startsWith('--message=')) {
       const val = a.slice(a.indexOf('=') + 1);
-      if (!val || isOptionLike(val)) {
+      if (!val.trim() || isOptionLike(val)) {
         return { error: `Option '${a.slice(0, a.indexOf('='))}' requires a value.` };
       }
       result.message = val;
@@ -204,6 +208,13 @@ export function parseRemediateArgs(args = []) {
       targetSeen = true;
       result.prTarget = a;
     }
+  }
+
+  if (result.close !== undefined && result.message === undefined) {
+    return { error: 'Option --close requires -m/--message to specify the resolution explanation.' };
+  }
+  if (result.message !== undefined && result.close === undefined) {
+    return { error: 'Option -m/--message is only valid together with --close.' };
   }
 
   return result;
