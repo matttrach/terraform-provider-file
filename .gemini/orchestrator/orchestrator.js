@@ -20,6 +20,7 @@ import { flushLogs, initializeAgentRunner, isAbortError, runAgentSession } from 
 import { stripDiffMetadata, validateMessage } from './lib/git-release.js';
 import { getPRComments } from './lib/github-context.js';
 import { DEFAULT_QA_COMMANDS, runQAPipeline } from './lib/qa-runner.js';
+import { isMainModule } from './lib/is-main-module.js';
 import { DEFAULT_IMPLEMENTER_INSTRUCTIONS, captureGitState, runReviewRalphLoop } from './lib/ralph-loop.js';
 import { exists, getRepoRoot, loadAgentInstructions, savePlanFromJSON, validateAgentOutput } from './lib/utils.js';
 
@@ -161,9 +162,11 @@ export async function stageReviewedFiles(root, files, { git = simpleGit(root) } 
  * @param {string} commitMessage
  * @param {string} [targetRepoRoot]
  * @param {Array<string>} [filesToStage] - Specific files to stage (defaults to all modified and untracked files)
+ * @param {{gpgSign?: boolean}} [options] - Commits are signed by default; `gpgSign: false`
+ *   passes --no-gpg-sign explicitly
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null) {
+export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage = null, { gpgSign = true } = {}) {
   const root = targetRepoRoot || (await getRepoRoot());
 
   if (Array.isArray(filesToStage) && filesToStage.length === 0) {
@@ -173,7 +176,7 @@ export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage
   if (filesToStage) {
     const git = simpleGit(root);
     await stageReviewedFiles(root, filesToStage, { git });
-    const summary = await createCommit({ git, message: commitMessage, files: filesToStage });
+    const summary = await createCommit({ git, message: commitMessage, files: filesToStage, gpgSign });
     return {
       stdout: `✅ Commit successfully created on branch '${summary.branch}'! (${summary.commit})\n`,
       stderr: '',
@@ -187,7 +190,11 @@ export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage
     timeout: 60000,
   });
   const commitScript = path.join(root, '.gemini/skills/git/scripts/commit.js');
-  const { stdout, stderr } = await execFileAsync(process.execPath, [commitScript, '-m', commitMessage], {
+  const commitArgs = [commitScript, '-m', commitMessage];
+  if (!gpgSign) {
+    commitArgs.push('--no-gpg-sign');
+  }
+  const { stdout, stderr } = await execFileAsync(process.execPath, commitArgs, {
     cwd: root,
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
@@ -407,71 +414,77 @@ export function parseOrchestratorArgs(args = []) {
 
 let isShuttingDown = false;
 
-// Prevent unhandled AbortError from crashing Node process when SDK streams abort
-process.on('uncaughtException', (err, origin) => {
-  if (isAbortError(err)) {
-    return;
-  }
-  if (isShuttingDown) {
-    return;
-  }
-  isShuttingDown = true;
-  console.error(`❌ Uncaught exception (${origin}):`, err);
-  try {
-    if (rl) {
-      rl.close();
+/**
+ * Installs the orchestrator's crash and SIGINT handlers. Called only when this module is the
+ * process entry point, so importing it (e.g. from tests) does not change process-wide behavior.
+ */
+function registerProcessHandlers() {
+  // Prevent unhandled AbortError from crashing Node process when SDK streams abort
+  process.on('uncaughtException', (err, origin) => {
+    if (isAbortError(err)) {
+      return;
     }
-  } catch (closeErr) {
-    console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
-  }
+    if (isShuttingDown) {
+      return;
+    }
+    isShuttingDown = true;
+    console.error(`❌ Uncaught exception (${origin}):`, err);
+    try {
+      if (rl) {
+        rl.close();
+      }
+    } catch (closeErr) {
+      console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
+    }
 
-  try {
-    flushLogs()
-      .catch((cleanupErr) => {
-        console.debug(`[DEBUG] Error during uncaughtException cleanup: ${cleanupErr?.message || cleanupErr}`);
-      })
-      .finally(() => {
+    try {
+      flushLogs()
+        .catch((cleanupErr) => {
+          console.debug(`[DEBUG] Error during uncaughtException cleanup: ${cleanupErr?.message || cleanupErr}`);
+        })
+        .finally(() => {
+          process.exit(1);
+        });
+      const forceExitTimer = setTimeout(() => {
         process.exit(1);
-      });
-    const forceExitTimer = setTimeout(() => {
+      }, 2000);
+      forceExitTimer.unref();
+    } catch {
       process.exit(1);
-    }, 2000);
-    forceExitTimer.unref();
-  } catch {
-    process.exit(1);
-  }
-});
-
-process.on('SIGINT', () => {
-  if (isShuttingDown) {
-    process.exit(130);
-  }
-  isShuttingDown = true;
-  console.error('\n❌ Process interrupted by user (SIGINT).');
-  try {
-    if (rl) {
-      rl.close();
     }
-  } catch (closeErr) {
-    console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
-  }
+  });
 
-  try {
-    flushLogs()
-      .catch((cleanupErr) => {
-        console.debug(`[DEBUG] Error during SIGINT cleanup: ${cleanupErr?.message || cleanupErr}`);
-      })
-      .finally(() => {
-        process.exit(130);
-      });
-    const forceExitTimer = setTimeout(() => {
+  process.on('SIGINT', () => {
+    if (isShuttingDown) {
       process.exit(130);
-    }, 2000);
-    forceExitTimer.unref();
-  } catch {
-    process.exit(130);
-  }
-});
+    }
+    isShuttingDown = true;
+    console.error('\n❌ Process interrupted by user (SIGINT).');
+    try {
+      if (rl) {
+        rl.close();
+      }
+    } catch (closeErr) {
+      console.debug(`[DEBUG] Error closing readline interface: ${closeErr?.message || closeErr}`);
+    }
+
+    try {
+      flushLogs()
+        .catch((cleanupErr) => {
+          console.debug(`[DEBUG] Error during SIGINT cleanup: ${cleanupErr?.message || cleanupErr}`);
+        })
+        .finally(() => {
+          process.exit(130);
+        });
+      const forceExitTimer = setTimeout(() => {
+        process.exit(130);
+      }, 2000);
+      forceExitTimer.unref();
+    } catch {
+      process.exit(130);
+    }
+  });
+}
 
 const USE_CASES = {
   1: { name: 'Bugfix', desc: 'Address a problem the user is facing' },
@@ -1316,7 +1329,7 @@ ${activePlanContent}
       }
 
       // Programmatically validate message
-      const validation = await validateMessage(candidateMsg);
+      const validation = await validateMessage(candidateMsg, { repoRoot, files: reviewedPaths });
       if (!validation.valid) {
         console.error(`❌ Error: ${validation.reason}`);
         console.log('Please adjust your commit type or description according to conventional commit guidelines.');
@@ -1348,7 +1361,8 @@ ${activePlanContent}
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
+  registerProcessHandlers();
   main()
     .catch((err) => {
       if (isShuttingDown) {

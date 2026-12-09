@@ -1,10 +1,18 @@
 import assert from 'node:assert';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
   checkSpelling,
   DEFAULT_PRODUCT_ROOTS,
   fileAffectsProduct,
   getProductRoots,
+  readCommitFiles,
+  resolveAffectsProduct,
   validateCommit,
   validateCommitMessage,
   validateCommitTitle,
@@ -168,4 +176,98 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
     assert.strictEqual(res.valid, false);
     assert.match(res.reason, /spelling errors/i);
   });
+});
+
+test('tools/validate-commit.js - commit file list (COMMIT_FILES_FILE)', async (t) => {
+  const execFileAsync = promisify(execFile);
+  const script = path.join(path.dirname(fileURLToPath(import.meta.url)), 'validate-commit.js');
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'validate-commit-'));
+  const writeList = async (name, files) => {
+    const file = path.join(tmp, name);
+    await fs.writeFile(file, files.map((f) => `${f}\0`).join(''));
+    return file;
+  };
+  const run = (env, args = []) =>
+    execFileAsync(process.execPath, [script, ...args], { env: { ...process.env, ...env } }).then(
+      (r) => ({ code: 0, ...r }),
+      (err) => ({ code: err.code, stdout: err.stdout, stderr: err.stderr }),
+    );
+
+  try {
+    await t.test('readCommitFiles splits a NUL-separated list, keeping unusual names', async () => {
+      const file = await writeList('unusual', ['internal/a.go', 'docs/a b.md', 'docs/line\nbreak.md']);
+      assert.deepStrictEqual(await readCommitFiles(file), ['internal/a.go', 'docs/a b.md', 'docs/line\nbreak.md']);
+      await fs.writeFile(path.join(tmp, 'empty'), '');
+      assert.deepStrictEqual(await readCommitFiles(path.join(tmp, 'empty')), []);
+    });
+
+    await t.test('resolveAffectsProduct prefers the file list over the explicit flags', () => {
+      const roots = ['internal/'];
+      assert.strictEqual(resolveAffectsProduct({ files: ['internal/a.go'], explicit: false, roots }), true);
+      assert.strictEqual(resolveAffectsProduct({ files: ['docs/a.md'], explicit: true, roots }), false);
+      assert.strictEqual(resolveAffectsProduct({ files: [], explicit: true, roots }), false);
+      assert.strictEqual(resolveAffectsProduct({ files: null, explicit: true, roots }), true);
+      assert.strictEqual(resolveAffectsProduct({ files: null, explicit: null, roots }), null);
+    });
+
+    await t.test('CLI computes product impact from COMMIT_FILES_FILE and ignores the flags', async () => {
+      const product = await writeList('product', ['internal/provider/a.go']);
+      const docs = await writeList('docs', ['docs/a.md']);
+      const ok = await run({ COMMIT_MSG: 'feat: add a thing', COMMIT_FILES_FILE: product }, ['--no-affects-product']);
+      assert.strictEqual(ok.code, 0, ok.stderr);
+      const bad = await run({ COMMIT_MSG: 'feat: add a thing', COMMIT_FILES_FILE: docs }, ['--affects-product']);
+      assert.strictEqual(bad.code, 1);
+      assert.match(bad.stderr, /Non-product change/);
+      const flag = await run({ COMMIT_MSG: 'feat: add a thing' }, ['--files-from', docs]);
+      assert.strictEqual(flag.code, 1);
+    });
+
+    await t.test('CLI rejects a value option given without a value', async () => {
+      for (const opt of ['--files-from', '-m', '--range', '--base']) {
+        const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: '' }, [opt]);
+        assert.strictEqual(res.code, 1, opt);
+        assert.match(res.stderr, new RegExp(`Option '${opt}' requires a value`));
+      }
+      for (const opt of ['--files-from', '--message', '-m', '--range', '--base', '-b']) {
+        const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: '' }, [`${opt}=`]);
+        assert.strictEqual(res.code, 1, `${opt}=`);
+        assert.match(res.stderr, new RegExp(`Option '${opt}' requires a value`));
+      }
+      // The next option is never consumed as the value
+      for (const opt of ['--files-from', '-m', '--range', '-b']) {
+        const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: '' }, [opt, '--affects-product']);
+        assert.strictEqual(res.code, 1, `${opt} --affects-product`);
+        assert.match(res.stderr, new RegExp(`Option '${opt}' requires a value`));
+      }
+    });
+
+    await t.test("the repository's make lint-commit target validates directly, without recursing", async () => {
+      // commit.js runs this exact target; the target runs this script, which must not call make again
+      const docs = await writeList('make-docs', ['docs/a.md']);
+      const make = (msg) =>
+        execFileAsync('make', ['-s', 'lint-commit', `COMMIT_FILES_FILE=${docs}`], {
+          cwd: path.dirname(path.dirname(script)),
+          env: { ...process.env, COMMIT_MSG: msg },
+          timeout: 60000,
+        }).then(
+          (r) => ({ code: 0, ...r }),
+          (err) => ({ code: err.code, killed: err.killed, stdout: err.stdout, stderr: err.stderr }),
+        );
+      const ok = await make('dev: add a thing');
+      assert.strictEqual(ok.code, 0, ok.stderr);
+      assert.match(ok.stdout, /Commit message is valid/);
+      const bad = await make('feat: add a thing');
+      assert.strictEqual(bad.killed, false);
+      assert.notStrictEqual(bad.code, 0);
+      assert.match(bad.stderr, /Non-product change/);
+    });
+
+    await t.test('CLI fails clearly when the file list cannot be read', async () => {
+      const res = await run({ COMMIT_MSG: 'dev: x', COMMIT_FILES_FILE: path.join(tmp, 'missing') });
+      assert.strictEqual(res.code, 1);
+      assert.match(res.stderr, /Failed to read the commit file list/);
+    });
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });

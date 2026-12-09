@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { PREFERRED_DEFAULT_BRANCHES } from './create-branch.js';
+import { isMainModule } from './is-main-module.js';
 
 /**
  * Gets diff between current branch and base branch (main/master).
@@ -145,6 +146,9 @@ export function parseBranchChangesArgs(args = []) {
       }
     } else if (arg.startsWith('-b=') || arg.startsWith('--base=')) {
       baseBranch = arg.slice(arg.indexOf('=') + 1);
+      if (!baseBranch) {
+        throw new Error(`Flag '${arg.slice(0, arg.indexOf('='))}' requires a value.`);
+      }
     } else if (!baseBranch && !arg.startsWith('-')) {
       if (
         PREFERRED_DEFAULT_BRANCHES.includes(arg) ||
@@ -205,6 +209,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
   main();
 }

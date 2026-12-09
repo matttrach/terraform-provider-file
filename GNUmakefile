@@ -21,6 +21,7 @@ lint-scripts:
 export COMMIT_MSG
 export COMMIT_RANGE
 export COMMIT_BASE
+export COMMIT_FILES_FILE
 
 lint-format:
 	npx --no-install --prefix .gemini prettier --check .

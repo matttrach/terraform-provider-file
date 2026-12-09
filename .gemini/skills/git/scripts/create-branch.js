@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
+import { isMainModule } from './is-main-module.js';
 
 export const PREFERRED_DEFAULT_BRANCHES = ['main', 'master', 'trunk', 'dev'];
 
@@ -163,6 +164,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/^.*\//, ''))) {
+if (isMainModule(import.meta.url)) {
   main();
 }
