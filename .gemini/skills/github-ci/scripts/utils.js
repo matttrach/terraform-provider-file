@@ -19,6 +19,67 @@ export const FAILED_JOB_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_
 export const PARTIAL_LOG_JOB_STATUSES = new Set(['in_progress']);
 
 /**
+ * Shared failure-line pattern used by get_failed_log and search_logs. It matches
+ * multi-digit exit codes (e.g. 127), `failed`/`FAILED`, `timed out`, and the
+ * GitHub Actions `##[error]` annotation.
+ */
+export const DEFAULT_FAILURE_PATTERN =
+  /\b(error|fail|failed|failure|exception|fatal|panic|exit (?:code|status) [1-9]\d*|undefined|cannot find|timed out)\b|##\[error\]/i;
+
+/**
+ * Values accepted by the workflow runs API `status` filter: lifecycle statuses
+ * plus run conclusions. `startup_failure` is a conclusion the API reports but
+ * does not accept as a filter; it is matched client-side by find_failed_runs.
+ */
+export const RUN_LIFECYCLE_STATUSES = new Set([
+  'completed',
+  'in_progress',
+  'queued',
+  'requested',
+  'waiting',
+  'pending',
+]);
+export const RUN_CONCLUSIONS = new Set([
+  'action_required',
+  'cancelled',
+  'failure',
+  'neutral',
+  'skipped',
+  'stale',
+  'success',
+  'timed_out',
+  'startup_failure',
+]);
+
+/**
+ * Validates a workflow run status or conclusion filter.
+ * @param {string} value
+ * @returns {string} The value, unchanged
+ */
+export function requireRunStatus(value) {
+  if (!RUN_LIFECYCLE_STATUSES.has(value) && !RUN_CONCLUSIONS.has(value)) {
+    const known = [...RUN_LIFECYCLE_STATUSES, ...RUN_CONCLUSIONS].join(', ');
+    throw new Error(`Invalid status '${value}'. Expected one of: ${known}`);
+  }
+  return value;
+}
+
+/**
+ * Returns the value that follows an option, throwing when it is missing or is
+ * itself an option (for example `-b -n 5`).
+ * @param {Array<string>} args
+ * @param {number} index - Index of the option
+ * @returns {string}
+ */
+export function requireOptionValue(args, index) {
+  const value = args[index + 1];
+  if (value === undefined || (value.startsWith('-') && value !== '-')) {
+    throw new Error(`Missing value for ${args[index]}`);
+  }
+  return value;
+}
+
+/**
  * Reports whether a workflow job failed or is still running with partial logs.
  * @param {{conclusion?: string|null, status?: string|null}} job
  * @returns {boolean}

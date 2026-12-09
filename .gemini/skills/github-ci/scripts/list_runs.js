@@ -45,7 +45,8 @@ Arguments:
 Options:
   -b, --branch <name>          Filter workflow runs by branch
   -n, --limit <num>            Maximum number of runs to list (default: 10)
-  -s, --status <status>        Filter by run status (e.g. 'completed', 'in_progress', 'queued')
+  -s, --status <status>        Filter by run status or conclusion (e.g. 'completed', 'in_progress', 'failure');
+                               unknown values are rejected
   -h, --help                   Show this help message
 
 Environment Variables:
@@ -60,7 +61,14 @@ async function main() {
     printHelp();
     process.exit(0);
   }
-  const { branchTarget, limit, status } = parseRunArgs(args);
+  let parsedArgs;
+  try {
+    parsedArgs = parseRunArgs(args);
+  } catch (err) {
+    console.error(`❌ ${err.message}`);
+    process.exit(1);
+  }
+  const { branchTarget, limit, status } = parsedArgs;
 
   let branch;
   if (branchTarget === 'all') {

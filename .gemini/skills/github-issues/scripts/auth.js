@@ -260,18 +260,19 @@ export function parseIssueRef(ref) {
   // Anchored to the full URL so another host or a string that merely contains a GitHub path
   // is rejected instead of silently targeting a different repository.
   const urlMatch = value.match(
-    /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/(?:issues|pull)\/(\d+)(?:[/?#]\S*)?$/i,
+    /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/(?:issues|pull)\/([1-9]\d*)(?:[/?#]\S*)?$/i,
   );
   if (urlMatch) {
     return { owner: urlMatch[1], repo: urlMatch[2], number: parseInt(urlMatch[3], 10) };
   }
 
-  const crossRepoMatch = value.match(/^([^/\s#]+)\/([^/\s#]+)#(\d+)$/);
+  const crossRepoMatch = value.match(/^([^/\s#]+)\/([^/\s#]+)#([1-9]\d*)$/);
   if (crossRepoMatch) {
     return { owner: crossRepoMatch[1], repo: crossRepoMatch[2], number: parseInt(crossRepoMatch[3], 10) };
   }
 
-  const numberMatch = value.match(/^#?(\d+)$/);
+  // Issue numbers start at 1, so '#0' and zero-padded values are rejected.
+  const numberMatch = value.match(/^#?([1-9]\d*)$/);
   if (numberMatch) {
     return { number: parseInt(numberMatch[1], 10) };
   }
