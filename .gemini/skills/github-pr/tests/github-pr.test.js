@@ -1658,6 +1658,13 @@ test('github-pr skill - parseResolveArgs unit tests', async (t) => {
     assert.strictEqual(parseResolveArgs(['-p', '42', '123']).pinCurrent, undefined);
   });
 
+  await t.test('rejects a non-positive PR number', () => {
+    const zero = { error: 'The PR number must be a positive integer.', unresolve: false };
+    assert.deepStrictEqual(parseResolveArgs(['-p', '0', 'PRRT_x']), zero);
+    assert.deepStrictEqual(parseResolveArgs(['#0', 'PRRT_x']), zero);
+    assert.deepStrictEqual(parseResolveArgs(['PRRT_x', '0']), zero);
+  });
+
   await t.test('returns empty object when args is empty', () => {
     assert.deepStrictEqual(parseResolveArgs([]), { unresolve: false });
     assert.deepStrictEqual(parseResolveArgs(undefined), { unresolve: false });
@@ -1892,6 +1899,13 @@ test('github-pr skill - respondComment unit tests', async (t) => {
 });
 
 test('github-pr skill - parseRespondArgs unit tests', async (t) => {
+  await t.test('rejects a non-positive PR number', () => {
+    const zero = { error: 'The PR number must be a positive integer.' };
+    assert.deepStrictEqual(parseRespondArgs(['-p', '0', 'general', 'hi']), zero);
+    assert.deepStrictEqual(parseRespondArgs(['#0', 'general', 'hi']), zero);
+    assert.strictEqual(parseRespondArgs(['#10', 'general', 'hi']).prTarget, '#10');
+  });
+
   await t.test('returns empty object when args is empty', () => {
     assert.deepStrictEqual(parseRespondArgs([]), {});
     assert.deepStrictEqual(parseRespondArgs(), {});

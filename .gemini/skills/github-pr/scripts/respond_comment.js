@@ -54,9 +54,23 @@ export async function respondComment({ octokit, owner, repo, prNumber, commentId
  * - [-p pr_target] [comment_id_or_general] [-m body]
  * Unknown options and options without a value return `{ error }`.
  * @param {Array<string>} args
+ * A PR number that is not positive (e.g. '#0' or '-p 0') is an error.
  * @returns {{prTarget?: string, commentId?: string|number, body?: string, error?: string}}
  */
 export function parseRespondArgs(args) {
+  const parsed = parseRespondArgsLoose(args);
+  if (!parsed.error && /^#?0+$/.test(String(parsed.prTarget ?? '').trim())) {
+    return { error: 'The PR number must be a positive integer.' };
+  }
+  return parsed;
+}
+
+/**
+ * Positional parsing behind parseRespondArgs; the PR number is not range-checked here.
+ * @param {Array<string>} args
+ * @returns {{prTarget?: string, commentId?: string|number, body?: string, error?: string}}
+ */
+function parseRespondArgsLoose(args) {
   if (!args || args.length === 0) {
     return {};
   }

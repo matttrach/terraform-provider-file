@@ -121,6 +121,14 @@ export async function resolveThread({ octokit, threadId, owner, repo, prNumber, 
 export function parseResolveArgs(args = []) {
   const state = {};
   const result = parseResolveArgsInner(args, state);
+  if (
+    !result.error &&
+    result.prNumber !== undefined &&
+    !(Number.isSafeInteger(result.prNumber) && result.prNumber > 0)
+  ) {
+    // '#0' would otherwise fall through to comment-owner or current-branch lookup
+    return { error: 'The PR number must be a positive integer.', unresolve: result.unresolve };
+  }
   if (!result.error && state.prUrl !== undefined) {
     result.prUrl = state.prUrl;
   }
