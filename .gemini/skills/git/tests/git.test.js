@@ -354,7 +354,7 @@ test('git skill - stageFiles unit tests', async (t) => {
   await t.test('stages all tracked modified files when all is true', async () => {
     const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\0' });
     const staged = await stageFiles({ git, all: true });
-    assert.deepStrictEqual(lsCalls, [['-c', 'core.quotepath=false', 'ls-files', '-z', '-m', '-d']]);
+    assert.deepStrictEqual(lsCalls, [['-c', 'core.quotepath=false', 'ls-files', '-z', '-m', '-d', '--', ':/']]);
     assert.deepStrictEqual(staged, ['package.json']);
     assert.deepStrictEqual(addCalls, [['add', '--', 'package.json']]);
   });
@@ -363,7 +363,7 @@ test('git skill - stageFiles unit tests', async (t) => {
     const { git, addCalls, lsCalls } = makeStageGit({ lsFiles: 'package.json\0newfile.txt\0' });
     const staged = await stageFiles({ git, all: true, includeUntracked: true });
     assert.deepStrictEqual(lsCalls, [
-      ['-c', 'core.quotepath=false', 'ls-files', '-z', '-m', '-d', '-o', '--exclude-standard'],
+      ['-c', 'core.quotepath=false', 'ls-files', '-z', '-m', '-d', '-o', '--exclude-standard', '--', ':/'],
     ]);
     assert.deepStrictEqual(staged, ['package.json', 'newfile.txt']);
     assert.deepStrictEqual(addCalls, [['add', '--', 'package.json', 'newfile.txt']]);

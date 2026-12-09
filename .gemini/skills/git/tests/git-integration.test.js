@@ -289,6 +289,33 @@ test('git skill - real repositories', async (t) => {
     }
   });
 
+  await t.test('stageFiles --all --include-untracked from a subdirectory covers the whole repository', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'top.go', 'package main\n', 'docs: top');
+      await commitFile(dir, 'gone.go', 'package main\n', 'docs: gone');
+      await commitFile(dir, 'sub/foo.go', 'package sub\n', 'docs: foo');
+      await fs.appendFile(path.join(dir, 'top.go'), '// change\n');
+      await fs.rm(path.join(dir, 'gone.go'));
+      await fs.appendFile(path.join(dir, 'sub', 'foo.go'), '// change\n');
+      await fs.writeFile(path.join(dir, 'sub', 'new.go'), 'package sub\n');
+      // Distinct content so git does not report gone.go -> other.go as a rename
+      await fs.writeFile(path.join(dir, 'other.go'), 'package main\n\nfunc other() {}\n');
+
+      await stageFiles({ git: simpleGit(path.join(dir, 'sub')), all: true, includeUntracked: true });
+      assert.deepStrictEqual(runGit(dir, 'diff', '--cached', '--name-status').trim().split('\n').sort(), [
+        'A\tother.go',
+        'A\tsub/new.go',
+        'D\tgone.go',
+        'M\tsub/foo.go',
+        'M\ttop.go',
+      ]);
+      assert.strictEqual(runGit(dir, 'status', '--porcelain', '--untracked-files=all').includes('??'), false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('createCommit with gpgSign false commits a signed-off, unsigned commit', async () => {
     const dir = await makeRepo();
     try {

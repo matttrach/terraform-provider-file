@@ -127,6 +127,9 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
     if (includeUntracked) {
       args.push('-o', '--exclude-standard');
     }
+    // The ':/' pathspec lists the whole repository even from a subdirectory; git prints the
+    // paths relative to the working directory (e.g. '../top.go'), which is what git add expects.
+    args.push('--', ':/');
     const statusOutput = await git.raw(args);
     const listed = statusOutput.split('\0').filter(Boolean);
     targets = [...new Set([...targets, ...listed])];
@@ -188,8 +191,8 @@ disk is staged as a deletion when it is in the index; a path that is neither on 
 index is an error. Duplicate paths are staged once.
 
 Options:
-  -A, --all              Stage modified and deleted files
-  -u, --include-untracked Include untracked files
+  -A, --all              Stage modified and deleted files across the whole repository
+  -u, --include-untracked Include untracked files (also repository-wide, even from a subdirectory)
   -h, --help             Show this help message
   --                     Treat every following argument as a path
 `);

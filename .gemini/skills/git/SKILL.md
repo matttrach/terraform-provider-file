@@ -101,7 +101,7 @@ node ./scripts/stage-files.js -- -odd-name.txt
 
 Paths are relative to the current working directory, like `git add`. Duplicate paths are staged once. A path that is missing from disk but tracked in the index is staged as a deletion (index only; nothing on disk is touched). A path that is neither on disk nor in the index is an error.
 
-To stage all modified tracked files:
+To stage all modified tracked files (repository-wide, even when run from a subdirectory):
 
 ```bash
 node ./scripts/stage-files.js --all

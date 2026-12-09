@@ -799,6 +799,27 @@ test('github-pr skill - resolveThread unit tests', async (t) => {
 });
 
 test('github-pr skill - findPR unit tests', async (t) => {
+  await t.test('rejects PR number zero without calling the API', async () => {
+    let called = false;
+    const mockOctokit = {
+      rest: {
+        pulls: {
+          get: async () => {
+            called = true;
+            return { data: {} };
+          },
+        },
+      },
+    };
+    for (const target of ['0', '#0', '00']) {
+      await assert.rejects(
+        findPR({ octokit: mockOctokit, owner: 'o', repo: 'r', target }),
+        /must be a positive integer/,
+      );
+    }
+    assert.strictEqual(called, false);
+  });
+
   await t.test('resolves current branch PR when target is "current" or "HEAD"', async () => {
     t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {

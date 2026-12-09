@@ -18,6 +18,9 @@ export async function findPR({ octokit, owner, repo, target }) {
   if (trimmedTarget && trimmedTarget !== 'current' && trimmedTarget !== 'HEAD') {
     if (/^#?\d+$/.test(trimmedTarget)) {
       pullNumber = parseInt(trimmedTarget.replace(/^#/, ''), 10);
+      if (pullNumber < 1) {
+        throw new Error(`Invalid PR number '${trimmedTarget}'. The PR number must be a positive integer.`);
+      }
     } else if (/^https?:\/\//i.test(trimmedTarget)) {
       // Anchored match that also checks the URL's owner/repo against the target repository
       pullNumber = assertPrUrlRepo(trimmedTarget, owner, repo);

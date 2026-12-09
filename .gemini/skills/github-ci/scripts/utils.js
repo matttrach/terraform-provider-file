@@ -29,7 +29,7 @@ export const DEFAULT_FAILURE_PATTERN =
 /**
  * Values accepted by the workflow runs API `status` filter: lifecycle statuses
  * plus run conclusions. `startup_failure` is a conclusion the API reports but
- * does not accept as a filter; it is matched client-side by find_failed_runs.
+ * does not accept as a filter; it is matched client-side by find_failed_runs and list_runs.
  */
 export const RUN_LIFECYCLE_STATUSES = new Set([
   'completed',
@@ -50,6 +50,11 @@ export const RUN_CONCLUSIONS = new Set([
   'timed_out',
   'startup_failure',
 ]);
+
+/**
+ * Conclusions the workflow runs API accepts as a `status` filter (all but startup_failure).
+ */
+export const RUN_API_CONCLUSIONS = new Set([...RUN_CONCLUSIONS].filter((c) => c !== 'startup_failure'));
 
 /**
  * Validates a workflow run status or conclusion filter.

@@ -285,6 +285,9 @@ Options:
   --files-from <path>      NUL-separated list of changed paths, relative to the repository root
   -h, --help               Show this help message
 
+A value option followed by another option (e.g. '--files-from --affects-product') is an error.
+Use the '=' form (e.g. '--files-from=-x') for a value that starts with '-'.
+
 Environment:
   COMMIT_MSG               Message to validate (same as --message)
   COMMIT_FILES_FILE        Same as --files-from. When a file list is given, product impact is
@@ -333,8 +336,9 @@ async function main() {
       console.error(`❌ Option '${eqName}' requires a value.`);
       process.exit(1);
     }
-    if (valueOptions.has(arg) && (i + 1 >= args.length || args[i + 1] === '')) {
-      // A bare option must not silently fall back to another source (e.g. the index)
+    if (valueOptions.has(arg) && (i + 1 >= args.length || args[i + 1] === '' || args[i + 1].startsWith('-'))) {
+      // A bare option must not silently fall back to another source (e.g. the index) or take the
+      // next option as its value. Use the '=' form for a value that starts with '-'.
       console.error(`❌ Option '${arg}' requires a value.`);
       process.exit(1);
     }

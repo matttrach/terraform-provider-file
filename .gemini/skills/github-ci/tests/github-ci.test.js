@@ -262,6 +262,45 @@ test('github-ci skill - listRuns unit tests', async (t) => {
       status: 'failure',
     });
   });
+
+  await t.test('matches startup_failure client-side instead of sending it to the API', async () => {
+    const calls = [];
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i,
+      conclusion: i % 50 === 0 ? 'startup_failure' : 'success',
+    }));
+    const page2 = [
+      { id: 200, conclusion: 'startup_failure' },
+      { id: 201, conclusion: 'failure' },
+    ];
+    const mockOctokit = {
+      rest: {
+        actions: {
+          listWorkflowRunsForRepo: async (params) => {
+            calls.push(params);
+            return { data: { workflow_runs: params.page === 1 ? page1 : page2 } };
+          },
+        },
+      },
+    };
+
+    const runs = await listRuns({
+      octokit: mockOctokit,
+      owner: 'o',
+      repo: 'r',
+      branch: 'main',
+      limit: 3,
+      status: 'startup_failure',
+    });
+    assert.deepStrictEqual(
+      runs.map((r) => r.id),
+      [0, 50, 200],
+    );
+    assert.deepStrictEqual(calls, [
+      { owner: 'o', repo: 'r', status: 'completed', per_page: 100, page: 1, branch: 'main' },
+      { owner: 'o', repo: 'r', status: 'completed', per_page: 100, page: 2, branch: 'main' },
+    ]);
+  });
 });
 
 test('github-ci skill - getFailedLog unit tests', async (t) => {
