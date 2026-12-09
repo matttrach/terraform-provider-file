@@ -146,6 +146,9 @@ export function parseBranchChangesArgs(args = []) {
       }
     } else if (arg.startsWith('-b=') || arg.startsWith('--base=')) {
       baseBranch = arg.slice(arg.indexOf('=') + 1);
+      if (!baseBranch) {
+        throw new Error(`Flag '${arg.slice(0, arg.indexOf('='))}' requires a value.`);
+      }
     } else if (!baseBranch && !arg.startsWith('-')) {
       if (
         PREFERRED_DEFAULT_BRANCHES.includes(arg) ||

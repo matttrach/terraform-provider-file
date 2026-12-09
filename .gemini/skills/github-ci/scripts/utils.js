@@ -65,6 +65,21 @@ export function requireRunStatus(value) {
 }
 
 /**
+ * Returns the value of an `--option=value` argument, throwing when it is empty
+ * (for example `--branch=`) so an incomplete option is never silently ignored.
+ * @param {string} arg
+ * @returns {string}
+ */
+export function requireEqualsValue(arg) {
+  const eq = arg.indexOf('=');
+  const value = arg.slice(eq + 1);
+  if (value === '') {
+    throw new Error(`Missing value for ${arg.slice(0, eq)}`);
+  }
+  return value;
+}
+
+/**
  * Returns the value that follows an option, throwing when it is missing or is
  * itself an option (for example `-b -n 5`).
  * @param {Array<string>} args

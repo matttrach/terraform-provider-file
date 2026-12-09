@@ -1924,6 +1924,21 @@ test('git skill - parsePushArgs unit tests', async (t) => {
     assert.strictEqual(two.remote, 'my-remote');
     assert.strictEqual(two.branch, 'feature/branch-name');
   });
+  await t.test('reports a missing -r/-b value instead of falling back to the defaults', () => {
+    assert.strictEqual(parsePushArgs(['-b']).error, "Option '-b' requires a value.");
+    assert.strictEqual(parsePushArgs(['--branch', '-f']).error, "Option '--branch' requires a value.");
+    assert.strictEqual(parsePushArgs(['--branch=']).error, "Option '--branch' requires a value.");
+    assert.strictEqual(parsePushArgs(['-r=']).error, "Option '-r' requires a value.");
+    assert.strictEqual(parsePushArgs(['-r', 'fork']).error, undefined);
+    assert.strictEqual(parseAmendArgs(['-p', '-b']).error, "Option '-b' requires a value.");
+    assert.strictEqual(parseAmendArgs(['--remote=']).error, "Option '--remote' requires a value.");
+    assert.strictEqual(parseAmendArgs(['-p', '-r', 'fork']).error, undefined);
+  });
+
+  await t.test('rejects an empty --base= in the branch diff scripts', () => {
+    assert.throws(() => parseBranchChangesArgs(['--base=']), /Flag '--base' requires a value\./);
+    assert.throws(() => parseFilesChangedArgs(['-b=']), /Flag '-b' requires a value\./);
+  });
 });
 
 test('git skill - validatePushTarget guardrails', async (t) => {

@@ -9,7 +9,8 @@ import { isMainModule } from './is-main-module.js';
  * Parses CLI arguments for amend command.
  * @param {Array<string>} args
  * The amended commit is signed by default; `--no-gpg-sign` opts out.
- * @returns {{message: string, signoff: boolean, resetAuthor: boolean, gpgSign: boolean, push: boolean, remote: string, branch: string, dryRun: boolean, help: boolean}}
+ * @returns {{message: string, signoff: boolean, resetAuthor: boolean, gpgSign: boolean, push: boolean, remote: string, branch: string, dryRun: boolean, help: boolean,
+ *   error?: string}}
  */
 export function parseAmendArgs(args) {
   let signoff = true;
@@ -22,6 +23,9 @@ export function parseAmendArgs(args) {
   let help = false;
 
   const remainingArgs = [];
+
+  // A missing -r/-b value must not silently fall back to the default remote or current branch
+  let error = null;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -46,16 +50,26 @@ export function parseAmendArgs(args) {
       if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
         remote = args[i + 1];
         i++;
+      } else {
+        error ??= `Option '${arg}' requires a value.`;
       }
     } else if (arg.startsWith('-r=') || arg.startsWith('--remote=')) {
       remote = arg.slice(arg.indexOf('=') + 1);
+      if (!remote) {
+        error ??= `Option '${arg.slice(0, arg.indexOf('='))}' requires a value.`;
+      }
     } else if (arg === '-b' || arg === '--branch') {
       if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
         branch = args[i + 1];
         i++;
+      } else {
+        error ??= `Option '${arg}' requires a value.`;
       }
     } else if (arg.startsWith('-b=') || arg.startsWith('--branch=')) {
       branch = arg.slice(arg.indexOf('=') + 1);
+      if (!branch) {
+        error ??= `Option '${arg.slice(0, arg.indexOf('='))}' requires a value.`;
+      }
     } else {
       remainingArgs.push(arg);
     }
@@ -63,7 +77,7 @@ export function parseAmendArgs(args) {
 
   const message = parseCommitArgs(remainingArgs);
 
-  return {
+  const result = {
     message,
     signoff,
     resetAuthor,
@@ -74,6 +88,7 @@ export function parseAmendArgs(args) {
     dryRun,
     help,
   };
+  return error ? { ...result, error } : result;
 }
 
 /**
@@ -278,6 +293,10 @@ async function main() {
   if (parsed.help) {
     printHelp();
     process.exit(0);
+  }
+  if (parsed.error) {
+    console.error(`❌ ${parsed.error}`);
+    process.exit(1);
   }
 
   try {

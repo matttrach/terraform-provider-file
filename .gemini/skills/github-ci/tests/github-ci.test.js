@@ -1285,6 +1285,8 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.throws(() => parseDownloadArgs(['123abc']), /Invalid value for run_id/);
     assert.throws(() => parseDownloadArgs(['--run=abc']), /Invalid value for --run/);
     assert.throws(() => parseDownloadArgs(['-r']), /Missing value for -r/);
+    assert.throws(() => parseDownloadArgs(['1', '--output=']), /Missing value for --output/);
+    assert.throws(() => parseDownloadArgs(['1', '-o=']), /Missing value for -o/);
     assert.throws(() => parseDownloadArgs(['-o', '-f']), /Missing value for -o/);
     assert.throws(() => parseDownloadArgs(['--failed']), /Unknown option: --failed/);
     assert.throws(() => parseDownloadArgs(['1', 'out', 'extra']), /Unexpected argument: extra/);
@@ -1296,6 +1298,8 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.throws(() => parseRunArgs(['-n', 'abc']), /Invalid value for -n/);
     assert.throws(() => parseRunArgs(['--limit=0']), /Invalid value for --limit/);
     assert.throws(() => parseRunArgs(['-n']), /Missing value for -n/);
+    assert.throws(() => parseRunArgs(['--branch=']), /Missing value for --branch/);
+    assert.throws(() => parseRunArgs(['-b=']), /Missing value for -b/);
     assert.throws(() => parseRunArgs(['-b', '-n', '5']), /Missing value for -b/);
     assert.throws(() => parseRunArgs(['--brnach', 'main']), /Unknown option: --brnach/);
     assert.throws(() => parseRunArgs(['-s', 'failed']), /Invalid status 'failed'/);
@@ -1327,6 +1331,7 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
   await t.test('parseFailedLogArgs rejects unknown flags, missing values and extra positionals', () => {
     assert.throws(() => parseFailedLogArgs(['--brnach', 'main']), /Unknown option: --brnach/);
     assert.throws(() => parseFailedLogArgs(['-b']), /Missing value for -b/);
+    assert.throws(() => parseFailedLogArgs(['--branch=']), /Missing value for --branch/);
     assert.throws(() => parseFailedLogArgs(['-r', '--branch', 'main']), /Missing value for -r/);
     assert.throws(() => parseFailedLogArgs(['main', 'dev']), /Unexpected argument: dev/);
     assert.deepStrictEqual(parseFailedLogArgs(['current']), { runId: null, targetBranch: undefined });

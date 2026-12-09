@@ -254,7 +254,8 @@ export async function pushBranch({
 /**
  * Parses CLI arguments for push command.
  * @param {Array<string>} args
- * @returns {{remote: string, branch: string, force: boolean, setUpstream: boolean, dryRun: boolean, help: boolean}}
+ * @returns {{remote: string, branch: string, force: boolean, setUpstream: boolean, dryRun: boolean, help: boolean,
+ *   error?: string}}
  */
 export function parsePushArgs(args) {
   let remote = 'origin';
@@ -265,6 +266,9 @@ export function parsePushArgs(args) {
   let help = false;
 
   const positionals = [];
+
+  // A missing -r/-b value must not silently fall back to the default remote or current branch
+  let error = null;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -281,16 +285,26 @@ export function parsePushArgs(args) {
       if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
         remote = args[i + 1];
         i++;
+      } else {
+        error ??= `Option '${arg}' requires a value.`;
       }
     } else if (arg.startsWith('-r=') || arg.startsWith('--remote=')) {
       remote = arg.slice(arg.indexOf('=') + 1);
+      if (!remote) {
+        error ??= `Option '${arg.slice(0, arg.indexOf('='))}' requires a value.`;
+      }
     } else if (arg === '-b' || arg === '--branch') {
       if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
         branch = args[i + 1];
         i++;
+      } else {
+        error ??= `Option '${arg}' requires a value.`;
       }
     } else if (arg.startsWith('-b=') || arg.startsWith('--branch=')) {
       branch = arg.slice(arg.indexOf('=') + 1);
+      if (!branch) {
+        error ??= `Option '${arg.slice(0, arg.indexOf('='))}' requires a value.`;
+      }
     } else if (!arg.startsWith('-')) {
       positionals.push(arg);
     }
@@ -308,7 +322,8 @@ export function parsePushArgs(args) {
     }
   }
 
-  return { remote, branch, force, setUpstream, dryRun, help };
+  const result = { remote, branch, force, setUpstream, dryRun, help };
+  return error ? { ...result, error } : result;
 }
 
 /**
@@ -346,6 +361,10 @@ async function main() {
   if (parsed.help) {
     printHelp();
     process.exit(0);
+  }
+  if (parsed.error) {
+    console.error(`❌ ${parsed.error}`);
+    process.exit(1);
   }
 
   try {

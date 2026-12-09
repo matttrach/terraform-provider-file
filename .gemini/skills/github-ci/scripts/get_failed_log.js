@@ -8,6 +8,7 @@ import {
   isFailedJob,
   isMainModule,
   parseRunId,
+  requireEqualsValue,
   requireOptionValue,
   requirePositiveInt,
 } from './utils.js';
@@ -115,7 +116,7 @@ export function parseFailedLogArgs(args = []) {
     if (a === '-b' || a === '--branch') {
       targetBranch = requireOptionValue(args, i++);
     } else if (a.startsWith('-b=') || a.startsWith('--branch=')) {
-      targetBranch = a.slice(a.indexOf('=') + 1);
+      targetBranch = requireEqualsValue(a);
     } else if (a === '-r' || a === '--run' || a === '--run-id') {
       runId = requirePositiveInt(a, requireOptionValue(args, i++), { allowHash: true });
     } else if (a.startsWith('-r=') || a.startsWith('--run=') || a.startsWith('--run-id=')) {

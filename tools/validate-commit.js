@@ -328,6 +328,11 @@ async function main() {
   const valueOptions = new Set(['-m', '--message', '--range', '-b', '--base', '--files-from']);
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    const eqName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : null;
+    if (eqName !== null && valueOptions.has(eqName) && arg.slice(arg.indexOf('=') + 1) === '') {
+      console.error(`❌ Option '${eqName}' requires a value.`);
+      process.exit(1);
+    }
     if (valueOptions.has(arg) && (i + 1 >= args.length || args[i + 1] === '')) {
       // A bare option must not silently fall back to another source (e.g. the index)
       console.error(`❌ Option '${arg}' requires a value.`);

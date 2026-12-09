@@ -98,6 +98,9 @@ export function parseFilesChangedArgs(args = []) {
       }
     } else if (a.startsWith('-b=') || a.startsWith('--base=')) {
       baseBranch = a.slice(a.indexOf('=') + 1);
+      if (!baseBranch) {
+        throw new Error(`Flag '${a.slice(0, a.indexOf('='))}' requires a value.`);
+      }
     } else if (!baseBranch && a && !a.startsWith('-')) {
       if (
         PREFERRED_DEFAULT_BRANCHES.includes(a) ||

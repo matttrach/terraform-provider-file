@@ -3,6 +3,7 @@ import { getCurrentBranch, getOctokit, getRepoDetails } from './auth.js';
 import {
   RUN_LIFECYCLE_STATUSES,
   isMainModule,
+  requireEqualsValue,
   requireOptionValue,
   requirePositiveInt,
   requireRunStatus,
@@ -104,7 +105,7 @@ export function parseRunArgs(args = []) {
     } else if (arg === '-b' || arg === '--branch') {
       branchTarget = requireOptionValue(args, i++);
     } else if (arg.startsWith('-b=') || arg.startsWith('--branch=')) {
-      branchTarget = arg.slice(arg.indexOf('=') + 1);
+      branchTarget = requireEqualsValue(arg);
     } else if (arg === '-s' || arg === '--status') {
       status = requireRunStatus(requireOptionValue(args, i++));
     } else if (arg.startsWith('-s=') || arg.startsWith('--status=')) {

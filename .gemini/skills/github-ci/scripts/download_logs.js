@@ -3,7 +3,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getCurrentBranch, getOctokit, getRepoDetails } from './auth.js';
 import { findFailedRuns } from './find_failed_runs.js';
-import { fetchJobLog, isFailedJob, isMainModule, parseRunId, requireOptionValue, requirePositiveInt } from './utils.js';
+import {
+  fetchJobLog,
+  isFailedJob,
+  isMainModule,
+  parseRunId,
+  requireEqualsValue,
+  requireOptionValue,
+  requirePositiveInt,
+} from './utils.js';
 
 /** Maximum length of the job-name part of a saved log file name (keeps names well under NAME_MAX). */
 export const MAX_JOB_FILE_NAME_LENGTH = 100;
@@ -116,7 +124,7 @@ export function parseDownloadArgs(args = []) {
     } else if (arg === '-o' || arg === '--output') {
       outputDir = requireOptionValue(args, i++);
     } else if (arg.startsWith('--output=') || arg.startsWith('-o=')) {
-      outputDir = arg.slice(arg.indexOf('=') + 1);
+      outputDir = requireEqualsValue(arg);
     } else if (arg === '-r' || arg === '--run' || arg === '--run-id') {
       flagRunId = requirePositiveInt(arg, requireOptionValue(args, i++), { allowHash: true });
     } else if (arg.startsWith('-r=') || arg.startsWith('--run=') || arg.startsWith('--run-id=')) {
