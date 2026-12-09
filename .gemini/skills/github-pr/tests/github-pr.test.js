@@ -3440,4 +3440,76 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
     const viewPr = await import('../scripts/view_pr.js');
     assert.strictEqual(viewPr.runCli, runCli);
   });
+
+  await t.test('parseFindArgs accepts -R/--repo and validates it', async () => {
+    const { parseRepoOption } = await import('../scripts/find_pr.js');
+    assert.deepStrictEqual(parseFindArgs(['2725', '-R', 'rancher/terraform-provider-rancher2', '--json']), {
+      help: false,
+      json: true,
+      files: false,
+      repo: 'rancher/terraform-provider-rancher2',
+      target: '2725',
+    });
+    assert.strictEqual(parseFindArgs(['--repo=o/r']).repo, 'o/r');
+    assert.throws(() => parseFindArgs(['-R']), /Missing value for -R/);
+    assert.throws(() => parseFindArgs(['-R', '--json']), /Missing value for -R/);
+    assert.throws(() => parseFindArgs(['--repo=']), /Missing value for --repo/);
+    assert.throws(() => parseFindArgs(['-R', 'nope']), /Invalid --repo 'nope'/);
+    assert.deepStrictEqual(parseRepoOption('o/r.git'), { owner: 'o', repo: 'r' });
+  });
+
+  await t.test('resolveFindRepo prefers --repo, then a PR URL, then detection', async () => {
+    const { resolveFindRepo } = await import('../scripts/find_pr.js');
+    const detect = async () => ({ owner: 'detected', repo: 'repo' });
+    assert.deepStrictEqual(await resolveFindRepo({ repo: 'a/b', target: '1' }, detect), { owner: 'a', repo: 'b' });
+    assert.deepStrictEqual(await resolveFindRepo({ target: 'https://github.com/x/y/pull/9' }, detect), {
+      owner: 'x',
+      repo: 'y',
+    });
+    assert.deepStrictEqual(await resolveFindRepo({ target: '9' }, detect), { owner: 'detected', repo: 'repo' });
+  });
+
+  await t.test('summarizePR and formatPR include merge details for merged PRs only', () => {
+    const merged = {
+      ...basePR,
+      state: 'closed',
+      merged: true,
+      merged_at: '2026-01-03T00:00:00Z',
+      merged_by: { login: 'dave' },
+      merge_commit_sha: 'deadbeef',
+    };
+    const s = summarizePR(merged);
+    assert.strictEqual(s.mergedBy, 'dave');
+    assert.strictEqual(s.mergeCommitSha, 'deadbeef');
+    assert.match(formatPR(merged), /Merged: {4}by dave, merge commit deadbeef/);
+    const open = summarizePR({ ...basePR, merge_commit_sha: 'test-merge-sha' });
+    assert.strictEqual(open.mergeCommitSha, null, 'open PRs expose a test merge commit, not a real one');
+    assert.strictEqual(open.mergedBy, null);
+    assert.doesNotMatch(formatPR(basePR), /Merged:/);
+  });
+
+  await t.test('runCli uses --repo and the repository of a PR URL without workspace detection', async () => {
+    const seen = [];
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async ({ owner, repo, pull_number: n }) => {
+            seen.push(`${owner}/${repo}#${n}`);
+            return { data: { ...basePR, number: n } };
+          },
+        },
+      },
+    };
+    const deps = {
+      getRepoDetails: async () => {
+        throw new Error('should not detect the repository');
+      },
+      getOctokit: async () => octokit,
+      log: () => {},
+      error: (m) => seen.push(m),
+    };
+    assert.strictEqual((await runCli(['2725', '-R', 'rancher/terraform-provider-rancher2'], deps)).exitCode, 0);
+    assert.strictEqual((await runCli(['https://github.com/x/y/pull/9', '--json'], deps)).exitCode, 0);
+    assert.deepStrictEqual(seen, ['rancher/terraform-provider-rancher2#2725', 'x/y#9']);
+  });
 });

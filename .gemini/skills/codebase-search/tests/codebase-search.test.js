@@ -16,7 +16,15 @@ import {
 } from '../scripts/find-files.js';
 import { collapseSeparators, grepContent, parseGrepArgs, parseRgaLineFile } from '../scripts/grep.js';
 import { launchInteractive } from '../scripts/interactive.js';
-import { parseLineSpec, parseReadLinesArgs, readLines, selectRange, splitLines } from '../scripts/read-lines.js';
+import {
+  buildPatternMatcher,
+  parseLineSpec,
+  parseReadLinesArgs,
+  readLines,
+  resolvePatternRange,
+  selectRange,
+  splitLines,
+} from '../scripts/read-lines.js';
 import {
   escapesRoot,
   fileExists,
@@ -1799,6 +1807,98 @@ test('codebase-search skill - read-lines.js', async (t) => {
     assert.deepStrictEqual(splitLines('one\r\ntwo\r\n'), ['one', 'two']);
     assert.deepStrictEqual(splitLines('\n'), ['']);
     assert.deepStrictEqual(splitLines('one'), ['one']);
+  });
+
+  await t.test('parseReadLinesArgs parses --from/--to with -F and -i', () => {
+    const opts = parseReadLinesArgs(['f', '--from', 'export async function run', '--to', '^}']);
+    assert.strictEqual(opts.error, undefined);
+    assert.strictEqual(opts.from, 'export async function run');
+    assert.strictEqual(opts.to, '^}');
+    const inline = parseReadLinesArgs(['f', '--from=foo(', '-F', '-i']);
+    assert.strictEqual(inline.error, undefined);
+    assert.strictEqual(inline.from, 'foo(');
+    assert.strictEqual(inline.fixedStrings, true);
+    assert.strictEqual(inline.ignoreCase, true);
+    // A pattern that starts with a dash is taken as the value
+    assert.strictEqual(parseReadLinesArgs(['f', '--to', '-- end']).to, '-- end');
+  });
+
+  await t.test('parseReadLinesArgs rejects invalid --from/--to usage', () => {
+    assert.match(parseReadLinesArgs(['f', '--from']).error, /requires a pattern/);
+    assert.match(parseReadLinesArgs(['f', '--from', 'x', '--head', '3']).error, /cannot be combined.*--limit/);
+    assert.match(parseReadLinesArgs(['f', '-F']).error, /apply to --from\/--to.*grep\.js/);
+    assert.match(parseReadLinesArgs(['f', '--from', 'foo(']).error, /Invalid --from regex.*-F/);
+    assert.strictEqual(parseReadLinesArgs(['f', '--from', 'foo(', '-F']).error, undefined);
+  });
+
+  await t.test('resolvePatternRange follows sed address-range semantics', () => {
+    const lines = ['a', 'function run() {', '  body', '}', 'b', '}'];
+    assert.deepStrictEqual(resolvePatternRange(lines, { from: '^function run', to: '^}' }), {
+      start: 2,
+      end: 4,
+      note: null,
+    });
+    // --to is checked from the line after the start, so a line matching both still opens a block
+    assert.deepStrictEqual(resolvePatternRange(['}', 'x', '}'], { from: '}', to: '}', fixedStrings: true }), {
+      start: 1,
+      end: 3,
+      note: null,
+    });
+    // --to alone starts at line 1
+    assert.strictEqual(resolvePatternRange(lines, { to: '^}' }).end, 4);
+    // --from alone runs to the end of the file
+    assert.deepStrictEqual(resolvePatternRange(lines, { from: 'body' }), { start: 3, end: 6, note: null });
+    const noTo = resolvePatternRange(lines, { from: 'body', to: 'never' });
+    assert.deepStrictEqual([noTo.start, noTo.end], [3, 6]);
+    assert.match(noTo.note, /showing to the end of the file/);
+    assert.doesNotMatch(noTo.note, /-F applies to both/);
+    const literalAnchor = resolvePatternRange(lines, { from: 'run(', to: '^}', fixedStrings: true });
+    assert.match(literalAnchor.note, /-F applies to both --from and --to/);
+    assert.match(literalAnchor.note, /drop -F and escape regex characters in --from/);
+    const literalPlain = resolvePatternRange(lines, { from: 'body', to: 'never', fixedStrings: true });
+    assert.doesNotMatch(literalPlain.note, /-F applies to both/);
+    const noFrom = resolvePatternRange(lines, { from: 'missing' });
+    assert.strictEqual(noFrom.start, 0);
+    assert.match(noFrom.note, /No line matches --from 'missing'/);
+    assert.strictEqual(
+      resolvePatternRange(lines, { from: 'FUNCTION RUN', ignoreCase: true, fixedStrings: true }).start,
+      2,
+    );
+  });
+
+  await t.test('buildPatternMatcher handles literal and regex patterns', () => {
+    assert.strictEqual(buildPatternMatcher('a.c', { fixed: true })('abc'), false);
+    assert.strictEqual(buildPatternMatcher('a.c')('abc'), true);
+    assert.strictEqual(buildPatternMatcher('ABC', { ignoreCase: true })('xabcx'), true);
+    assert.throws(() => buildPatternMatcher('('), /Invalid regular expression/);
+  });
+
+  await t.test('readLines prints the block between --from and --to', async () => {
+    const content = 'import x;\n\nexport async function runRcNotify() {\n  a();\n}\n\nfunction other() {}\n';
+    const res = await readLines(
+      '.gemini/system.md',
+      parseReadLinesArgs(['x', '--from', 'export async function runRcNotify', '--to', '^}']),
+      { fsRead: fakeRead(content) },
+    );
+    assert.strictEqual(res.error, undefined);
+    assert.deepStrictEqual(res.lines, ['export async function runRcNotify() {', '  a();', '}']);
+    assert.strictEqual(res.startLine, 3);
+    assert.strictEqual(res.endLine, 5);
+    assert.strictEqual(res.note, null);
+
+    const missing = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '--from', 'nope']), {
+      fsRead: fakeRead(content),
+    });
+    assert.strictEqual(missing.error, undefined);
+    assert.deepStrictEqual(missing.lines, []);
+    assert.match(missing.note, /No line matches/);
+
+    const capped = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '--from', 'line 5', '-l', '2']), {
+      fsRead: fakeRead(numbered(20)),
+    });
+    assert.deepStrictEqual(capped.lines, ['line 5', 'line 6']);
+    assert.strictEqual(capped.nextLine, 7);
+    assert.strictEqual(capped.requestedEnd, 20);
   });
 
   await t.test('readLines returns numbered lines for a range', async () => {

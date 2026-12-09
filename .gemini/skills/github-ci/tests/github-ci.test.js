@@ -1401,3 +1401,475 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.throws(() => parseSearchArgs(['/tmp/logs', 'a', 'b']), /Unexpected argument: b/);
   });
 });
+
+test('github-ci skill - workflow filter, --repo, and run references', async (t) => {
+  const { parseRunRef, resolveWorkflow, listRunsPage, summarizeRun } = await import('../scripts/utils.js');
+
+  await t.test('getRepoDetails prefers an explicit repo override and rejects invalid ones', async () => {
+    const saved = { GH_REPO: process.env.GH_REPO };
+    process.env.GH_REPO = 'env-owner/env-repo';
+    try {
+      assert.deepStrictEqual(await getRepoDetails('rancher/terraform-provider-rancher2'), {
+        owner: 'rancher',
+        repo: 'terraform-provider-rancher2',
+      });
+      await assert.rejects(getRepoDetails('not-a-repo'), /Invalid --repo 'not-a-repo'/);
+      assert.deepStrictEqual(await getRepoDetails(), { owner: 'env-owner', repo: 'env-repo' });
+    } finally {
+      if (saved.GH_REPO === undefined) {
+        delete process.env.GH_REPO;
+      } else {
+        process.env.GH_REPO = saved.GH_REPO;
+      }
+    }
+  });
+
+  await t.test('parseRunArgs accepts -w/-R/--json and defaults the branch to all with a workflow', () => {
+    assert.deepStrictEqual(parseRunArgs(['-w', 'Release Branch Merge', '-n', '3']), {
+      branchTarget: 'all',
+      limit: 3,
+      status: undefined,
+      workflow: 'Release Branch Merge',
+    });
+    assert.deepStrictEqual(parseRunArgs(['--repo=o/r', '--workflow=ci.yml', 'main', '--json']), {
+      branchTarget: 'main',
+      limit: 10,
+      status: undefined,
+      workflow: 'ci.yml',
+      repo: 'o/r',
+      json: true,
+    });
+    assert.strictEqual(parseRunArgs(['-w', 'ci', '-b', 'current']).branchTarget, 'current');
+    assert.throws(() => parseRunArgs(['-w']), /Missing value for -w/);
+    assert.throws(() => parseRunArgs(['--repo=']), /Missing value for --repo/);
+    assert.throws(() => parseRunArgs(['-R', '-n', '3']), /Missing value for -R/);
+  });
+
+  await t.test('parseRunRef accepts IDs and run URLs', () => {
+    assert.deepStrictEqual(parseRunRef('123'), { runId: 123 });
+    assert.deepStrictEqual(parseRunRef('#123'), { runId: 123 });
+    assert.deepStrictEqual(parseRunRef('https://github.com/o/r/actions/runs/55'), { runId: 55, owner: 'o', repo: 'r' });
+    assert.deepStrictEqual(parseRunRef('https://github.com/o/r.js/actions/runs/55/job/66'), {
+      runId: 55,
+      owner: 'o',
+      repo: 'r.js',
+      jobId: 66,
+    });
+    assert.deepStrictEqual(parseRunRef('https://github.com/o/r/actions/runs/55/attempts/2'), {
+      runId: 55,
+      owner: 'o',
+      repo: 'r',
+    });
+    for (const bad of ['abc', '12abc', 'https://github.com/o/r/pull/5', '', undefined]) {
+      assert.strictEqual(parseRunRef(bad), null, String(bad));
+    }
+  });
+
+  await t.test('resolveWorkflow uses IDs and file names directly and matches names case-insensitively', async () => {
+    let listed = 0;
+    const workflows = [
+      { id: 11, name: 'Release Branch Merge', path: '.github/workflows/release-branch-merge.yml' },
+      { id: 22, name: 'Tests', path: '.github/workflows/test.yml' },
+    ];
+    const octokit = {
+      paginate: async (fn, params) => {
+        listed++;
+        assert.strictEqual(fn, octokit.rest.actions.listRepoWorkflows);
+        assert.deepStrictEqual(params, { owner: 'o', repo: 'r', per_page: 100 });
+        return workflows;
+      },
+      rest: { actions: { listRepoWorkflows: () => {} } },
+    };
+    const resolve = (workflow) => resolveWorkflow({ octokit, owner: 'o', repo: 'r', workflow });
+    assert.strictEqual(await resolve('123'), 123);
+    assert.strictEqual(await resolve('.github/workflows/ci.yaml'), 'ci.yaml');
+    assert.strictEqual(listed, 0, 'IDs and file names need no lookup');
+    assert.strictEqual(await resolve('release branch merge'), 11);
+    assert.strictEqual(await resolve('test'), 22, 'file name without extension');
+    await assert.rejects(resolve('nope'), /Workflow 'nope' not found in o\/r\. Available: 'Release Branch Merge'/);
+  });
+
+  await t.test('listRunsPage, listRuns, and findFailedRuns scope requests to the workflow', async () => {
+    const calls = [];
+    const octokit = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async (req) => {
+            calls.push(['workflow', req]);
+            return { data: { workflow_runs: [{ id: 1, conclusion: 'failure' }] } };
+          },
+          listWorkflowRunsForRepo: async (req) => {
+            calls.push(['repo', req]);
+            return { data: { workflow_runs: [] } };
+          },
+        },
+      },
+    };
+    assert.deepStrictEqual(await listRunsPage({ octokit, owner: 'o', repo: 'r' }), []);
+    assert.deepStrictEqual(calls.pop(), ['repo', { owner: 'o', repo: 'r' }]);
+
+    const runs = await listRuns({ octokit, owner: 'o', repo: 'r', limit: 3, workflow: 'ci.yml' });
+    assert.deepStrictEqual(runs, [{ id: 1, conclusion: 'failure' }]);
+    assert.deepStrictEqual(calls.pop(), ['workflow', { owner: 'o', repo: 'r', per_page: 3, workflow_id: 'ci.yml' }]);
+
+    const failed = await findFailedRuns({ octokit, owner: 'o', repo: 'r', limit: 1, workflow: '42' });
+    assert.deepStrictEqual(failed, [{ id: 1, conclusion: 'failure' }]);
+    assert.strictEqual(calls.pop()[1].workflow_id, 42);
+
+    await listRuns({ octokit, owner: 'o', repo: 'r', limit: 1, status: 'startup_failure', workflow: 'ci.yml' });
+    assert.deepStrictEqual(calls.pop()[1], {
+      owner: 'o',
+      repo: 'r',
+      status: 'completed',
+      per_page: 100,
+      page: 1,
+      workflow_id: 'ci.yml',
+    });
+  });
+
+  await t.test('summarizeRun keeps the fields used in --json output', () => {
+    const summary = summarizeRun({
+      id: 1,
+      name: 'CI',
+      display_title: 'fix things',
+      run_number: 7,
+      run_attempt: 2,
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      head_branch: 'main',
+      head_sha: 'abc',
+      actor: { login: 'me' },
+      created_at: 'c',
+      updated_at: 'u',
+      html_url: 'url',
+      workflow_id: 9,
+      extra: 'dropped',
+    });
+    assert.deepStrictEqual(summary, {
+      id: 1,
+      name: 'CI',
+      title: 'fix things',
+      runNumber: 7,
+      attempt: 2,
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      branch: 'main',
+      sha: 'abc',
+      actor: 'me',
+      createdAt: 'c',
+      updatedAt: 'u',
+      url: 'url',
+      workflowId: 9,
+    });
+  });
+});
+
+test('github-ci skill - view_run', async (t) => {
+  const {
+    buildLogMatcher,
+    cleanLogLine,
+    flattenBlocks,
+    formatDuration,
+    formatViewRun,
+    grepLogLines,
+    parseViewRunArgs,
+    resolveRunTarget,
+    selectJobs,
+    tailLogLines,
+    toJsonResult,
+    viewRun,
+  } = await import('../scripts/view_run.js');
+
+  const run = {
+    id: 99,
+    name: 'Release Branch Merge',
+    display_title: 'Release Branch Merge',
+    run_number: 35,
+    run_attempt: 1,
+    event: 'workflow_run',
+    status: 'completed',
+    conclusion: 'failure',
+    head_branch: 'main',
+    head_sha: 'ed81f6963f49',
+    actor: { login: 'bot' },
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:01:00Z',
+    html_url: 'https://github.com/o/r/actions/runs/99',
+  };
+  const jobs = [
+    {
+      id: 1,
+      name: 'Label Related Issue',
+      status: 'completed',
+      conclusion: 'success',
+      started_at: '2026-01-01T00:00:00Z',
+      completed_at: '2026-01-01T00:00:12Z',
+      steps: [],
+    },
+    {
+      id: 2,
+      name: 'Unit Tests (1.8.0)',
+      status: 'completed',
+      conclusion: 'failure',
+      started_at: '2026-01-01T00:00:00Z',
+      completed_at: '2026-01-01T00:01:20Z',
+      steps: [
+        { number: 1, name: 'Checkout', conclusion: 'success' },
+        { number: 4, name: 'Run tests', conclusion: 'failure' },
+      ],
+    },
+  ];
+  const logs = {
+    1: '\uFEFF2026-01-01T00:00:01.1234567Z Adding label\n2026-01-01T00:00:02.0000000Z Updated status to "Ready For QA".\n2026-01-01T00:00:03.0000000Z done\n',
+    2: 'a\nb\nc\nd\ne\n',
+  };
+  const makeOctokit = (calls = []) => ({
+    paginate: async (fn, params) => {
+      calls.push(['jobs', params]);
+      return jobs;
+    },
+    rest: {
+      actions: {
+        getWorkflowRun: async (params) => {
+          calls.push(['run', params]);
+          return { data: run };
+        },
+        listJobsForWorkflowRun: () => {},
+        downloadJobLogsForWorkflowRun: async ({ job_id: jobId }) => {
+          calls.push(['log', jobId]);
+          return { data: logs[jobId] };
+        },
+      },
+    },
+  });
+
+  await t.test('parseViewRunArgs parses options strictly', () => {
+    const opts = parseViewRunArgs(['123', '-R', 'o/r', '--grep', '--- FAIL', '-i', '-F', '-C', '5', '-n', '50']);
+    assert.strictEqual(opts.runRef, '123');
+    assert.strictEqual(opts.repo, 'o/r');
+    assert.strictEqual(opts.grep, '--- FAIL');
+    assert.strictEqual(opts.log, true, '--grep implies --log');
+    assert.strictEqual(opts.ignoreCase, true);
+    assert.strictEqual(opts.fixedStrings, true);
+    assert.strictEqual(opts.context, 5);
+    assert.strictEqual(opts.limit, 50);
+    const defaults = parseViewRunArgs(['#5', '--failed', '--job=unit', '--json', '--timestamps', '-C=0', '--grep=x']);
+    assert.strictEqual(defaults.failed, true);
+    assert.strictEqual(defaults.job, 'unit');
+    assert.strictEqual(defaults.json, true);
+    assert.strictEqual(defaults.timestamps, true);
+    assert.strictEqual(defaults.context, 0);
+    assert.strictEqual(parseViewRunArgs(['https://github.com/o/r/actions/runs/5']).log, false);
+
+    assert.throws(() => parseViewRunArgs([]), /Missing run ID or URL/);
+    assert.throws(() => parseViewRunArgs(['abc']), /Invalid run ID or URL: 'abc'/);
+    assert.throws(() => parseViewRunArgs(['1', '2']), /Unexpected argument: 2/);
+    assert.throws(() => parseViewRunArgs(['1', '--log-failed']), /Unknown option: --log-failed/);
+    assert.throws(() => parseViewRunArgs(['1', '-i']), /only apply with --grep/);
+    assert.throws(() => parseViewRunArgs(['1', '-C', '2']), /only apply with --grep/);
+    assert.throws(() => parseViewRunArgs(['1', '--grep']), /Missing value for --grep/);
+    assert.throws(() => parseViewRunArgs(['1', '--grep', 'x', '-C', 'two']), /Invalid value for -C/);
+    assert.throws(() => parseViewRunArgs(['1', '-n', '0']), /Invalid value for -n/);
+    assert.throws(() => parseViewRunArgs(['1', '-R', 'bad']), /Invalid --repo 'bad'/);
+    assert.throws(() => parseViewRunArgs(['1', '-j']), /Missing value for -j/);
+  });
+
+  await t.test('resolveRunTarget takes the repo and job from a URL and rejects conflicts', () => {
+    assert.deepStrictEqual(resolveRunTarget('5'), { runId: 5, repoSpec: undefined });
+    assert.deepStrictEqual(resolveRunTarget('5', 'o/r'), { runId: 5, repoSpec: 'o/r' });
+    assert.deepStrictEqual(resolveRunTarget('https://github.com/o/r/actions/runs/5/job/6'), {
+      runId: 5,
+      repoSpec: 'o/r',
+      jobId: 6,
+    });
+    assert.deepStrictEqual(resolveRunTarget('https://github.com/O/R/actions/runs/5', 'o/r'), {
+      runId: 5,
+      repoSpec: 'o/r',
+    });
+    assert.throws(() => resolveRunTarget('https://github.com/o/r/actions/runs/5', 'x/y'), /Conflicting repositories/);
+  });
+
+  await t.test('cleanLogLine strips the BOM, ANSI codes, CR, and timestamps unless asked to keep them', () => {
+    const raw = `\uFEFF2026-01-01T00:00:01.1234567Z ${String.fromCharCode(27)}[31mred${String.fromCharCode(27)}[0m\r`;
+    assert.strictEqual(cleanLogLine(raw), 'red');
+    assert.strictEqual(cleanLogLine(raw, { timestamps: true }), '2026-01-01T00:00:01.1234567Z red');
+    assert.strictEqual(cleanLogLine(undefined), '');
+  });
+
+  await t.test('buildLogMatcher supports regex, literal, and case-insensitive matching', () => {
+    assert.ok(buildLogMatcher('Ready for QA', { ignoreCase: true })('to "Ready For QA"'));
+    assert.ok(!buildLogMatcher('Ready for QA')('to "Ready For QA"'));
+    assert.ok(buildLogMatcher('update(', { fixed: true })('call update(x)'));
+    assert.ok(buildLogMatcher('##[error]', { fixed: true, ignoreCase: true })('##[ERROR] boom'));
+    assert.ok(buildLogMatcher('exit code [1-9]')('exit code 2'));
+    assert.throws(() => buildLogMatcher('update('), /Invalid --grep regex 'update\(.*use -F/);
+  });
+
+  await t.test('grepLogLines merges overlapping context windows and flattenBlocks caps output', () => {
+    const lines = ['a', 'MATCH 1', 'b', 'MATCH 2', 'c', 'd', 'e', 'f', 'MATCH 3', 'g'];
+    const { blocks, matchCount } = grepLogLines(lines, (l) => l.startsWith('MATCH'), 1);
+    assert.strictEqual(matchCount, 3);
+    assert.deepStrictEqual(
+      blocks.map((b) => b.map((e) => `${e.line}${e.match ? ':' : '-'}`)),
+      [
+        ['1-', '2:', '3-', '4:', '5-'],
+        ['8-', '9:', '10-'],
+      ],
+    );
+    const flat = flattenBlocks(blocks, 6);
+    assert.strictEqual(flat.truncated, true);
+    assert.deepStrictEqual(
+      flat.entries.map((e) => (e.separator ? '--' : e.line)),
+      [1, 2, 3, 4, 5, '--', 8],
+    );
+    assert.strictEqual(flattenBlocks(blocks, 100).truncated, false);
+    assert.deepStrictEqual(
+      grepLogLines(lines, () => false, 2),
+      { blocks: [], matchCount: 0 },
+    );
+  });
+
+  await t.test('tailLogLines returns the last lines with their original numbers', () => {
+    assert.deepStrictEqual(tailLogLines(['a', 'b', 'c'], 2), {
+      entries: [
+        { line: 2, text: 'b' },
+        { line: 3, text: 'c' },
+      ],
+      omitted: 1,
+    });
+    assert.strictEqual(tailLogLines(['a'], 5).omitted, 0);
+  });
+
+  await t.test('selectJobs filters by ID, name substring, and failure', () => {
+    assert.deepStrictEqual(
+      selectJobs(jobs, { job: '2' }).map((j) => j.id),
+      [2],
+    );
+    assert.deepStrictEqual(
+      selectJobs(jobs, { job: 'unit tests' }).map((j) => j.id),
+      [2],
+    );
+    assert.deepStrictEqual(
+      selectJobs(jobs, { failed: true }).map((j) => j.id),
+      [2],
+    );
+    assert.deepStrictEqual(selectJobs(jobs, { job: 'label', failed: true }), []);
+    assert.throws(
+      () => selectJobs(jobs, { job: 'lint' }),
+      /No job matches 'lint'\. Jobs in this run: 'Label Related Issue'/,
+    );
+  });
+
+  await t.test('formatDuration formats elapsed time', () => {
+    assert.strictEqual(formatDuration('2026-01-01T00:00:00Z', '2026-01-01T00:00:12Z'), '12s');
+    assert.strictEqual(formatDuration('2026-01-01T00:00:00Z', '2026-01-01T00:01:20Z'), '1m 20s');
+    assert.strictEqual(formatDuration('2026-01-01T00:00:00Z', '2026-01-01T02:03:00Z'), '2h 3m');
+    assert.strictEqual(formatDuration(null, '2026-01-01T00:00:00Z'), '');
+  });
+
+  await t.test('viewRun without --log fetches no logs and the summary lists jobs and failed steps', async () => {
+    const calls = [];
+    const result = await viewRun({ octokit: makeOctokit(calls), owner: 'o', repo: 'r', runId: 99 });
+    assert.strictEqual(result.logs, undefined);
+    assert.deepStrictEqual(
+      calls.map((c) => c[0]),
+      ['run', 'jobs'],
+    );
+    assert.deepStrictEqual(calls[0][1], { owner: 'o', repo: 'r', run_id: 99 });
+    const text = formatViewRun(result);
+    assert.match(text, /Run: {6}Release Branch Merge #35 \(attempt 1\) \[id 99\]/);
+    assert.match(text, /Trigger: {2}workflow_run on main @ ed81f69 by bot/);
+    assert.match(text, /✓ Label Related Issue \[id 1\] success \(12s\)/);
+    assert.match(text, /X Unit Tests \(1\.8\.0\) \[id 2\] failure \(1m 20s\)/);
+    assert.match(text, /Failed step #4: Run tests \(failure\)/);
+    assert.doesNotMatch(text, /Checkout/);
+    assert.match(text, /Logs: add --log/);
+  });
+
+  await t.test('viewRun --grep prints numbered matches with context per selected job', async () => {
+    const calls = [];
+    const result = await viewRun({
+      octokit: makeOctokit(calls),
+      owner: 'o',
+      repo: 'r',
+      runId: 99,
+      job: 'label',
+      grep: 'ready for qa',
+      ignoreCase: true,
+      context: 1,
+    });
+    assert.deepStrictEqual(
+      calls.filter((c) => c[0] === 'log'),
+      [['log', 1]],
+    );
+    assert.strictEqual(result.logs[0].matchCount, 1);
+    const text = formatViewRun(result, { grep: 'ready for qa' });
+    assert.match(text, /Jobs \(1 of 2 shown\)/);
+    assert.match(text, /1 match\(es\) for "ready for qa" in 3 lines/);
+    assert.match(text, / {5}1- Adding label\n {5}2: Updated status to "Ready For QA"\.\n {5}3- done/);
+    assert.doesNotMatch(text, /Output capped/);
+
+    const json = toJsonResult(result);
+    assert.strictEqual(json.run.id, 99);
+    assert.strictEqual(json.totalJobs, 2);
+    assert.deepStrictEqual(json.logs[0], {
+      jobId: 1,
+      jobName: 'Label Related Issue',
+      unavailable: false,
+      totalLines: 3,
+      lines: [
+        { line: 1, text: 'Adding label', match: false },
+        { line: 2, text: 'Updated status to "Ready For QA".', match: true },
+        { line: 3, text: 'done', match: false },
+      ],
+      matchCount: 1,
+      truncated: false,
+    });
+  });
+
+  await t.test('viewRun rejects an invalid --grep regex before any API call', async () => {
+    const calls = [];
+    await assert.rejects(
+      viewRun({ octokit: makeOctokit(calls), owner: 'o', repo: 'r', runId: 99, grep: 'update(' }),
+      /use -F/,
+    );
+    assert.deepStrictEqual(calls, []);
+  });
+
+  await t.test('viewRun --log --failed tails failed job logs and reports the cap', async () => {
+    const result = await viewRun({
+      octokit: makeOctokit(),
+      owner: 'o',
+      repo: 'r',
+      runId: 99,
+      failed: true,
+      log: true,
+      limit: 2,
+    });
+    assert.deepStrictEqual(
+      result.jobs.map((j) => j.id),
+      [2],
+    );
+    assert.strictEqual(result.logs[0].omitted, 3);
+    const text = formatViewRun(result, { limit: 2 });
+    assert.match(text, /last 2 of 5 lines/);
+    assert.match(text, / {5}4 {2}d\n {5}5 {2}e/);
+    assert.match(text, /Output capped at 2 lines per job/);
+    assert.match(text, /download_logs\.js/);
+    assert.strictEqual(toJsonResult(result).logs[0].omitted, 3);
+  });
+
+  await t.test('viewRun marks unavailable logs', async () => {
+    const octokit = makeOctokit();
+    octokit.rest.actions.downloadJobLogsForWorkflowRun = async () => {
+      const err = new Error('gone');
+      err.status = 410;
+      throw err;
+    };
+    const result = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 99, job: '2', log: true });
+    assert.strictEqual(result.logs[0].unavailable, true);
+    assert.match(formatViewRun(result), /\(unavailable: expired or not yet generated\)/);
+  });
+});

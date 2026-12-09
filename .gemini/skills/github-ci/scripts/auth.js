@@ -192,9 +192,19 @@ export async function getRepoFromRemote(remote) {
  * 3. Go workspace path convention (e.g. '.../github.com/<owner>/<repo>')
  * 4. Git remote 'origin'
  * Throws an error if owner and repo cannot be determined.
+ * An explicit repoOverride (e.g. from `-R/--repo`) takes precedence over all of the above.
+ * @param {string} [repoOverride] - Repository in 'owner/repo' format
  * @returns {Promise<{owner: string, repo: string}>}
  */
-export async function getRepoDetails() {
+export async function getRepoDetails(repoOverride) {
+  if (repoOverride !== undefined && repoOverride !== null) {
+    const explicit = parseRepoSpec(repoOverride);
+    if (!explicit) {
+      throw new Error(`Invalid --repo '${repoOverride}' (expected 'owner/repo')`);
+    }
+    return explicit;
+  }
+
   const envRepo = parseRepoSpec(process.env.GH_REPO || process.env.GITHUB_REPOSITORY);
   if (envRepo) {
     return envRepo;

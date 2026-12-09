@@ -17,10 +17,11 @@ export const DEFAULT_AROUND_CONTEXT = 5;
 export const USAGE = `
 Usage: node read-lines.js <file_path> [options]
 
-Print the first lines, the last lines, a line range, or the lines around a line
-number of a text file, with line numbers. Replaces "cat file | head", "head -n",
-"tail -n", "sed -n 'a,bp'", "awk 'NR>=a && NR<=b'" and "cat file" on source and
-text files. To search a file for text with context, use grep.js instead.
+Print the first lines, the last lines, a line range, the lines around a line number,
+or the block between two patterns of a text file, with line numbers. Replaces
+"cat file", "cat file | head", "head -n", "tail -n", "sed -n 'a,bp'",
+"sed -n '/start/,/end/p'" and "awk 'NR>=a && NR<=b'" on source and text files.
+To search a file for text with context, use grep.js instead.
 
 Arguments:
   file_path                     Text file to read
@@ -37,6 +38,11 @@ Selection Options (pick at most one mode; default: from line 1):
   -e, --end-line <num>          Last line of a range (inclusive)
       --around <num>            Lines around line <num>; combine with -C
   -C, --context <num>           Lines before and after --around (default: ${DEFAULT_AROUND_CONTEXT})
+      --from <pattern>          Start at the first line matching <pattern> (a JavaScript regex)
+      --to <pattern>            End at the first line after the start that matches <pattern>
+                                (default: end of file). Like "sed -n '/from/,/to/p'"
+  -F, --fixed-strings           Treat --from and --to as literal text instead of regexes
+  -i, --ignore-case             Match --from and --to case-insensitively
 
 Output Options:
   -N, --no-line-numbers         Print raw lines without the "<num>: " prefix
@@ -46,14 +52,17 @@ Output Options:
   -h, --help                    Show this help message
 
 Examples:
+  node read-lines.js .github/workflows/release.yml
   node read-lines.js .github/workflows/scripts/report.test.js --head 30
   node read-lines.js .github/workflows/scripts/report.test.js --tail 50
   node read-lines.js .github/workflows/scripts/report.test.js --lines 1094:1126
   node read-lines.js internal/provider/provider.go --around 210 -C 10
+  node read-lines.js .github/workflows/scripts/releases.js --from "export async function runRcNotify" --to "^}"
   node read-lines.js go.mod --json
 
 Paths are resolved against the repository root. Selections past the end of the file
-are clamped; an empty selection is not an error (exit code 0).
+are clamped; an empty selection, or a --from pattern that matches nothing, is not an
+error (exit code 0).
 `.trim();
 
 const NUMERIC_OPTIONS = new Map([
@@ -75,6 +84,67 @@ const NUMERIC_OPTIONS = new Map([
 
 // Options whose value may legitimately be 0.
 const ZERO_ALLOWED = new Set(['context']);
+
+const PATTERN_OPTIONS = new Map([
+  ['--from', 'from'],
+  ['--to', 'to'],
+]);
+
+/**
+ * Builds a line predicate for a --from/--to pattern.
+ * @param {string} pattern
+ * @param {{fixed?: boolean, ignoreCase?: boolean}} [flags]
+ * @returns {(line: string) => boolean}
+ * @throws {Error} When the pattern is not a valid regular expression.
+ */
+export function buildPatternMatcher(pattern, { fixed = false, ignoreCase = false } = {}) {
+  if (fixed) {
+    const needle = ignoreCase ? pattern.toLowerCase() : pattern;
+    return (line) => (ignoreCase ? line.toLowerCase() : line).includes(needle);
+  }
+  const re = new RegExp(pattern, ignoreCase ? 'i' : '');
+  return (line) => re.test(line);
+}
+
+/**
+ * Resolves --from/--to patterns to a 1-based inclusive line range, like
+ * `sed -n '/from/,/to/p'`: the block starts at the first line matching `from`
+ * (line 1 when only `to` is given) and ends at the first later line matching `to`
+ * (the end of the file when `to` is omitted or never matches).
+ * @param {Array<string>} allLines
+ * @param {{from?: string|null, to?: string|null, fixedStrings?: boolean, ignoreCase?: boolean}} options
+ * @returns {{start: number, end: number, note: string|null}} `start` is 0 when `from` matches nothing.
+ */
+export function resolvePatternRange(allLines, options) {
+  const flags = { fixed: options.fixedStrings, ignoreCase: options.ignoreCase };
+  let start = 1;
+  if (options.from) {
+    const matchesFrom = buildPatternMatcher(options.from, flags);
+    const idx = allLines.findIndex((line) => matchesFrom(line));
+    if (idx === -1) {
+      return { start: 0, end: -1, note: `No line matches --from '${options.from}'.` };
+    }
+    start = idx + 1;
+  }
+  let end = allLines.length;
+  let note = null;
+  if (options.to) {
+    const matchesTo = buildPatternMatcher(options.to, flags);
+    // Like sed, the end pattern is checked from the line after the start line.
+    const offset = allLines.slice(start).findIndex((line) => matchesTo(line));
+    if (offset === -1) {
+      note = `No line after line ${start} matches --to '${options.to}'; showing to the end of the file.`;
+      if (options.fixedStrings && /[\\^$.*+?()[\]{}|]/.test(options.to)) {
+        note +=
+          ' -F applies to both --from and --to, so --to was matched as literal text. ' +
+          'To use a regex --to (such as "^}"), drop -F and escape regex characters in --from.';
+      }
+    } else {
+      end = start + offset + 1;
+    }
+  }
+  return { start, end, note };
+}
 
 /**
  * Splits "--opt=value" into its name and inline value.
@@ -131,6 +201,10 @@ export function parseReadLinesArgs(args = []) {
     endLine: null,
     around: null,
     context: null,
+    from: null,
+    to: null,
+    fixedStrings: false,
+    ignoreCase: false,
     lineNumbers: true,
     limit: DEFAULT_LIMIT,
     maxBytes: DEFAULT_MAX_BYTES,
@@ -169,7 +243,31 @@ export function parseReadLinesArgs(args = []) {
       continue;
     }
 
+    if (arg === '-F' || arg === '--fixed-strings') {
+      options.fixedStrings = true;
+      continue;
+    }
+
+    if (arg === '-i' || arg === '--ignore-case') {
+      options.ignoreCase = true;
+      continue;
+    }
+
     const { name, inline } = splitInline(arg);
+
+    if (PATTERN_OPTIONS.has(name)) {
+      // Patterns such as "^}" or "-- end" are taken as-is; only the next argument is consumed.
+      let val = inline;
+      if (val === null && i + 1 < args.length) {
+        val = args[++i];
+      }
+      if (!val) {
+        options.error = `Option '${name}' requires a pattern.`;
+        return options;
+      }
+      options[PATTERN_OPTIONS.get(name)] = val;
+      continue;
+    }
 
     if (name === '--lines') {
       let val = inline;
@@ -249,9 +347,30 @@ export function parseReadLinesArgs(args = []) {
   if (options.around !== null) {
     modes.push('--around');
   }
+  if (options.from !== null || options.to !== null) {
+    modes.push('--from/--to');
+  }
   if (modes.length > 1) {
-    options.error = `Options ${modes.join(' and ')} cannot be combined; choose one selection mode.`;
+    const hint = modes.includes('--from/--to') ? ' To cap a --from block, use -l/--limit <num>.' : '';
+    options.error = `Options ${modes.join(' and ')} cannot be combined; choose one selection mode.${hint}`;
     return options;
+  }
+
+  if ((options.fixedStrings || options.ignoreCase) && options.from === null && options.to === null) {
+    options.error =
+      "Options '-F' and '-i' apply to --from/--to. To search a file for text, use grep.js (which accepts -F and -i).";
+    return options;
+  }
+
+  for (const key of ['from', 'to']) {
+    if (options[key] !== null && !options.fixedStrings) {
+      try {
+        buildPatternMatcher(options[key], { ignoreCase: options.ignoreCase });
+      } catch (err) {
+        options.error = `Invalid --${key} regex '${options[key]}': ${err.message}. Use -F for literal text.`;
+        return options;
+      }
+    }
   }
 
   if (options.context !== null && options.around === null) {
@@ -385,10 +504,20 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
 
   const allLines = splitLines(typeof raw === 'string' ? raw : raw.toString('utf8'));
   const totalLines = allLines.length;
-  const { start, end } = selectRange(totalLines, options);
+  let rangeOptions = options;
+  let note = null;
+  if (options.from || options.to) {
+    const pattern = resolvePatternRange(allLines, options);
+    note = pattern.note;
+    if (pattern.start === 0) {
+      return { ...empty, totalLines, startLine: 0, endLine: -1, note };
+    }
+    rangeOptions = { startLine: pattern.start, endLine: pattern.end };
+  }
+  const { start, end } = selectRange(totalLines, rangeOptions);
 
   if (start > end) {
-    return { ...empty, totalLines, startLine: start, endLine: start - 1 };
+    return { ...empty, totalLines, startLine: start, endLine: start - 1, note };
   }
 
   const limit = options.limit || DEFAULT_LIMIT;
@@ -432,6 +561,7 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
     nextLine: remainingLines > 0 ? shownEnd + 1 : null,
     requestedEnd: end,
     truncated: remainingLines > 0 || lineCut,
+    note,
   };
 }
 
@@ -487,6 +617,7 @@ async function main() {
           remainingLines: result.remainingLines,
           nextLine: result.nextLine,
           truncated: result.truncated,
+          ...(result.note ? { note: result.note } : {}),
           lines: result.lines,
         },
         null,
@@ -497,15 +628,22 @@ async function main() {
   }
 
   if (result.lines.length === 0) {
-    console.error(
-      result.totalLines === 0
-        ? `Note: ${options.filePath} is empty.`
-        : `Note: no lines selected; ${options.filePath} has ${result.totalLines} lines.`,
-    );
+    let message;
+    if (result.note) {
+      message = `Note: ${result.note}`;
+    } else if (result.totalLines === 0) {
+      message = `Note: ${options.filePath} is empty.`;
+    } else {
+      message = `Note: no lines selected; ${options.filePath} has ${result.totalLines} lines.`;
+    }
+    console.error(message);
     return;
   }
 
   console.log(result.output.join('\n'));
+  if (result.note) {
+    console.log(`\nNote: ${result.note}`);
+  }
 
   if (result.remainingLines > 0) {
     console.log(

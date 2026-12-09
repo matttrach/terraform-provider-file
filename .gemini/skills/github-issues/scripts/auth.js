@@ -145,6 +145,32 @@ export function isGraphqlAuthError(error) {
 }
 
 /**
+ * Describes a GitHub Projects (v2) GraphQL error. Projects need the
+ * `read:project` token scope, which `gh auth login` does not grant by default,
+ * so a missing scope gets an actionable hint.
+ * @param {Error & {errors?: Array<{type?: string, message?: string}>}} error
+ * @returns {string}
+ */
+export function describeProjectError(error) {
+  const message = error?.message || String(error);
+  const missingScope =
+    (Array.isArray(error?.errors) && error.errors.some((e) => e?.type === 'INSUFFICIENT_SCOPES')) ||
+    /read:project|INSUFFICIENT_SCOPES|required scopes/i.test(message);
+  if (missingScope) {
+    return `${message} The token lacks the 'read:project' scope; ${PROJECT_ACCESS_HINT}`;
+  }
+  return message;
+}
+
+/**
+ * How to grant a token access to GitHub Projects (v2). GitHub returns `null`
+ * nodes (not an error) for projects the token cannot read, so callers also use
+ * this hint when items are silently hidden.
+ */
+export const PROJECT_ACCESS_HINT =
+  "grant project read access (gh/classic token: run 'gh auth refresh -s read:project'; fine-grained token: add the 'Projects: Read-only' organization permission) and retry.";
+
+/**
  * Parses an `owner/repo` string.
  * @param {string} value
  * @returns {{owner: string, repo: string}|null}

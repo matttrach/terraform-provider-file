@@ -124,16 +124,23 @@ export function parseCreateBranchArgs(args = []) {
  * Prints help and usage information.
  */
 export function printHelp() {
-  console.log(`Usage: create-branch.js <branch-name> [--base <base-branch>]
+  console.log(`Usage: create-branch.js <branch-name> [base-branch] [--base <base-branch>]
 
 Creates and checks out a new branch, synchronizing base from upstream or origin.
+Replaces 'git switch -c <branch> [base]' and 'git checkout -b <branch> [base]'.
 
 Arguments:
   branch-name                  Name of the new branch to create
+  base-branch                  Base branch to branch off from (same as --base)
 
 Options:
   -b, --base <base-branch>     Base branch to branch off from (default: auto-detected default branch)
   -h, --help                   Show this help message
+
+Examples:
+  create-branch.js fix/rc-notify-qa-status
+  create-branch.js fix/rc-notify-qa-status main
+  create-branch.js fix/backport --base release/v2
 `);
 }
 
@@ -153,7 +160,7 @@ async function main() {
   const { branchName, baseBranch } = parsed;
 
   if (!branchName) {
-    console.error('Usage: create-branch.js <branch-name> [--base <base-branch>]');
+    console.error('Usage: create-branch.js <branch-name> [base-branch] [--base <base-branch>]');
     process.exit(1);
   }
 

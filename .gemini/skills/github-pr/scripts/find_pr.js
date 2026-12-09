@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { assertPrUrlRepo, getCurrentPRNumber, getOctokit, getRepoDetails, isOptionLike } from './auth.js';
+import { assertPrUrlRepo, getCurrentPRNumber, getOctokit, getRepoDetails, isOptionLike, parsePrUrl } from './auth.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
@@ -140,6 +140,8 @@ export function summarizePR(pr) {
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
     mergedAt: pr.merged_at || null,
+    mergedBy: pr.merged_by?.login || null,
+    mergeCommitSha: pr.merged ? pr.merge_commit_sha || null : null,
     body: pr.body || '',
   };
 }
@@ -154,6 +156,11 @@ export function formatPR(pr, { files } = {}) {
   const s = summarizePR(pr);
   const lines = [`=== Pull Request #${s.number}: ${s.title} ===`];
   lines.push(`State:     ${s.state}${s.mergedAt ? ` (${s.mergedAt})` : ''}`);
+  if (s.state === 'MERGED' && (s.mergedBy || s.mergeCommitSha)) {
+    const by = s.mergedBy ? `by ${s.mergedBy}` : '';
+    const commit = s.mergeCommitSha ? `merge commit ${s.mergeCommitSha}` : '';
+    lines.push(`Merged:    ${[by, commit].filter(Boolean).join(', ')}`);
+  }
   lines.push(`Author:    ${s.author}`);
   lines.push(`Branch:    ${s.head} -> ${s.base}`);
   lines.push(`URL:       ${s.url}`);
@@ -190,14 +197,33 @@ export function formatPR(pr, { files } = {}) {
 }
 
 /**
- * Parses CLI arguments for find_pr.js and view_pr.js.
+ * Parses an `owner/repo` value for `-R/--repo` (a trailing `.git` is ignored).
+ * @param {string} value
+ * @returns {{owner: string, repo: string}}
+ * @throws {Error} When the value is not in 'owner/repo' format
+ */
+export function parseRepoOption(value) {
+  const match = String(value ?? '')
+    .trim()
+    .replace(/\.git$/, '')
+    .match(/^([^/\s]+)\/([^/\s]+)$/);
+  if (!match) {
+    throw new Error(`Invalid --repo '${value}' (expected 'owner/repo')`);
+  }
+  return { owner: match[1], repo: match[2] };
+}
+
+/**
+ * Parses CLI arguments for find_pr.js and view_pr.js. The repo key is only
+ * present when -R/--repo is given.
  * @param {Array<string>} [args]
- * @returns {{help: boolean, json: boolean, files: boolean, target?: string}}
+ * @returns {{help: boolean, json: boolean, files: boolean, target?: string, repo?: string}}
  */
 export function parseFindArgs(args = []) {
   const options = { help: false, json: false, files: false };
   const positionals = [];
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
     if (arg === '-h' || arg === '--help') {
       return { ...options, help: true };
     }
@@ -205,6 +231,21 @@ export function parseFindArgs(args = []) {
       options.json = true;
     } else if (arg === '--files') {
       options.files = true;
+    } else if (arg === '-R' || arg === '--repo') {
+      const value = args[i + 1];
+      if (value === undefined || value === '' || isOptionLike(value)) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      parseRepoOption(value);
+      options.repo = value;
+      i++;
+    } else if (arg.startsWith('-R=') || arg.startsWith('--repo=')) {
+      const value = arg.slice(arg.indexOf('=') + 1);
+      if (value === '') {
+        throw new Error(`Missing value for ${arg.slice(0, arg.indexOf('='))}`);
+      }
+      parseRepoOption(value);
+      options.repo = value;
     } else if (isOptionLike(arg)) {
       throw new Error(`Unknown option: ${arg}`);
     } else {
@@ -221,22 +262,50 @@ export function parseFindArgs(args = []) {
 }
 
 /**
+ * Resolves the target repository: -R/--repo first, then the repository of a
+ * PR URL target, then the workspace detection (GH_REPO, remotes, Go path).
+ * @param {{repo?: string, target?: string}} options
+ * @param {() => Promise<{owner: string, repo: string}>} detect
+ * @returns {Promise<{owner: string, repo: string}>}
+ */
+export async function resolveFindRepo(options, detect) {
+  if (options.repo) {
+    return parseRepoOption(options.repo);
+  }
+  const fromUrl = parsePrUrl(options.target);
+  if (fromUrl) {
+    return { owner: fromUrl.owner, repo: fromUrl.repo };
+  }
+  return detect();
+}
+
+/**
  * Prints help and usage information.
  */
 export function printHelp() {
-  console.log(`Usage: find_pr.js [pr_number_or_branch] [--files] [--json]
-       view_pr.js [pr_number_or_branch] [--files] [--json]
+  console.log(`Usage: find_pr.js [pr_number_or_branch] [-R owner/repo] [--files] [--json]
+       view_pr.js [pr_number_or_branch] [-R owner/repo] [--files] [--json]
 
 Shows a pull request: title, state, author, branches, labels, reviewers, mergeability,
-change counts, and description. Use it instead of 'gh pr view'. view_pr.js is the same command.
+change counts, merge details, and description. Use it instead of 'gh pr view' (including
+'gh pr view <n> --json ...'). view_pr.js is the same command.
 
 Arguments:
-  pr_number_or_branch          PR number, PR URL, or branch name (default: current branch)
+  pr_number_or_branch          PR number, PR URL, or branch name (default: current branch);
+                               a PR URL also selects its repository
 
 Options:
+  -R, --repo <owner/repo>      Target repository (overrides GH_REPO and git remote detection)
       --files                  Also list the changed files with per-file additions and deletions
-      --json                   Output the PR summary (and files with --files) as JSON
+      --json                   Output the PR summary (and files with --files) as JSON: number, title,
+                               state, author, head/base, url, labels, reviewers, mergeable,
+                               createdAt, updatedAt, mergedAt, mergedBy, mergeCommitSha, body, ...
   -h, --help                   Show this help message
+
+Examples:
+  node view_pr.js 2725 --json
+  node view_pr.js 2725 -R rancher/terraform-provider-rancher2
+  node view_pr.js https://github.com/rancher/terraform-provider-rancher2/pull/2725 --files
 
 Related:
   read_comments.js <pr>        Conversation and review threads ('gh pr view --comments')
@@ -274,7 +343,7 @@ export async function runCli(args, deps = {}) {
   }
 
   try {
-    const { owner, repo } = await getRepo();
+    const { owner, repo } = await resolveFindRepo(options, getRepo);
     const octokit = await getClient();
     const pr = await findPR({ octokit, owner, repo, target: options.target });
     const files = options.files ? await listPRFiles({ octokit, owner, repo, pullNumber: pr.number }) : undefined;

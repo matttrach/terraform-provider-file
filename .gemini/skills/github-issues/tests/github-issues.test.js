@@ -5,12 +5,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  describeProjectError,
   getOctokit,
   getRepoDetails,
   isGraphqlAuthError,
   parseAuthArgs,
   parseIssueRef,
   parseRepoSpec,
+  PROJECT_ACCESS_HINT,
   sys,
 } from '../scripts/auth.js';
 import {
@@ -21,7 +23,16 @@ import {
   parseListArgs,
   summarizeIssue,
 } from '../scripts/list_issues.js';
-import { cleanBody, fetchRelated, formatIssue, parseReadArgs, readIssue } from '../scripts/read_issue.js';
+import { formatProjectList, listProjects, normalizeProject, parseProjectArgs } from '../scripts/list_projects.js';
+import {
+  cleanBody,
+  fetchProjects,
+  fetchRelated,
+  formatIssue,
+  normalizeProjectFieldValue,
+  parseReadArgs,
+  readIssue,
+} from '../scripts/read_issue.js';
 
 function withEnv(vars, fn) {
   const saved = {};
@@ -746,4 +757,286 @@ test('github-issues skill - every script prints usage for --help', async (t) => 
       }
     }
   }
+});
+
+test('github-issues skill - projects', async (t) => {
+  const projectItem = (overrides = {}) => ({
+    isArchived: false,
+    project: { number: 7, title: 'Board', url: 'https://github.com/orgs/o/projects/7', closed: false },
+    fieldValues: {
+      nodes: [
+        { __typename: 'ProjectV2ItemFieldTextValue', text: 'Example issue', field: { name: 'Title' } },
+        { __typename: 'ProjectV2ItemFieldSingleSelectValue', name: 'Ready For QA', field: { name: 'Status' } },
+        { __typename: 'ProjectV2ItemFieldNumberValue', number: 3, field: { name: 'Points' } },
+      ],
+    },
+    ...overrides,
+  });
+  const projectsResponse = (nodes, totalCount = nodes.length) => ({
+    repository: { issueOrPullRequest: { projectItems: { totalCount, nodes } } },
+  });
+
+  await t.test('parseReadArgs accepts --projects', () => {
+    assert.strictEqual(parseReadArgs(['1', '--projects']).projects, true);
+    assert.strictEqual(parseReadArgs(['1']).projects, false);
+  });
+
+  await t.test('normalizeProjectFieldValue maps field types and skips Title/empty values', () => {
+    const f = (typename, extra) => normalizeProjectFieldValue({ __typename: typename, field: { name: 'F' }, ...extra });
+    assert.deepStrictEqual(f('ProjectV2ItemFieldSingleSelectValue', { name: 'Done' }), ['F', 'Done']);
+    assert.deepStrictEqual(f('ProjectV2ItemFieldTextValue', { text: 'hi' }), ['F', 'hi']);
+    assert.deepStrictEqual(f('ProjectV2ItemFieldNumberValue', { number: 0 }), ['F', 0]);
+    assert.deepStrictEqual(f('ProjectV2ItemFieldDateValue', { date: '2026-01-01' }), ['F', '2026-01-01']);
+    assert.deepStrictEqual(f('ProjectV2ItemFieldIterationValue', { title: 'Sprint 1', startDate: '2026-01-05' }), [
+      'F',
+      'Sprint 1 (starts 2026-01-05)',
+    ]);
+    assert.strictEqual(f('ProjectV2ItemFieldTextValue', { text: '' }), null);
+    assert.strictEqual(f('ProjectV2ItemFieldUserValue', {}), null);
+    assert.strictEqual(
+      normalizeProjectFieldValue({ __typename: 'ProjectV2ItemFieldTextValue', text: 'x', field: { name: 'Title' } }),
+      null,
+    );
+    assert.strictEqual(normalizeProjectFieldValue(null), null);
+  });
+
+  await t.test('fetchProjects returns projects with field values', async () => {
+    let vars;
+    const octokit = {
+      graphql: async (query, v) => {
+        vars = v;
+        return projectsResponse([projectItem(), projectItem({ isArchived: true })]);
+      },
+    };
+    const projects = await fetchProjects({ octokit, owner: 'o', repo: 'r', number: 5 });
+    assert.deepStrictEqual(vars, { owner: 'o', repo: 'r', number: 5 });
+    assert.deepStrictEqual(projects.errors, []);
+    assert.strictEqual(projects.items.length, 2);
+    assert.deepStrictEqual(projects.items[0], {
+      number: 7,
+      title: 'Board',
+      url: 'https://github.com/orgs/o/projects/7',
+      closed: false,
+      archived: false,
+      fields: { Status: 'Ready For QA', Points: 3 },
+    });
+    assert.strictEqual(projects.items[1].archived, true);
+  });
+
+  await t.test('fetchProjects reports projects hidden by missing token access', async () => {
+    const octokit = { graphql: async () => projectsResponse([null, projectItem()]) };
+    const projects = await fetchProjects({ octokit, owner: 'o', repo: 'r', number: 5 });
+    assert.strictEqual(projects.items.length, 1);
+    assert.strictEqual(projects.errors.length, 1);
+    assert.match(projects.errors[0], /1 project item\(s\) are hidden/);
+    assert.match(projects.errors[0], /gh auth refresh -s read:project/);
+  });
+
+  await t.test('fetchProjects reports truncation and errors without throwing', async () => {
+    const truncated = await fetchProjects({
+      octokit: { graphql: async () => projectsResponse([projectItem()], 60) },
+      owner: 'o',
+      repo: 'r',
+      number: 5,
+    });
+    assert.match(truncated.errors.join('\n'), /Only the first 1 of 60 project items/);
+
+    const scopeError = Object.assign(
+      new Error("Your token has not been granted the required scopes: ['read:project']"),
+      {
+        errors: [{ type: 'INSUFFICIENT_SCOPES' }],
+      },
+    );
+    const failed = await fetchProjects({
+      octokit: {
+        graphql: async () => {
+          throw scopeError;
+        },
+      },
+      owner: 'o',
+      repo: 'r',
+      number: 5,
+    });
+    assert.deepStrictEqual(failed.items, []);
+    assert.match(failed.errors[0], /^Projects unavailable: .*gh auth refresh -s read:project/);
+  });
+
+  await t.test('describeProjectError adds a hint only for scope errors', () => {
+    assert.match(
+      describeProjectError({ message: 'denied', errors: [{ type: 'INSUFFICIENT_SCOPES' }] }),
+      new RegExp(
+        `denied The token lacks the 'read:project' scope; ${PROJECT_ACCESS_HINT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+      ),
+    );
+    assert.match(describeProjectError(new Error('requires read:project')), /gh auth refresh/);
+    assert.strictEqual(describeProjectError(new Error('boom')), 'boom');
+    assert.strictEqual(describeProjectError('plain'), 'plain');
+  });
+
+  await t.test('readIssue adds projects only when requested and formatIssue renders them', async () => {
+    let graphqlCalls = 0;
+    const octokit = {
+      graphql: async () => {
+        graphqlCalls++;
+        return projectsResponse([projectItem()]);
+      },
+      rest: { issues: { get: async () => ({ data: rawIssue() }) } },
+    };
+    const without = await readIssue({ octokit, owner: 'o', repo: 'r', number: 1, includeComments: false });
+    assert.strictEqual(Object.hasOwn(without, 'projects'), false);
+    assert.strictEqual(graphqlCalls, 0);
+    assert.doesNotMatch(formatIssue(without), /--- Projects ---/);
+
+    const withProjects = await readIssue({
+      octokit,
+      owner: 'o',
+      repo: 'r',
+      number: 1,
+      includeComments: false,
+      projects: true,
+    });
+    assert.strictEqual(graphqlCalls, 1);
+    const text = formatIssue(withProjects);
+    assert.match(
+      text,
+      /--- Projects ---\nBoard \(#7\) {2}https:\/\/github\.com\/orgs\/o\/projects\/7\n {2}Status: Ready For QA, Points: 3/,
+    );
+
+    const empty = formatIssue({ ...withProjects, projects: { items: [], errors: [] } });
+    assert.match(empty, /--- Projects ---\nNot in any project\./);
+    const errored = formatIssue({ ...withProjects, projects: { items: [], errors: ['nope'] } });
+    assert.match(errored, /--- Projects ---\n⚠️ {2}nope/);
+    assert.doesNotMatch(errored, /Not in any project/);
+  });
+});
+
+test('github-issues skill - list_projects', async (t) => {
+  const node = (n, overrides = {}) => ({
+    number: n,
+    title: `Project ${n}`,
+    url: `https://github.com/orgs/o/projects/${n}`,
+    closed: false,
+    public: true,
+    shortDescription: null,
+    updatedAt: '2026-01-02T03:04:05Z',
+    items: { totalCount: n * 10 },
+    ...overrides,
+  });
+  const page = (nodes, { hasNextPage = false, endCursor = null, totalCount = nodes.length } = {}) => ({
+    repositoryOwner: { login: 'o', projectsV2: { totalCount, pageInfo: { hasNextPage, endCursor }, nodes } },
+  });
+
+  await t.test('parseProjectArgs parses options and rejects invalid input', () => {
+    assert.deepStrictEqual(parseProjectArgs([]), {
+      search: undefined,
+      closed: false,
+      limit: 30,
+      json: false,
+      help: false,
+    });
+    assert.deepStrictEqual(parseProjectArgs(['qa', 'board', '--owner', 'rancher', '--closed', '-n', '5', '--json']), {
+      search: 'qa board',
+      closed: true,
+      limit: 5,
+      json: true,
+      help: false,
+      owner: 'rancher',
+    });
+    assert.strictEqual(parseProjectArgs(['-R', 'o/r']).repo, 'o/r');
+    assert.strictEqual(parseProjectArgs(['-q', 'x']).search, 'x');
+    assert.throws(() => parseProjectArgs(['-n', '0']), /Invalid --limit/);
+    assert.throws(() => parseProjectArgs(['-n', '5x']), /Invalid --limit/);
+    assert.throws(() => parseProjectArgs(['--owner', 'bad/owner']), /Invalid --owner/);
+    assert.throws(() => parseProjectArgs(['--bogus']), /Unknown option/);
+  });
+
+  await t.test('normalizeProject maps GraphQL fields', () => {
+    assert.deepStrictEqual(normalizeProject(node(2, { shortDescription: 'desc', public: false })), {
+      number: 2,
+      title: 'Project 2',
+      url: 'https://github.com/orgs/o/projects/2',
+      closed: false,
+      public: false,
+      description: 'desc',
+      updatedAt: '2026-01-02T03:04:05Z',
+      itemCount: 20,
+    });
+    assert.strictEqual(normalizeProject({ number: 1, items: null }).itemCount, null);
+  });
+
+  await t.test('listProjects filters closed projects, paginates, and honors limit', async () => {
+    const calls = [];
+    const octokit = {
+      graphql: async (query, vars) => {
+        calls.push(vars);
+        if (!vars.after) {
+          return page([node(1), node(2, { closed: true })], { hasNextPage: true, endCursor: 'c1', totalCount: 5 });
+        }
+        return page([node(3), node(4), node(5)], { totalCount: 5 });
+      },
+    };
+    const result = await listProjects({ octokit, owner: 'o', search: 'qa', limit: 3 });
+    assert.deepStrictEqual(
+      result.projects.map((p) => p.number),
+      [1, 3, 4],
+    );
+    assert.strictEqual(result.totalCount, 5);
+    assert.deepStrictEqual(result.warnings, []);
+    assert.deepStrictEqual(calls[0], { login: 'o', first: 50, after: null, search: 'qa' });
+    assert.strictEqual(calls[1].after, 'c1');
+
+    const withClosed = await listProjects({ octokit, owner: 'o', closed: true, limit: 2 });
+    assert.deepStrictEqual(
+      withClosed.projects.map((p) => p.number),
+      [1, 2],
+    );
+  });
+
+  await t.test('listProjects stops and warns when the token cannot read projects', async () => {
+    let calls = 0;
+    const octokit = {
+      graphql: async () => {
+        calls++;
+        return page([null, null], { hasNextPage: true, endCursor: 'c', totalCount: 133 });
+      },
+    };
+    const result = await listProjects({ octokit, owner: 'o' });
+    assert.strictEqual(calls, 1);
+    assert.deepStrictEqual(result.projects, []);
+    assert.match(result.warnings[0], /None of the 133 project\(s\) are readable/);
+
+    const partial = await listProjects({ octokit: { graphql: async () => page([null, node(1)]) }, owner: 'o' });
+    assert.match(partial.warnings[0], /1 project\(s\) are hidden/);
+  });
+
+  await t.test('listProjects reports missing owners and scope errors', async () => {
+    await assert.rejects(
+      () => listProjects({ octokit: { graphql: async () => ({ repositoryOwner: null }) }, owner: 'ghost' }),
+      /Owner 'ghost' not found/,
+    );
+    await assert.rejects(
+      () =>
+        listProjects({
+          octokit: {
+            graphql: async () => {
+              throw Object.assign(new Error('denied'), { errors: [{ type: 'INSUFFICIENT_SCOPES' }] });
+            },
+          },
+          owner: 'o',
+        }),
+      /denied The token lacks the 'read:project' scope/,
+    );
+  });
+
+  await t.test('formatProjectList renders projects', () => {
+    const text = formatProjectList([
+      normalizeProject(node(1, { shortDescription: 'QA board' })),
+      normalizeProject(node(2, { closed: true, public: false })),
+    ]);
+    assert.match(
+      text,
+      /^#1 {2}Project 1 {2}\(10 items, public, updated .+\)\n {6}https:\/\/github\.com\/orgs\/o\/projects\/1\n {6}QA board/,
+    );
+    assert.match(text, /#2 {2}Project 2 {2}\(CLOSED, 20 items, private, updated .+\)/);
+  });
 });

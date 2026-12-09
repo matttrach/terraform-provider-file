@@ -87,7 +87,7 @@ _Note: `remediate_pr.js` automatically invokes this operation upon closing threa
 
 ### 4. View and Find a PR
 
-Use `view_pr.js` (or its alias `find_pr.js`) instead of `gh pr view`. It prints the title, state, author, head and base branches, URL, labels, assignees, requested reviewers, milestone, mergeability, change counts, comment count, and description.
+Use `view_pr.js` (or its alias `find_pr.js`) instead of `gh pr view`. It prints the title, state, author, head and base branches, URL, labels, assignees, requested reviewers, milestone, mergeability, change counts, comment count, merge details (who merged it and the merge commit SHA), and description.
 
 To view the pull request for the current branch:
 
@@ -95,18 +95,19 @@ To view the pull request for the current branch:
 node ./scripts/view_pr.js
 ```
 
-To view a specific PR by number, URL, or branch name:
+To view a specific PR by number, URL, or branch name, optionally in another repository (`-R`; a PR URL selects its repository automatically):
 
 ```bash
 node ./scripts/view_pr.js 123
 node ./scripts/view_pr.js fix/my-branch
+node ./scripts/view_pr.js 2725 -R rancher/terraform-provider-rancher2
 ```
 
-To also list the changed files with per-file additions and deletions (instead of `gh pr view --json files` or `gh pr diff --name-only`), or to get JSON:
+To also list the changed files with per-file additions and deletions (instead of `gh pr view --json files` or `gh pr diff --name-only`), or to get JSON (instead of `gh pr view <n> --json url,title,state,mergeCommit,mergedAt`; the JSON includes `url`, `title`, `state`, `createdAt`, `mergedAt`, `mergedBy`, and `mergeCommitSha`):
 
 ```bash
 node ./scripts/view_pr.js 123 --files
-node ./scripts/view_pr.js 123 --json
+node ./scripts/view_pr.js 2725 --json
 ```
 
 Related: `read_comments.js <pr>` shows the conversation and review threads (instead of `gh pr view --comments`), and the `github-ci` skill shows check runs and logs (instead of `gh pr checks`).

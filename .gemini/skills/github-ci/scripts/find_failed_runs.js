@@ -3,10 +3,13 @@ import { getCurrentBranch, getOctokit, getRepoDetails } from './auth.js';
 import {
   RUN_LIFECYCLE_STATUSES,
   isMainModule,
+  listRunsPage,
   requireEqualsValue,
   requireOptionValue,
   requirePositiveInt,
   requireRunStatus,
+  resolveWorkflow,
+  summarizeRun,
 } from './utils.js';
 
 /**
@@ -18,12 +21,14 @@ import {
  * @param {string} [params.branch]
  * @param {number} [params.limit=10]
  * @param {string} [params.status] - A lifecycle status or conclusion; unknown values throw
+ * @param {string|number} [params.workflow] - Workflow name, file name, or ID to scope the search to
  * @returns {Promise<Array>} Failed runs
  */
-export async function findFailedRuns({ octokit, owner, repo, branch, limit = 10, status }) {
+export async function findFailedRuns({ octokit, owner, repo, branch, limit = 10, status, workflow }) {
   if (status) {
     requireRunStatus(status);
   }
+  const workflowId = workflow ? await resolveWorkflow({ octokit, owner, repo, workflow }) : undefined;
   const failedRuns = [];
   const perPage = Math.min(Math.max(limit, 30), 100);
   let page = 1;
@@ -42,8 +47,7 @@ export async function findFailedRuns({ octokit, owner, repo, branch, limit = 10,
       req.branch = branch;
     }
 
-    const { data } = await octokit.rest.actions.listWorkflowRunsForRepo(req);
-    const runs = data.workflow_runs || [];
+    const runs = await listRunsPage({ octokit, workflowId, ...req });
     if (runs.length === 0) {
       break;
     }
@@ -82,18 +86,28 @@ export async function findFailedRuns({ octokit, owner, repo, branch, limit = 10,
  * - [branch] (e.g. 'main', 'all', 'current')
  * - [branch, limit]
  * - [branch, -n, limit]
+ * - [-w, workflow] or [--workflow, workflow] or [--workflow=workflow]
+ * - [-R, owner/repo] or [--repo, owner/repo] or [--repo=owner/repo]
+ * - [--json]
  * Limits must be positive integers, options require a value, the status must be
  * a known lifecycle status or conclusion, and unknown flags or extra positional
- * arguments are rejected.
+ * arguments are rejected. When a workflow is given without an explicit branch
+ * (`-b` or positional), the branch defaults to 'all', like `gh run list --workflow`.
+ * The workflow, repo, and json keys are only present when set.
  * @param {Array<string>} [args]
- * @returns {{branchTarget: string, limit: number, status?: string}}
+ * @returns {{branchTarget: string, limit: number, status?: string, workflow?: string, repo?: string,
+ *   json?: boolean}}
  */
 export function parseRunArgs(args = []) {
   let limit = 10;
   let branchTarget = 'current';
   let branchSet = false;
+  let branchExplicit = false;
   let limitSet = false;
   let status = undefined;
+  let workflow;
+  let repo;
+  let json = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -104,12 +118,24 @@ export function parseRunArgs(args = []) {
       limit = requirePositiveInt(arg.slice(0, eq), arg.slice(eq + 1));
     } else if (arg === '-b' || arg === '--branch') {
       branchTarget = requireOptionValue(args, i++);
+      branchExplicit = true;
     } else if (arg.startsWith('-b=') || arg.startsWith('--branch=')) {
       branchTarget = requireEqualsValue(arg);
+      branchExplicit = true;
     } else if (arg === '-s' || arg === '--status') {
       status = requireRunStatus(requireOptionValue(args, i++));
     } else if (arg.startsWith('-s=') || arg.startsWith('--status=')) {
       status = requireRunStatus(arg.slice(arg.indexOf('=') + 1));
+    } else if (arg === '-w' || arg === '--workflow') {
+      workflow = requireOptionValue(args, i++);
+    } else if (arg.startsWith('-w=') || arg.startsWith('--workflow=')) {
+      workflow = requireEqualsValue(arg);
+    } else if (arg === '-R' || arg === '--repo') {
+      repo = requireOptionValue(args, i++);
+    } else if (arg.startsWith('-R=') || arg.startsWith('--repo=')) {
+      repo = requireEqualsValue(arg);
+    } else if (arg === '--json') {
+      json = true;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option: ${arg}`);
     } else if (/^\d+$/.test(arg)) {
@@ -124,10 +150,39 @@ export function parseRunArgs(args = []) {
       }
       branchTarget = arg;
       branchSet = true;
+      branchExplicit = true;
     }
   }
 
-  return { branchTarget, limit, status };
+  if (workflow && !branchExplicit) {
+    branchTarget = 'all';
+  }
+  const parsed = { branchTarget, limit, status };
+  if (workflow) {
+    parsed.workflow = workflow;
+  }
+  if (repo) {
+    parsed.repo = repo;
+  }
+  if (json) {
+    parsed.json = true;
+  }
+  return parsed;
+}
+
+/**
+ * Resolves a parsed branch target ('all', 'current', or a name) to the API branch filter.
+ * @param {string} branchTarget
+ * @returns {Promise<string|undefined>} The branch, or undefined for all branches
+ */
+export async function resolveBranchTarget(branchTarget) {
+  if (branchTarget === 'all') {
+    return undefined;
+  }
+  if (branchTarget === 'current') {
+    return (await getCurrentBranch()) || undefined;
+  }
+  return branchTarget;
 }
 
 /**
@@ -135,10 +190,11 @@ export function parseRunArgs(args = []) {
  */
 export function printHelp() {
   console.log(`Usage: find_failed_runs.js [branch] [limit]
-   or: find_failed_runs.js [-b branch] [-n limit] [-s status]
+   or: find_failed_runs.js [-b branch] [-n limit] [-s status] [-w workflow] [-R owner/repo] [--json]
 
 Arguments:
-  branch                       Target branch (e.g. 'main', 'all', 'current') (default: 'current')
+  branch                       Target branch (e.g. 'main', 'all', 'current') (default: 'current',
+                               or 'all' when --workflow is given)
   limit                        Maximum number of runs to list (default: 10)
 
 Options:
@@ -146,6 +202,10 @@ Options:
   -n, --limit <num>            Maximum number of runs to list (default: 10)
   -s, --status <status>        Filter by run status or conclusion (e.g. 'completed', 'in_progress', 'failure');
                                unknown values are rejected
+  -w, --workflow <workflow>    Only runs of this workflow: its name (e.g. "Release Branch Merge",
+                               case-insensitive), file name (e.g. release.yml), or numeric ID
+  -R, --repo <owner/repo>      Target repository (overrides GH_REPO and git remote detection)
+      --json                   Output the runs as JSON
   -h, --help                   Show this help message
 
 Environment Variables:
@@ -167,24 +227,23 @@ async function main() {
     console.error(`❌ ${err.message}`);
     process.exit(1);
   }
-  const { branchTarget, limit, status } = parsedArgs;
+  const { branchTarget, limit, status, workflow, repo: repoOverride, json } = parsedArgs;
 
-  let branch;
-  if (branchTarget === 'all') {
-    branch = undefined;
-  } else if (branchTarget === 'current') {
-    branch = await getCurrentBranch();
-  } else {
-    branch = branchTarget;
-  }
-
-  const { owner, repo } = await getRepoDetails();
+  const branch = await resolveBranchTarget(branchTarget);
+  const { owner, repo } = await getRepoDetails(repoOverride);
   const octokit = await getOctokit();
 
   try {
-    const runs = await findFailedRuns({ octokit, owner, repo, branch, limit, status });
+    const runs = await findFailedRuns({ octokit, owner, repo, branch, limit, status, workflow });
+    if (json) {
+      console.log(JSON.stringify(runs.map(summarizeRun), null, 2));
+      return;
+    }
     const statusNote = status ? `, Status: ${status}` : '';
-    console.log(`=== Failed Workflow Runs for ${owner}/${repo} (Branch: ${branch || 'all'}${statusNote}) ===\n`);
+    const workflowNote = workflow ? `, Workflow: ${workflow}` : '';
+    console.log(
+      `=== Failed Workflow Runs for ${owner}/${repo} (Branch: ${branch || 'all'}${statusNote}${workflowNote}) ===\n`,
+    );
     if (runs.length === 0) {
       console.log('No failed workflow runs found.');
       return;
@@ -195,6 +254,7 @@ async function main() {
       console.log(`   Conclusion: ${r.conclusion} | Event: ${r.event} | Triggered: ${r.created_at}`);
       console.log(`   URL: ${r.html_url}`);
     }
+    console.log(`\nDetails: node view_run.js <run_id>  (add --failed --log, or --grep <pattern> -C 3)`);
   } catch (err) {
     console.error(`❌ Error finding failed workflow runs: ${err.message}`);
     process.exit(1);

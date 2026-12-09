@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { getOctokit, getRepoDetails, isMainModule, parseIssueRef } from './auth.js';
+import {
+  describeProjectError,
+  getOctokit,
+  getRepoDetails,
+  isMainModule,
+  parseIssueRef,
+  PROJECT_ACCESS_HINT,
+} from './auth.js';
 import { formatDate, summarizeIssue } from './list_issues.js';
 
 const MAX_PAGES = 50;
@@ -58,6 +65,37 @@ query($owner: String!, $repo: String!, $number: Int!, $linkedPrsAfter: String) {
 }
 `;
 
+const FIELD_NAME = 'field { ... on ProjectV2FieldCommon { name } }';
+
+const PROJECT_ITEMS_CONNECTION = `projectItems(first: 50) {
+        totalCount
+        nodes {
+          isArchived
+          project { number title url closed }
+          fieldValues(first: 50) {
+            nodes {
+              __typename
+              ... on ProjectV2ItemFieldSingleSelectValue { name ${FIELD_NAME} }
+              ... on ProjectV2ItemFieldTextValue { text ${FIELD_NAME} }
+              ... on ProjectV2ItemFieldNumberValue { number ${FIELD_NAME} }
+              ... on ProjectV2ItemFieldDateValue { date ${FIELD_NAME} }
+              ... on ProjectV2ItemFieldIterationValue { title startDate ${FIELD_NAME} }
+            }
+          }
+        }
+      }`;
+
+const PROJECTS_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issueOrPullRequest(number: $number) {
+      ... on Issue { ${PROJECT_ITEMS_CONNECTION} }
+      ... on PullRequest { ${PROJECT_ITEMS_CONNECTION} }
+    }
+  }
+}
+`;
+
 const REACTION_LABELS = {
   '+1': '👍',
   '-1': '👎',
@@ -103,6 +141,7 @@ export function parseReadArgs(argv) {
       'no-comments': { type: 'boolean', default: false },
       last: { type: 'string' },
       related: { type: 'boolean', short: 'r', default: false },
+      projects: { type: 'boolean', default: false },
       raw: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -127,6 +166,7 @@ export function parseReadArgs(argv) {
     includeComments: !values['no-comments'],
     last,
     related: values.related,
+    projects: values.projects,
     raw: values.raw,
     json: values.json,
     help: values.help,
@@ -353,6 +393,96 @@ export async function fetchRelated({ octokit, owner, repo, number }) {
 }
 
 /**
+ * Normalizes one GitHub Projects (v2) field value node to `[fieldName, value]`.
+ * Returns null for unsupported field types, empty values, and the built-in
+ * Title field (it repeats the issue title).
+ * @param {object} node
+ * @returns {[string, string|number]|null}
+ */
+export function normalizeProjectFieldValue(node) {
+  const name = node?.field?.name;
+  if (!name || name === 'Title') {
+    return null;
+  }
+  let value;
+  switch (node.__typename) {
+    case 'ProjectV2ItemFieldSingleSelectValue':
+      value = node.name;
+      break;
+    case 'ProjectV2ItemFieldTextValue':
+      value = node.text;
+      break;
+    case 'ProjectV2ItemFieldNumberValue':
+      value = node.number;
+      break;
+    case 'ProjectV2ItemFieldDateValue':
+      value = node.date;
+      break;
+    case 'ProjectV2ItemFieldIterationValue':
+      value = node.startDate ? `${node.title} (starts ${node.startDate})` : node.title;
+      break;
+    default:
+      return null;
+  }
+  return value === undefined || value === null || value === '' ? null : [name, value];
+}
+
+/**
+ * Fetches the GitHub Projects (v2) an issue or pull request belongs to, with
+ * each item's field values (e.g. Status). Failures (including a token without
+ * the read:project scope) are reported in `errors` rather than thrown.
+ * @param {object} params
+ * @param {import('octokit').Octokit} params.octokit
+ * @param {string} params.owner
+ * @param {string} params.repo
+ * @param {number} params.number
+ * @returns {Promise<{items: Array<{number: number, title: string, url: string, closed: boolean,
+ *   archived: boolean, fields: Record<string, string|number>}>, errors: string[]}>}
+ */
+export async function fetchProjects({ octokit, owner, repo, number }) {
+  const projects = { items: [], errors: [] };
+  try {
+    const res = await octokit.graphql(PROJECTS_QUERY, { owner, repo, number });
+    const connection = res?.repository?.issueOrPullRequest?.projectItems;
+    const nodes = connection?.nodes || [];
+    let hidden = 0;
+    for (const node of nodes) {
+      if (!node?.project) {
+        hidden += 1;
+        continue;
+      }
+      const fields = {};
+      for (const fv of node.fieldValues?.nodes || []) {
+        const entry = normalizeProjectFieldValue(fv);
+        if (entry) {
+          fields[entry[0]] = entry[1];
+        }
+      }
+      projects.items.push({
+        number: node.project.number,
+        title: node.project.title,
+        url: node.project.url,
+        closed: Boolean(node.project.closed),
+        archived: Boolean(node.isArchived),
+        fields,
+      });
+    }
+    const total = Number.isInteger(connection?.totalCount) ? connection.totalCount : nodes.length;
+    if (hidden > 0) {
+      projects.errors.push(
+        `${hidden} project item(s) are hidden because the token cannot read their project; ${PROJECT_ACCESS_HINT}`,
+      );
+    }
+    if (total > nodes.length) {
+      projects.errors.push(`Only the first ${nodes.length} of ${total} project items were retrieved.`);
+    }
+  } catch (err) {
+    projects.errors.push(`Projects unavailable: ${describeProjectError(err)}`);
+  }
+  return projects;
+}
+
+/**
  * Reads an issue with its description, comments, and optionally related items.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
@@ -362,8 +492,9 @@ export async function fetchRelated({ octokit, owner, repo, number }) {
  * @param {boolean} [params.includeComments=true]
  * @param {number} [params.last] - Only return the last N comments
  * @param {boolean} [params.related=false]
+ * @param {boolean} [params.projects=false] - Include GitHub Projects (v2) membership and field values
  * @param {boolean} [params.raw=false] - Keep HTML comments in bodies
- * @returns {Promise<{issue: object, body: string, reactions: object, closedBy: string|null, comments: object[], totalComments: number, warnings: string[], related: object|null}>}
+ * @returns {Promise<{issue: object, body: string, reactions: object, closedBy: string|null, comments: object[], totalComments: number, warnings: string[], related: object|null, projects?: object}>}
  */
 export async function readIssue({
   octokit,
@@ -373,6 +504,7 @@ export async function readIssue({
   includeComments = true,
   last,
   related = false,
+  projects = false,
   raw: keepRaw = false,
 }) {
   const { data: raw } = await octokit.rest.issues.get({ owner, repo, issue_number: number });
@@ -420,7 +552,7 @@ export async function readIssue({
     }
   }
 
-  return {
+  const result = {
     issue: { repository: `${owner}/${repo}`, ...summarizeIssue(raw) },
     body: cleanBody(raw.body, keepRaw),
     reactions,
@@ -430,6 +562,10 @@ export async function readIssue({
     warnings,
     related: related ? await fetchRelated({ octokit, owner, repo, number }) : null,
   };
+  if (projects) {
+    result.projects = await fetchProjects({ octokit, owner, repo, number });
+  }
+  return result;
 }
 
 /**
@@ -454,7 +590,7 @@ function formatRefs(items, defaultRepo) {
  * @returns {string}
  */
 export function formatIssue(result) {
-  const { issue, body, reactions, closedBy, comments, totalComments, warnings, related } = result;
+  const { issue, body, reactions, closedBy, comments, totalComments, warnings, related, projects } = result;
   const lines = [];
 
   lines.push(`=== Issue #${issue.number}: ${issue.title} ===`);
@@ -536,6 +672,24 @@ export function formatIssue(result) {
     }
   }
 
+  if (projects) {
+    lines.push('', '--- Projects ---');
+    if (projects.items.length === 0 && projects.errors.length === 0) {
+      lines.push('Not in any project.');
+    }
+    for (const p of projects.items) {
+      const flags = [p.closed ? 'project closed' : '', p.archived ? 'item archived' : ''].filter(Boolean);
+      const fields = Object.entries(p.fields)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(', ');
+      lines.push(`${p.title} (#${p.number})${flags.length ? ` [${flags.join(', ')}]` : ''}  ${p.url}`);
+      lines.push(`  ${fields || '(no field values set)'}`);
+    }
+    for (const e of projects.errors) {
+      lines.push(`⚠️  ${e}`);
+    }
+  }
+
   if (totalComments === 0) {
     lines.push('', '--- Comments (0) ---', 'No comments.');
   } else if (comments.length === 0) {
@@ -567,6 +721,7 @@ export function printHelp() {
   console.log(`Usage: read_issue.js <issue> [options]
 
 Reads a GitHub issue: metadata, description, and the full comment conversation.
+Replaces 'gh issue view' (including --json fields, --comments, and projectItems).
 
 Arguments:
   issue                        Issue number (123 or #123), owner/repo#123, or issue URL
@@ -576,13 +731,18 @@ Options:
       --no-comments            Skip fetching comments
       --last <n>               Only show the last N comments
   -r, --related                Include parent/sub-issues, linked PRs, cross-references, and commits
+      --projects               Include the GitHub Projects the issue is in, with field values such as
+                               Status (needs the read:project token scope)
       --raw                    Keep HTML comments (e.g. template hints) in issue and comment bodies
-      --json                   Output results as JSON
+      --json                   Output results as JSON (issue.html_url, title, state, created_at,
+                               labels, ..., plus comments, related, and projects when requested)
   -h, --help                   Show this help message
 
 Examples:
   read_issue.js 123
   read_issue.js 123 --related
+  read_issue.js 2673 --projects --no-comments
+  read_issue.js 2726 --no-comments --json
   read_issue.js rancher/terraform-provider-file#42 --last 5
   read_issue.js https://github.com/owner/repo/issues/7 --json
 
@@ -633,6 +793,7 @@ async function main() {
       includeComments: options.includeComments,
       last: options.last,
       related: options.related,
+      projects: options.projects,
       raw: options.raw,
     });
 

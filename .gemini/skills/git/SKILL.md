@@ -23,6 +23,7 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 | `git push --force-with-lease origin <b>`   | `node ./scripts/push.js -f origin <b>`                        |
 | `git checkout <b>` / `git switch <b>`      | `node ./scripts/switch-branch.js <b>`                         |
 | `git checkout -b <b>`                      | `node ./scripts/create-branch.js <b>`                         |
+| `git switch -c <b> main`                   | `node ./scripts/create-branch.js <b> main`                    |
 | `git diff` / `git diff --staged`           | `node ./scripts/get_diff_to_review.js [--staged]`             |
 | `git diff main...HEAD`                     | `node ./scripts/get_branch_changes.js`                        |
 | `git add <f>` / `git restore --staged <f>` | `node ./scripts/stage-files.js <f>` / `unstage-files.js`      |

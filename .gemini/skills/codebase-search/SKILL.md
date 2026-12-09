@@ -11,14 +11,16 @@ The `codebase-search` skill provides standardized, asynchronous Node.js utilitie
 
 **Rule:** You should always prefer using the scripts in this skill over running raw shell commands (`find`, `grep`, `egrep`, `fgrep`, `rg`, `rga`, `ag`, `ack`, `locate`, `head`, `tail`, `sed -n`, `awk 'NR...'`) directly to search or view the codebase. Never pipe `cat <file>` into `grep`, `sed`, `head`, or `tail`:
 
-| Instead of                                   | Use                                                      |
-| -------------------------------------------- | -------------------------------------------------------- |
-| `cat file \| grep -C 5 "text" \|\| true`     | `grep.js "text" -C 5 path/to/file` (exits 0 on no match) |
-| `cat file \| sed -n '1094,1126p'`            | `read-lines.js path/to/file --lines 1094:1126`           |
-| `cat file \| head -n 30` / `head -n 30 file` | `read-lines.js path/to/file --head 30`                   |
-| `cat file \| tail -n 30` / `tail -n 30 file` | `read-lines.js path/to/file --tail 30`                   |
-| `sed -n "$((n-10)),$((n+10))p" file`         | `read-lines.js path/to/file --around n -C 10`            |
-| `cat file` (whole text file)                 | `read-lines.js path/to/file` or the native `read_file`   |
+| Instead of                                   | Use                                                         |
+| -------------------------------------------- | ----------------------------------------------------------- |
+| `cat file \| grep -C 5 "text" \|\| true`     | `grep.js "text" -C 5 path/to/file` (exits 0 on no match)    |
+| `cat file \| grep -C 5 "call("`              | `grep.js -F "call(" -C 5 path/to/file` (`-F`: literal text) |
+| `cat file \| sed -n '1094,1126p'`            | `read-lines.js path/to/file --lines 1094:1126`              |
+| `cat file \| sed -n '/^func A/,/^}/p'`       | `read-lines.js path/to/file --from "^func A" --to "^}"`     |
+| `cat file \| head -n 30` / `head -n 30 file` | `read-lines.js path/to/file --head 30`                      |
+| `cat file \| tail -n 30` / `tail -n 30 file` | `read-lines.js path/to/file --tail 30`                      |
+| `sed -n "$((n-10)),$((n+10))p" file`         | `read-lines.js path/to/file --around n -C 10`               |
+| `cat file` (whole text file)                 | `read-lines.js path/to/file` or the native `read_file`      |
 
 ## Universal Options & Script Discovery
 
@@ -109,11 +111,14 @@ node .gemini/skills/codebase-search/scripts/grep.js -c "FIXME"
 node .gemini/skills/codebase-search/scripts/grep.js "NewClient" --json
 ```
 
-### 3. Read the Head, Tail, or a Line Range of a File (`read-lines.js`)
+### 3. Read a File, Its Head or Tail, a Line Range, or a Block (`read-lines.js`)
 
-Print part of a source or text file with line numbers (`  42: text`). Selections are clamped to the file, and a selection past the end of the file prints a note and exits 0. Output is capped at 200 lines and 50000 bytes (`--limit`, `--max-bytes`); when the selection is longer, the output ends with the `--lines` range to continue from. Binary files are rejected with a pointer to `extract-text.js`.
+Print a source or text file, or part of it, with line numbers (`  42: text`). Selections are clamped to the file, and a selection past the end of the file prints a note and exits 0. Output is capped at 200 lines and 50000 bytes (`--limit`, `--max-bytes`); when the selection is longer, the output ends with the `--lines` range to continue from. Binary files are rejected with a pointer to `extract-text.js`.
 
 ```bash
+# A whole file (replaces cat file)
+node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/release-branch-merge.yml
+
 # First or last lines (replaces head -n / tail -n)
 node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/scripts/report.test.js --head 30
 node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/scripts/report.test.js --tail 30
@@ -125,12 +130,20 @@ node .gemini/skills/codebase-search/scripts/read-lines.js go.mod -s 3 -e 10
 # Lines around a line number reported by grep.js, a stack trace, or a linter
 node .gemini/skills/codebase-search/scripts/read-lines.js internal/provider/provider.go --around 210 -C 10
 
+# The block between two patterns, such as a whole function (replaces sed -n '/start/,/end/p').
+# --from and --to are JavaScript regexes; -i ignores case. Without --to, the block runs to the
+# end of the file. -F makes BOTH patterns literal, so it cannot be combined with an anchored
+# --to such as "^}"; escape regex characters in --from instead (e.g. "Schema\(").
+node .gemini/skills/codebase-search/scripts/read-lines.js .github/workflows/scripts/releases.js --from "export async function runRcNotify" --to "^}"
+node .gemini/skills/codebase-search/scripts/read-lines.js internal/provider/provider.go --from "func \(p \*FileProvider\) Schema\(" --to "^}"
+node .gemini/skills/codebase-search/scripts/read-lines.js CHANGELOG.md -F --from "## [2.4.17]" --to "## [2.4.16]"
+
 # Raw lines without numbers, or structured JSON
 node .gemini/skills/codebase-search/scripts/read-lines.js go.mod --head 5 --no-line-numbers
 node .gemini/skills/codebase-search/scripts/read-lines.js go.mod --lines 1:5 --json
 ```
 
-Only one selection mode (`--head`, `--tail`, `--lines`/`-s`/`-e`, or `--around`) can be used at a time.
+Only one selection mode (`--head`, `--tail`, `--lines`/`-s`/`-e`, `--around`, or `--from`/`--to`) can be used at a time.
 
 ### 4. Extract Text from Rich/Compressed Documents (`extract-text.js`)
 

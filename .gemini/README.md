@@ -156,8 +156,8 @@ node .gemini/skills/git/scripts/rebase.js --continue
 # Rename the current branch (never overwrites an existing branch)
 node .gemini/skills/git/scripts/rename-branch.js <new-name>
 
-# Branch creation synced with canonical upstream
-node .gemini/skills/git/scripts/create-branch.js <branch-name>
+# Branch creation synced with canonical upstream (instead of git switch -c <branch> main)
+node .gemini/skills/git/scripts/create-branch.js <branch-name> main
 
 # Conventional commit with spell-checking and boundary enforcement
 node .gemini/skills/git/scripts/commit.js -m "feat: descriptive title"
@@ -170,6 +170,25 @@ node .gemini/skills/git/scripts/search_commits.js -S parseCommitLogOptions --sho
 
 # View a pull request and its changed files (instead of gh pr view)
 node .gemini/skills/github-pr/scripts/view_pr.js 123 --files
+# Merge details as JSON for a PR in another repository (instead of gh pr view --json ...)
+node .gemini/skills/github-pr/scripts/view_pr.js 2725 -R rancher/terraform-provider-rancher2 --json
+```
+
+### Running GitHub CI and Issue Operations
+
+```bash
+# Recent runs of one workflow (instead of gh run list --workflow ... --repo ...)
+node .gemini/skills/github-ci/scripts/list_runs.js -w "Release Branch Merge" -R rancher/terraform-provider-rancher2 -n 3
+
+# A run's jobs and steps, or its logs searched with context (instead of gh run view --log | grep)
+node .gemini/skills/github-ci/scripts/view_run.js 48398384061 -R rancher/terraform-provider-rancher2 --grep "Ready for QA" -i -C 5
+
+# An issue as JSON, or with its project Status (instead of gh issue view --json ... / gh api graphql)
+node .gemini/skills/github-issues/scripts/read_issue.js 2726 --no-comments --json
+node .gemini/skills/github-issues/scripts/read_issue.js 2673 --projects --no-comments
+
+# An organization's projects (instead of gh project list)
+node .gemini/skills/github-issues/scripts/list_projects.js --owner rancher
 ```
 
 ### Running Codebase Search Operations
@@ -183,9 +202,15 @@ node .gemini/skills/codebase-search/scripts/find-files.js -e go internal/
 node .gemini/skills/codebase-search/scripts/grep.js "Schema" internal/
 node .gemini/skills/codebase-search/scripts/grep.js -i "terraform" -g "*.md"
 
-# Read the head, tail, or a line range of a file (instead of cat | head/tail/sed -n)
+# Read a file, its head, tail, or a line range (instead of cat, or cat | head/tail/sed -n)
 node .gemini/skills/codebase-search/scripts/read-lines.js go.mod --head 20
 node .gemini/skills/codebase-search/scripts/read-lines.js internal/provider/provider.go --lines 40:80
+
+# Read a whole function, from a start pattern to an end pattern (instead of sed -n '/start/,/end/p')
+node .gemini/skills/codebase-search/scripts/read-lines.js internal/provider/provider.go --from "^func \(p \*FileProvider\) Schema" --to "^}"
+
+# Search one file with context (instead of cat file | grep -C 5 "text")
+node .gemini/skills/codebase-search/scripts/grep.js -F "Schema(" -C 5 internal/provider/provider.go
 
 # Extract preprocessed text from documents or archives
 node .gemini/skills/codebase-search/scripts/extract-text.js path/to/document.pdf

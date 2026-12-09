@@ -1,6 +1,6 @@
 ---
 name: github-ci
-description: Inspect, troubleshoot, and resolve GitHub Action workflow failures. Use this skill whenever a CI check fails, when you need to list workflow runs, check failed runs, download job/step logs, or search/grep through downloaded log files to identify compilation or testing errors.
+description: Inspect, troubleshoot, and resolve GitHub Action workflow failures. Use this skill whenever a CI check fails, when you need to list workflow runs (by branch, workflow, or repository), view a run's jobs and steps, grep a run's job logs with context, check failed runs, download job/step logs, or search/grep through downloaded log files to identify compilation or testing errors, instead of gh run list, gh run view, or gh run view --log piped into grep.
 ---
 
 # GitHub CI / Actions Troubleshooting
@@ -9,7 +9,18 @@ description: Inspect, troubleshoot, and resolve GitHub Action workflow failures.
 
 The `github-ci` skill provides tools to investigate and resolve failed GitHub Action workflow runs using pure JavaScript and the Octokit SDK. It helps you quickly list workflow statuses, isolate failures, parse failed step logs directly, download run logs locally, and search through them for compiler errors, test failures, or syntax issues without leaving the CLI. All scripts automatically provide fallback authentication (`GITHUB_TOKEN` -> default `gh` auth).
 
-**Rule:** You should always use the scripts in this skill instead of running direct `gh` CLI commands when investigating CI failures or fetching workflow logs.
+**Rule:** You should always use the scripts in this skill instead of running direct `gh` CLI commands when investigating CI failures or fetching workflow logs:
+
+| Instead of                                                      | Use                                                           |
+| --------------------------------------------------------------- | ------------------------------------------------------------- |
+| `gh run list --workflow "<name>" --repo <owner/repo> --limit 3` | `list_runs.js -w "<name>" -R <owner/repo> -n 3`               |
+| `gh run list --status failure`                                  | `find_failed_runs.js` (or `list_runs.js -s failure`)          |
+| `gh run view <id>`                                              | `view_run.js <id\|url>`                                       |
+| `gh run view <id> --log \| grep -i "text" -C 5`                 | `view_run.js <id\|url> --grep "text" -i -C 5`                 |
+| `gh run view <id> --log-failed`                                 | `view_run.js <id> --failed --log` or `get_failed_log.js <id>` |
+| `gh run download <id>`                                          | `download_logs.js <id>`                                       |
+
+Every listing and viewing script accepts `-R owner/repo` for another repository and `--json` for structured output.
 
 ## Universal Options & Environment Variables
 
@@ -45,6 +56,13 @@ To check runs on a specific branch or across all branches, pass them as argument
 node ./scripts/list_runs.js [branch_name_or_all_or_current] [-n limit] [--status status]
 ```
 
+To list the runs of one workflow (by name, file name, or ID; this defaults to all branches), in another repository, or as JSON:
+
+```bash
+node ./scripts/list_runs.js -w "Release Branch Merge" -R rancher/terraform-provider-rancher2 -n 3
+node ./scripts/list_runs.js -w release.yml -s failure --json
+```
+
 ### 2. Isolate Failed Runs
 
 To list only failed workflow runs on the current branch (to find their run IDs):
@@ -59,9 +77,36 @@ To check failed runs on a specific branch or across all branches:
 node ./scripts/find_failed_runs.js [branch_name_or_all_or_current] [-n limit] [--status status]
 ```
 
+`find_failed_runs.js` accepts the same `-w/--workflow`, `-R/--repo`, and `--json` options as `list_runs.js`.
+
 All run scripts reject unknown flags, options without a value, limits that are not positive integers, and unknown `--status` values (valid values are the lifecycle statuses and run conclusions, e.g. `failure`, `timed_out`, `startup_failure`).
 
-### 3. Fetch and Parse Failed Step Logs
+### 3. View a Run, Its Jobs, and Its Logs
+
+To see a run's status, jobs, and failed steps (replaces `gh run view`). The argument is a run ID or a run URL; a URL also sets the repository, and a `/job/<id>` URL selects that job:
+
+```bash
+node ./scripts/view_run.js 48398384061 -R rancher/terraform-provider-rancher2
+node ./scripts/view_run.js https://github.com/rancher/terraform-provider-rancher2/actions/runs/48398384061
+```
+
+To search the job logs with context instead of piping `gh run view --log` through `grep` (log lines are numbered; `:` marks a match and `-` a context line):
+
+```bash
+node ./scripts/view_run.js 48398384061 -R rancher/terraform-provider-rancher2 --grep "Ready for QA" -i -C 5
+node ./scripts/view_run.js 48398384061 --grep "##[error]" -F
+```
+
+To print the last lines of each job log, optionally only for failed jobs or one job (`-j <name|id>`):
+
+```bash
+node ./scripts/view_run.js 48398384061 --failed --log -n 100
+node ./scripts/view_run.js 48398384061 -j "unit tests" --log
+```
+
+Output is capped at 200 log lines per job (`-n`). Add `--timestamps` to keep GitHub's timestamps, or `--json` for structured output.
+
+### 4. Fetch and Parse Failed Step Logs
 
 To quickly extract and parse the exact failure details and error messages from a failed run without downloading and wading through full logs:
 
@@ -71,7 +116,7 @@ node ./scripts/get_failed_log.js [-r run_id] [-b branch] [run_id_or_branch]
 
 If `run_id_or_branch` is omitted or `current`, it automatically targets the most recent failed workflow run on the current branch. If a branch name is supplied (e.g. `main` or `-b main`), it targets the latest failed run on that branch. When a job's log has expired or is not yet generated, the output says so instead of reporting that no error lines matched.
 
-### 4. Download Job and Step Logs
+### 5. Download Job and Step Logs
 
 For in-depth analysis when full log dumps are required, download and extract all job and step logs into a fresh temporary directory (`<tmpdir>/ci-logs-<run_id>-XXXXXX`, printed on completion):
 
@@ -88,7 +133,7 @@ node ./scripts/download_logs.js -r <run_id> -o <directory> [--failed-only]
 
 A positional argument that starts with a digit is read as a run ID, so `123abc` is an error rather than an output directory. Use `-o` or a path containing `/` (e.g. `./2024-logs`) for such directory names. Job file names are capped at 100 characters.
 
-### 5. Search and Grep Logs for Errors
+### 6. Search and Grep Logs for Errors
 
 Use the search tool to scan through a downloaded logs folder for error messages, test failures, or exceptions. It uses the same default failure pattern as `get_failed_log.js` (error, fail/failed/failure, exception, fatal, panic, non-zero exit code or status of any width, undefined, cannot find, timed out, `##[error]`):
 
