@@ -6,6 +6,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+// Captured before any test imports the hook, to check that importing it has no side effects.
+const consoleLogAtLoad = console.log;
+const stdoutWriteAtLoad = process.stdout.write;
+
 function runHook(inputPayload) {
   return new Promise((resolve, reject) => {
     const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
@@ -628,4 +632,37 @@ test('expandGlobCandidates expands braces and bracket classes into literal candi
   ]);
   assert.deepStrictEqual(expandGlobCandidates('.[!x]nv'), ['.nv']);
   assert.strictEqual(expandGlobCandidates('{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'), null);
+});
+
+test('importing the hook leaves console and stdout working', async () => {
+  await import('./block-restricted-commands.js');
+  assert.strictEqual(console.log, consoleLogAtLoad);
+  assert.strictEqual(process.stdout.write, stdoutWriteAtLoad);
+});
+
+test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single quotes', async () => {
+  const { hasUnanalyzableExpansion } = await import('./block-restricted-commands.js');
+  for (const text of [
+    'echo $(id)',
+    'echo `id`',
+    'cat <(ls)',
+    'tee >(cat)',
+    'for ((i=0;i<1;i++)) do x; done',
+    'echo "$(id)"',
+  ]) {
+    assert.strictEqual(hasUnanalyzableExpansion(text), true, text);
+  }
+  for (const text of ["echo '$(id)'", 'echo \\$(id)', 'echo "((x))"', 'echo (a)', 'git log']) {
+    assert.strictEqual(hasUnanalyzableExpansion(text), false, text);
+  }
+});
+
+test('globTargetsProtectedPath matches globs that name a protected path', async () => {
+  const { globTargetsProtectedPath } = await import('./block-restricted-commands.js');
+  for (const pattern of ['.gemini/hook?/*.js', '.e*v', '.?nv', '**/.e*v*', '.git/c*', '.agents/orch*/**', 'id_*']) {
+    assert.strictEqual(globTargetsProtectedPath(pattern), true, pattern);
+  }
+  for (const pattern of ['**/*.js', '**/*', '*.json', '.gemini/*/SKILL.md', 'internal/**/*.go', '.gemini/hooks/x.js']) {
+    assert.strictEqual(globTargetsProtectedPath(pattern), false, pattern);
+  }
 });

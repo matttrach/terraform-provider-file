@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
+import { decodeGitPath } from './git-path.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
@@ -22,7 +23,7 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
           .split('\n')
           .map((l) => {
             const tabIdx = l.indexOf('\t');
-            return tabIdx !== -1 ? l.slice(tabIdx + 1).replace(/^"(.*)"$/, '$1') : '';
+            return tabIdx !== -1 ? l.slice(tabIdx + 1) : '';
           })
           .filter(Boolean)
           .join('\n');
@@ -32,7 +33,7 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
     }
     const stagedFiles = rawStaged
       .split('\n')
-      .map((l) => l.trim().replace(/^"(.*)"$/, '$1'))
+      .map((l) => decodeGitPath(l))
       .filter(Boolean);
 
     if (stagedFiles.length === 0) {

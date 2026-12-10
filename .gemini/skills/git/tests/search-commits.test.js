@@ -198,10 +198,17 @@ test('git skill - buildSearchArgs', async (t) => {
       '--fixed-strings',
       '--all-match',
       '--name-only',
+      '--pickaxe-all',
       'feature',
       '--',
       '-p',
     ]);
+  });
+
+  await t.test('adds --pickaxe-all to --files only with -S or -G', () => {
+    assert.ok(!buildSearchArgs({ grep: ['x'], includeFiles: true }).includes('--pickaxe-all'));
+    assert.ok(buildSearchArgs({ diffRegex: 'x', includeFiles: true }).includes('--pickaxe-all'));
+    assert.ok(!buildSearchArgs({ diffRegex: 'x' }).includes('--pickaxe-all'));
   });
 
   await t.test('uses the default limit and --all', () => {
@@ -545,6 +552,22 @@ test('git skill - search_commits --show-matches', async (t) => {
       await commitFile(dir, 'a"q.txt', 'needle\n', 'feat: quoted');
       const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'needle', includeFiles: true });
       assert.deepStrictEqual(commits[0].files, ['a"q.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('real repository: --files with -S lists every file the commit changed', async () => {
+    const dir = await makeRepo();
+    try {
+      await fs.writeFile(path.join(dir, 'hit.txt'), 'needle\n');
+      await fs.writeFile(path.join(dir, 'miss.txt'), 'other\n');
+      runGit(dir, 'add', '--', 'hit.txt', 'miss.txt');
+      runGit(dir, 'commit', '-q', '--no-gpg-sign', '-m', 'feat: two files');
+      for (const opts of [{ pickaxe: 'needle' }, { diffRegex: 'need+le' }]) {
+        const commits = await searchCommits({ git: simpleGit(dir), ...opts, includeFiles: true });
+        assert.deepStrictEqual(commits[0].files, ['hit.txt', 'miss.txt']);
+      }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

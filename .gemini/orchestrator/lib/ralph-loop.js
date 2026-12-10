@@ -696,10 +696,30 @@ export function buildReviewerPrompt({
   lastValidation = null,
   activePlan = '',
   skillsContext = '',
+  declinedSuggestions = [],
 } = {}) {
   const diff = stateBefore?.diff || '';
   const modifiedFiles = stateBefore?.modifiedFilesContext || '';
   const plan = activePlan || stateBefore?.plan || '';
+
+  let declinedBlock = '';
+  if (Array.isArray(declinedSuggestions) && declinedSuggestions.length > 0) {
+    const entries = declinedSuggestions
+      .map(
+        (d) =>
+          `- [${d.severity || 'unrated'}] ${String(d.text || '').trim()}\n  Declined because: ${String(d.reason || '').trim()}`,
+      )
+      .join('\n');
+    declinedBlock = `
+PREVIOUSLY DECLINED SUGGESTIONS:
+The implementer declined these earlier suggestions without changing the code, for the reasons given.
+Do not raise one again if its reason holds. If you raise one again, explain why the reason is wrong.
+
+<declined_suggestions>
+${entries}
+</declined_suggestions>
+`;
+  }
 
   let validationBlock = '';
   if (lastValidation && !lastValidation.success) {
@@ -733,7 +753,7 @@ Prioritize suggestions that directly address and resolve these failures.
 
 You are an expert principal software engineer performing a strict, constructive pull request (PR) review on the staged git diff against the approved plan (in plans/current.md).
 Your task is ONLY to review the code and output a numbered list of actionable suggestions within the scope of the plan.
-${validationBlock}
+${validationBlock}${declinedBlock}
 Review Focus & Principles:
 1. Analyze for Impact: Focus strictly on significant issues:
    - Bugs & Logic Flaws: Edge cases, off-by-one errors, state mutation risks, unhandled null/undefined values.
@@ -2171,7 +2191,9 @@ export async function runImplementationRalphLoop(options = {}) {
     );
   }
 
-  const succeeded = remaining.length === 0 && !stagingError;
+  // Declines leave `remaining` without a passing validation, so the result checks it too.
+  const validationFailed = Boolean(lastValidation) && !lastValidation.success;
+  const succeeded = remaining.length === 0 && !validationFailed && !stagingError;
   return {
     success: succeeded,
     completed: succeeded,
@@ -2180,18 +2202,23 @@ export async function runImplementationRalphLoop(options = {}) {
     declined,
     iterations: innerIteration,
     ...(stagingError ? { stagingError } : {}),
+    ...(remaining.length === 0 && validationFailed ? { validationFailed: true } : {}),
   };
 }
 
 /**
- * Builds the error message for a failed inner implementation loop. A staging failure is
- * reported as such, because every suggestion may have been implemented.
- * @param {{implementedCount: number, totalSuggestions: number, stagingError?: Error}} innerResult
+ * Builds the error message for a failed inner implementation loop. A staging failure, or a
+ * validation that still fails once every suggestion is implemented or declined, is reported
+ * as such, because the suggestion count alone would not explain it.
+ * @param {{implementedCount: number, totalSuggestions: number, stagingError?: Error, validationFailed?: boolean}} innerResult
  * @returns {string}
  */
 export function describeInnerLoopFailure(innerResult) {
   if (innerResult?.stagingError) {
     return `Inner implementation loop could not stage the implemented changes: ${innerResult.stagingError.message || innerResult.stagingError}`;
+  }
+  if (innerResult?.validationFailed) {
+    return 'Inner implementation loop failed: validation still fails after every suggestion was implemented or declined.';
   }
   return `Inner implementation loop failed: only ${innerResult?.implementedCount ?? 0}/${innerResult?.totalSuggestions ?? 0} suggestions implemented.`;
 }
@@ -2250,6 +2277,10 @@ export async function runReviewRalphLoop(options = {}) {
     skillsContext = '';
   }
 
+  // Suggestions the implementer declined in earlier iterations, shown to later reviewers so the
+  // same suggestion is not raised (and declined) again on every pass.
+  const declinedSoFar = [];
+
   const reviewIterationRunner = async ({
     iteration,
     maxIterations: totalIterations,
@@ -2270,6 +2301,7 @@ export async function runReviewRalphLoop(options = {}) {
       lastValidation,
       activePlan: stateBefore.plan,
       skillsContext,
+      declinedSuggestions: declinedSoFar,
     });
 
     const reviewerInstructions = DEFAULT_REVIEWER_INSTRUCTIONS;
@@ -2395,6 +2427,7 @@ export async function runReviewRalphLoop(options = {}) {
       implementerInstructions: restOptions.implementerInstructions || DEFAULT_IMPLEMENTER_INSTRUCTIONS,
     });
 
+    declinedSoFar.push(...(innerResult?.declined || []));
     const isSuccess = Boolean(innerResult?.success);
     const failureMsg = !isSuccess ? describeInnerLoopFailure(innerResult) : null;
 

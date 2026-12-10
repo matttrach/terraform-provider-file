@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { DEFAULT_PRODUCT_ROOTS, fileAffectsProduct, resolveProductRoots } from './product-roots.js';
 import { pushBranch } from './push.js';
-import { chunkPaths } from './stage-files.js';
+import { chunkPaths } from './chunk-paths.js';
 import { isMainModule } from './is-main-module.js';
 import { findAIExcludedPaths } from './path-policy.js';
 

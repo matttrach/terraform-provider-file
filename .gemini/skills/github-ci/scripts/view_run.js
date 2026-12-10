@@ -492,7 +492,10 @@ export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT } = {}) 
     const state = j.conclusion || j.status;
     const symbol = state === 'success' ? '✓' : FAILED_JOB_CONCLUSIONS.has(state) ? 'X' : '•';
     const duration = formatDuration(j.started_at, j.completed_at);
-    out.push(`  ${symbol} ${j.name} [id ${j.id}] ${state}${duration ? ` (${duration})` : ''}`);
+    // A job selected by ID may come from an earlier attempt than the run header shows
+    const jobAttempt =
+      j.run_attempt && run.run_attempt && j.run_attempt !== run.run_attempt ? ` (attempt ${j.run_attempt})` : '';
+    out.push(`  ${symbol} ${j.name} [id ${j.id}]${jobAttempt} ${state}${duration ? ` (${duration})` : ''}`);
     for (const s of summarizeJob(j).failedSteps) {
       out.push(`      Failed step #${s.number}: ${s.name} (${s.conclusion})`);
     }
@@ -554,8 +557,9 @@ and 'gh run view --log-failed'.
 
 Arguments:
   run_id|run_url               Run ID (12345 or #12345) or URL
-                               (https://github.com/<owner>/<repo>/actions/runs/<id>[/job/<job_id>]);
-                               a URL sets the repository, and a /job/<id> URL selects that job
+                               (https://github.com/<owner>/<repo>/actions/runs/<id>[/job/<job_id>][/attempts/<n>]);
+                               a URL sets the repository, a /job/<id> URL selects that job,
+                               and an /attempts/<n> URL shows that attempt
 
 Options:
   -R, --repo <owner/repo>      Target repository (overrides GH_REPO and git remote detection)

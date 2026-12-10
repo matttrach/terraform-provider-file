@@ -238,6 +238,24 @@ test('codebase-search skill - utils.js', async (t) => {
     },
   );
 
+  await t.test('isExcludedByAIExclude matches names that git would quote', async () => {
+    const tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-quoted-')));
+    try {
+      await runCommand('git', ['init'], { cwd: tmpDir });
+      await fs.writeFile(path.join(tmpDir, '.aiexclude'), '*.key\n', 'utf8');
+      for (const name of ['a"b.key', 'tab\there.key', 'plain.key', 'ok.txt']) {
+        await fs.writeFile(path.join(tmpDir, name), 'x', 'utf8');
+      }
+      for (const name of ['a"b.key', 'tab\there.key', 'plain.key']) {
+        assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, name), tmpDir), true, name);
+      }
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'ok.txt'), tmpDir), false);
+      assert.deepStrictEqual(await filterExcludedByAIExclude(['a"b.key', 'ok.txt'], tmpDir), ['ok.txt']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('isExcludedByAIExclude blocks a symlink whose target is excluded', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-symlink-'));
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-outside-'));

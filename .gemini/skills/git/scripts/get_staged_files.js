@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
+import { decodeGitPath } from './git-path.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
@@ -26,11 +27,7 @@ export function parseStageOutput(rawOutput) {
     }
 
     const metadata = line.slice(0, tabIdx).trim().split(/\s+/);
-    let filePath = line.slice(tabIdx + 1).trim();
-
-    if (filePath.startsWith('"') && filePath.endsWith('"')) {
-      filePath = filePath.slice(1, -1);
-    }
+    const filePath = decodeGitPath(line.slice(tabIdx + 1));
 
     if (metadata.length >= 3) {
       entries.push({
@@ -71,7 +68,7 @@ export async function getStagedFiles({ git = simpleGit() } = {}) {
     const parts = line.split('\t');
     if (parts.length >= 2) {
       const statusCode = parts[0].trim();
-      const targetFile = parts[parts.length - 1].trim().replace(/^"(.*)"$/, '$1');
+      const targetFile = decodeGitPath(parts[parts.length - 1]);
       statusMap.set(targetFile, statusCode);
     }
   }

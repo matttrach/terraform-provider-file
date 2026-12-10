@@ -1294,6 +1294,18 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
     assert.ok(prompt.includes('undefined function Foo'));
   });
 
+  await t.test('buildReviewerPrompt lists previously declined suggestions with their reasons', () => {
+    assert.ok(!buildReviewerPrompt({}).includes('<declined_suggestions>'));
+    const prompt = buildReviewerPrompt({
+      declinedSuggestions: [{ id: 2, severity: 'medium', text: 'Add a nil check', reason: 'The caller rejects nil.' }],
+    });
+    assert.match(
+      prompt,
+      /<declined_suggestions>\n- \[medium\] Add a nil check\n {2}Declined because: The caller rejects nil\.\n<\/declined_suggestions>/,
+    );
+    assert.match(prompt, /explain why the reason is wrong/);
+  });
+
   await t.test('buildTallyPrompt requests strict JSON with critical, medium, minor counts', () => {
     const prompt = buildTallyPrompt('1. [critical] Fix A\n2. [medium] Fix B');
     assert.ok(prompt.includes('"critical": <integer>'));
@@ -1594,6 +1606,41 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
 });
 
 test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
+  await t.test('shows suggestions declined in one iteration to the next reviewer', async () => {
+    const reviewerPrompts = [];
+    await runReviewRalphLoop({
+      stageFn: async () => {},
+      maxIterations: 3,
+      captureState: async () => ({
+        diff: 'staged diff',
+        status: 'M main.go',
+        diffHash: 'diff-hash',
+        plan: '## Review Plan',
+        changedFiles: ['main.go'],
+        modifiedFilesContext: '',
+      }),
+      detectChange: () => ({ hasChanged: false }),
+      sessionRunner: async ({ initialPrompt }) => {
+        if (initialPrompt.includes('Review iteration')) {
+          reviewerPrompts.push(initialPrompt);
+          return reviewerPrompts.length === 1 ? '1. [medium] Add a nil check: main.go:3 - nil input panics' : '[]';
+        }
+        if (initialPrompt.includes('strict text analysis')) {
+          return JSON.stringify({ critical: 0, medium: 1, minor: 0 });
+        }
+        return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
+      },
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(reviewerPrompts.length, 2);
+    assert.ok(!reviewerPrompts[0].includes('<declined_suggestions>'));
+    assert.match(
+      reviewerPrompts[1],
+      /<declined_suggestions>[\s\S]*Add a nil check[\s\S]*Declined because: The caller already rejects nil\./,
+    );
+  });
+
   await t.test('skips implementation and completes convergence when only minor suggestions exist', async () => {
     const sessionsInvoked = [];
 
@@ -2912,6 +2959,41 @@ Validate nil pointer before lookup.
     assert.strictEqual(stageCalled, true);
     assert.ok(
       loggedMessages.some((m) => m.includes('declined suggestion #1 [medium]: The caller already rejects nil')),
+    );
+  });
+
+  await t.test('runImplementationRalphLoop fails when declines empty the list but validation still fails', async () => {
+    let stageCalled = false;
+    let sessions = 0;
+    let hash = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
+      maxIterations: 3,
+      // Attempt 1 changes code; the decline in attempt 2 does not
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: `h${hash}`, plan: '' }),
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () => {
+        sessions++;
+        if (sessions === 1) {
+          hash++;
+          return '<completed_suggestion id="1">COMPLETE</completed_suggestion>';
+        }
+        return '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>';
+      },
+      validator: async () => ({ success: false, stdout: '', stderr: 'test failed' }),
+      logger: () => {},
+    });
+    assert.strictEqual(sessions, 2);
+    assert.strictEqual(result.declined.length, 1);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.completed, false);
+    assert.strictEqual(result.validationFailed, true);
+    assert.strictEqual(stageCalled, false);
+    assert.match(
+      describeInnerLoopFailure(result),
+      /validation still fails after every suggestion was implemented or declined/,
     );
   });
 

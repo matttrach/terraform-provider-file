@@ -95,7 +95,7 @@ To view the pull request for the current branch:
 node ./scripts/view_pr.js
 ```
 
-The current-branch lookup matches open PRs whose head is your branch on your fork (the `origin` remote owner). If several open PRs match, the script warns and does not pick one, so pass the PR number explicitly.
+The current-branch lookup matches open PRs whose head is your branch on the repository you push it to: the branch's `pushRemote`, then `remote.pushDefault`, then `origin`. When `origin` is the base repository (a `gh repo fork` setup), the branch's tracking remote is used if it points at a fork. If several open PRs match, the script warns and does not pick one, so pass the PR number explicitly.
 
 To view a specific PR by number, URL, or branch name, optionally in another repository (`-R`; a PR URL selects its repository automatically):
 
@@ -112,7 +112,7 @@ node ./scripts/view_pr.js 123 --files
 node ./scripts/view_pr.js 2725 --json
 ```
 
-Related: `read_comments.js <pr>` shows the conversation and review threads (instead of `gh pr view --comments`), and the `github-ci` skill shows check runs and logs (instead of `gh pr checks`).
+Related: `read_comments.js <pr>` shows the conversation and review threads (instead of `gh pr view --comments`), and the `github-ci` skill shows the branch's GitHub Actions workflow runs and their logs (`list_runs.js <branch>`, `view_run.js`). It does not cover checks reported by other services.
 
 ### 5. Read Comments and Review Threads
 

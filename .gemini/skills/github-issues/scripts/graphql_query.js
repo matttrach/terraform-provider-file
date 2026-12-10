@@ -374,8 +374,9 @@ export function printHelp() {
   console.log(`Usage: graphql_query.js [query] [options]
 
 Runs a read-only GitHub GraphQL query and prints the JSON response. Use this
-instead of 'gh api graphql' for reads; the flags mirror it, so -f/-F commands
-carry over unchanged. Mutations and subscriptions are rejected before anything
+instead of 'gh api graphql' for reads; the -f/-F flags mirror it for plain values
+and key[]= lists (nested key[sub]= fields are not supported; pass the object as
+JSON with -F input='{...}'). Mutations and subscriptions are rejected before anything
 is sent. Prefer the dedicated scripts when they cover the need (read_issue.js
 --projects/--related, list_projects.js, list_issues.js).
 

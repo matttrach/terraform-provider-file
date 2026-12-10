@@ -315,7 +315,7 @@ Modifiers:
 - `--all-match` requires every message pattern to match. `--invert-grep` returns commits whose message does not match.
 - `-b <ref>` searches history reachable from a branch, tag, or SHA instead of `HEAD`. `--all` searches every ref, including remotes.
 - `-n <count>` limits results (default 20). The output says when the limit was reached.
-- `--body` prints full commit bodies, `--files` lists the files each commit changed, and `--json` prints structured results with the full body.
+- `--body` prints full commit bodies, `--files` lists every file each commit changed (even with `-S`/`-G`), and `--json` prints structured results with the full body.
 - `-p, --show-matches` (with `-S` or `-G`) prints the changed lines that match in each commit, with file names, line numbers, and diff context. `-C <lines>` sets the context (default 3; `-A`/`-B` are accepted and the larger value is used). Output is capped at 300 diff lines (matches plus context) for the whole search. This replaces `git log -p | grep -C N`.
 
 Examples:

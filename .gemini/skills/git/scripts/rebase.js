@@ -39,7 +39,7 @@ async function runNonInteractive(cwd, args) {
  * @returns {Promise<Array<string>>}
  */
 export async function getConflictedFiles(git) {
-  const raw = await git.raw(['diff', '--name-only', '-z', '--diff-filter=U']);
+  const raw = await git.raw(['-c', 'diff.relative=false', 'diff', '--name-only', '-z', '--diff-filter=U']);
   return raw.split('\0').filter(Boolean);
 }
 
@@ -51,7 +51,7 @@ export async function getConflictedFiles(git) {
  * @returns {Promise<Array<string>>}
  */
 export async function getUnstagedFiles(git, conflicts) {
-  const raw = await git.raw(['diff', '--name-only', '-z']);
+  const raw = await git.raw(['-c', 'diff.relative=false', 'diff', '--name-only', '-z']);
   const conflicted = new Set(conflicts);
   return raw
     .split('\0')
@@ -66,7 +66,9 @@ export async function getUnstagedFiles(git, conflicts) {
  * @returns {Promise<Array<string>>}
  */
 export async function getStagedFilesOutsideStoppedCommit(git) {
-  const staged = (await git.raw(['diff', '--cached', '--name-only', '-z'])).split('\0').filter(Boolean);
+  const staged = (await git.raw(['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z']))
+    .split('\0')
+    .filter(Boolean);
   if (staged.length === 0) {
     return staged;
   }
@@ -195,8 +197,9 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
 
   if (fetch) {
     const remotes = (await git.getRemotes()).map((r) => r.name);
-    // At most one remote can match: git refuses a remote name that is a subset of another
-    const remote = remotes.find((r) => onto.startsWith(`${r}/`));
+    // `git remote add` refuses a name that is a subset of another (my vs my/fork), but a
+    // hand-edited config can hold both, so prefer the longest matching remote
+    const remote = remotes.filter((r) => onto.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
     if (!remote) {
       throw new Error(
         `--fetch needs a remote-tracking ref such as origin/main; '${onto}' does not start with a remote.`,
@@ -354,6 +357,10 @@ export function formatRebaseResult(result) {
       }
       lines.push('Next: stage them with stage-files.js if they belong to this commit, or revert them,');
       lines.push('then run rebase.js --continue. Do not use --skip: it would discard these changes.');
+    } else if (/gpg failed|failed to sign|error: .*sign/i.test(result.output || '')) {
+      // --continue keeps the signing choice, so it would fail the same way again
+      lines.push('Signing the commit failed. Fix commit signing and run rebase.js --continue,');
+      lines.push('or run rebase.js --abort and start again with --no-gpg-sign.');
     } else if (/no changes|nothing to commit/i.test(result.output || '')) {
       lines.push('The commit has no changes left. Run rebase.js --skip to drop it, or --abort to give up.');
     } else {

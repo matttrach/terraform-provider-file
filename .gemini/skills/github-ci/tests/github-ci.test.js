@@ -1628,6 +1628,7 @@ test('github-ci skill - view_run', async (t) => {
     formatViewRun,
     grepLogLines,
     parseViewRunArgs,
+    printHelp,
     resolveRunTarget,
     selectJobs,
     tailLogLines,
@@ -1820,6 +1821,22 @@ test('github-ci skill - view_run', async (t) => {
       [21],
     );
     assert.strictEqual(byName.totalJobs, 2);
+    // The header shows the latest attempt, so a job from an earlier one is labeled
+    const oldText = formatViewRun({ ...old, run: { ...old.run, name: 'CI', run_number: 1 } });
+    assert.match(oldText, /shard 1 \[id 11\] \(attempt 1\) failure/);
+    const latestText = formatViewRun({ ...byName, run: { ...byName.run, name: 'CI', run_number: 1 } });
+    assert.match(latestText, /shard 1 \[id 21\] success/);
+    assert.doesNotMatch(latestText, /\[id 21\] \(attempt/);
+  });
+
+  await t.test('view_run help documents job and attempt URLs', (helpTest) => {
+    const lines = [];
+    helpTest.mock.method(console, 'log', (msg) => lines.push(msg));
+    printHelp();
+    helpTest.mock.restoreAll();
+    const out = lines.join('\n');
+    assert.match(out, /\/actions\/runs\/<id>\[\/job\/<job_id>\]\[\/attempts\/<n>\]/);
+    assert.match(out, /an \/attempts\/<n> URL shows that attempt/);
   });
 
   await t.test('cleanLogLine strips the BOM, ANSI codes, CR, and timestamps unless asked to keep them', () => {

@@ -309,7 +309,7 @@ Examples:
 
 Related:
   read_comments.js <pr>        Conversation and review threads ('gh pr view --comments')
-  github-ci skill              Check runs and logs ('gh pr checks')
+  github-ci skill              GitHub Actions runs and logs for the branch (list_runs.js, view_run.js)
 
 Environment Variables:
   GH_REPO / GITHUB_REPOSITORY  Target repository in 'owner/repo' format (overrides git remote detection)

@@ -4,7 +4,7 @@ This document describes all static analysis modes, test suites, formatting tools
 
 ## Static Analysis Modes (`lint.js`)
 
-`lint.js` runs from the repository root. The aggregate `all` mode is make-backed, so the repository's makefile controls which checks run: it executes `make lint` (with `--fix`, `make fmt` followed by `make lint`), and in repositories without a `go.mod` it skips Go-specific prerequisites of those targets. Modes without a dedicated tool invocation (`shellcheck`, `tests`) run `make lint-<mode>`. The remaining individual modes run their tool directly; the `eslint` mode prefers the repository's `lint-scripts` make target when not fixing. Supported modes:
+`lint.js` runs from the repository root. The aggregate `all` mode is make-backed, so the repository's makefile controls which checks run: it executes `make lint` (with `--fix`, `make fmt` followed by `make lint`), and in repositories without a `go.mod` it skips Go-specific prerequisites of those targets. The `shellcheck` and `tests` modes run `make lint-<mode>` when the target exists, and otherwise run shellcheck on the tracked shell scripts, or golangci-lint plus gofmt in `test/`. The remaining individual modes run their tool directly; the `eslint` mode prefers the repository's `lint-scripts` make target when not fixing. Supported modes:
 
 | Mode            | Tooling                  | Description                                                                                                                    | Fix Supported |
 | :-------------- | :----------------------- | :----------------------------------------------------------------------------------------------------------------------------- | :------------ |

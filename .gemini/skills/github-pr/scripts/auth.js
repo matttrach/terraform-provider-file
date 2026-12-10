@@ -251,41 +251,61 @@ async function readGitConfig(key) {
 }
 
 /**
+ * Resolves the owner part of a remote's push URL, or of a URL given in place of a remote name.
+ * @param {string} remote - Remote name or URL
+ * @returns {Promise<string>} The owner, or '' when the remote is missing or not a GitHub-style URL
+ */
+async function remoteOwner(remote) {
+  try {
+    // git accepts a URL in place of a remote name for pushRemote/pushDefault
+    const isUrl = remote.includes('/') || remote.includes(':');
+    const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', '--push', remote])).stdout;
+    const url = raw.trim().replace(/\.git$/, '');
+    const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
+    return match ? match[1] : '';
+  } catch {
+    // Remote does not exist or git failed
+    return '';
+  }
+}
+
+/**
  * Resolves the owner of the repository the branch is pushed to.
  * Explicit push configuration wins (`branch.<branch>.pushRemote`, then `remote.pushDefault`),
  * then the 'origin' remote (the fork the git skill pushes to), then 'upstream'.
  * A push setting that holds a URL instead of a remote name is parsed directly.
- * `branch.<branch>.remote` is deliberately not used: a branch created from `upstream/main`
- * tracks upstream even though it is pushed to the fork.
- * @param {string} [branch] - Local branch name; enables the per-branch pushRemote lookup
+ * `branch.<branch>.remote` is normally not used: a branch created from `upstream/main`
+ * tracks upstream even though it is pushed to the fork. It is used only when `targetOwner`
+ * is given, origin belongs to that owner (origin is the base repository, as in a
+ * `gh repo fork` setup), and the tracking remote belongs to someone else (the fork the
+ * branch was pushed to with `git push -u`).
+ * @param {string} [branch] - Local branch name; enables the per-branch lookups
+ * @param {{targetOwner?: string}} [options] - Owner of the repository the PR targets
  * @returns {Promise<string>}
  */
-export async function getHeadOwner(branch) {
-  const remotes = [];
+export async function getHeadOwner(branch, { targetOwner = '' } = {}) {
+  const explicit = [];
   if (branch) {
-    remotes.push(await readGitConfig(`branch.${branch}.pushRemote`));
+    explicit.push(await readGitConfig(`branch.${branch}.pushRemote`));
   }
-  remotes.push(await readGitConfig('remote.pushDefault'), 'origin', 'upstream');
-  const tried = new Set();
-  for (const remote of remotes) {
-    if (!remote || tried.has(remote)) {
-      continue;
-    }
-    tried.add(remote);
-    try {
-      // git accepts a URL in place of a remote name for pushRemote/pushDefault
-      const isUrl = remote.includes('/') || remote.includes(':');
-      const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', '--push', remote])).stdout;
-      const url = raw.trim().replace(/\.git$/, '');
-      const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
-      if (match) {
-        return match[1];
-      }
-    } catch {
-      // Remote does not exist or git failed
+  explicit.push(await readGitConfig('remote.pushDefault'));
+  for (const remote of explicit) {
+    const owner = remote ? await remoteOwner(remote) : '';
+    if (owner) {
+      return owner;
     }
   }
-  return '';
+
+  const originOwner = await remoteOwner('origin');
+  const sameOwner = (a, b) => a.toLowerCase() === b.toLowerCase();
+  if (branch && targetOwner && (!originOwner || sameOwner(originOwner, targetOwner))) {
+    const tracking = await readGitConfig(`branch.${branch}.remote`);
+    const trackingOwner = tracking && tracking !== '.' ? await remoteOwner(tracking) : '';
+    if (trackingOwner && !sameOwner(trackingOwner, targetOwner)) {
+      return trackingOwner;
+    }
+  }
+  return originOwner || (await remoteOwner('upstream'));
 }
 
 /**
@@ -315,7 +335,7 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
     const octokit = octokitInstance || (await getOctokit());
     target = target || (await getRepoDetails());
     const { owner, repo } = target;
-    headOwner = headOwner || (await getHeadOwner(branch));
+    headOwner = headOwner || (await getHeadOwner(branch, { targetOwner: owner }));
 
     const matches = (p) => {
       if (p.head?.ref !== branch) {
@@ -357,10 +377,13 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
       return found[0].number;
     }
     if (found.length > 1) {
-      // Never guess between several PRs, and do not let the gh fallback guess either
+      // Never guess between several PRs, and do not let the gh fallback guess either. With a
+      // known head owner this means one branch has PRs against several bases.
+      const hint = headOwner
+        ? 'pass the PR number explicitly.'
+        : 'set a push remote for the branch (git config branch.<name>.pushRemote) or pass the PR number explicitly.';
       console.error(
-        `⚠️  Multiple open PRs use branch '${branch}' (#${found.map((p) => p.number).join(', #')}); ` +
-          'set the origin remote or pass the PR number explicitly.',
+        `⚠️  Multiple open PRs use branch '${branch}' (#${found.map((p) => p.number).join(', #')}); ${hint}`,
       );
       return null;
     }

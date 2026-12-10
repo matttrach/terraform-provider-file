@@ -604,6 +604,40 @@ test('git skill - rebase.js', async (t) => {
     },
   );
 
+  await t.test('--skip guards see edits outside the current directory when diff.relative is set', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'g.txt', 'g\n', 'other file');
+      await fs.mkdir(path.join(dir, 'sub'));
+      await commitFile(dir, 'sub/keep.txt', 'k\n', 'sub dir');
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+      runGit(dir, 'config', 'diff.relative', 'true');
+
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      await fs.writeFile(path.join(dir, 'g.txt'), 'local edit\n');
+      const sub = path.join(dir, 'sub');
+      assert.deepStrictEqual((await rebaseStatus({ cwd: sub })).conflicts, ['../f.txt']);
+      await assert.rejects(
+        continueRebase({ cwd: sub, skip: true }),
+        /--skip would discard uncommitted changes to: \.\.\/g\.txt/,
+      );
+      runGit(dir, 'add', 'g.txt');
+      await assert.rejects(
+        continueRebase({ cwd: sub, skip: true }),
+        /--skip would discard staged changes to files the stopped commit does not touch: \.\.\/g\.txt/,
+      );
+      assert.strictEqual(await fs.readFile(path.join(dir, 'g.txt'), 'utf8'), 'local edit\n');
+      await abortRebase({ cwd: dir });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('--skip still drops a conflicted commit when no other file has unstaged changes', async () => {
     const dir = await makeDivergedRepo();
     try {
@@ -624,6 +658,9 @@ test('git skill - rebase.js', async (t) => {
       assert.notStrictEqual(result.status, 'done');
       assert.match(result.output, /gpg|sign/i);
       if (result.status === 'conflict') {
+        const text = formatRebaseResult(result);
+        assert.match(text, /Signing the commit failed[\s\S]*--no-gpg-sign/);
+        assert.doesNotMatch(text, /No conflicted files remain/);
         await abortRebase({ cwd: dir });
       }
       result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
@@ -708,6 +745,18 @@ test('git skill - rebase.js', async (t) => {
     const other = formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase, output: 'error' });
     assert.match(other, /Run rebase\.js --continue/);
     assert.doesNotMatch(other, /--skip/);
+    const signing = formatRebaseResult({
+      status: 'conflict',
+      conflicts: [],
+      unstaged: [],
+      rebase,
+      output: 'error: gpg failed to sign the data\nfatal: failed to write commit object',
+    });
+    assert.match(
+      signing,
+      /Signing the commit failed\. Fix commit signing[\s\S]*--abort and start again with --no-gpg-sign/,
+    );
+    assert.doesNotMatch(signing, /No conflicted files remain/);
   });
 
   await t.test('refuses protected branches, dirty trees, unknown refs, and a second rebase', async () => {
@@ -761,6 +810,27 @@ test('git skill - rebase.js', async (t) => {
       );
       const { stdout } = await execFileAsync('node', [path.join(SCRIPTS, 'rebase.js'), '--abort'], { cwd: clone });
       assert.match(stdout, /Rebase aborted/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('--fetch picks the longest remote name that prefixes the ref', async () => {
+    const { root, bare, seed, clone } = await makeClonedRepo();
+    try {
+      // git remote add refuses this pair, but a hand-edited config can hold both
+      runGit(clone, 'config', 'remote.up.url', path.join(root, 'missing.git'));
+      runGit(clone, 'config', 'remote.up.fetch', '+refs/heads/*:refs/remotes/up/*');
+      runGit(clone, 'config', 'remote.up/stream.url', bare);
+      runGit(clone, 'config', 'remote.up/stream.fetch', '+refs/heads/*:refs/remotes/up/stream/*');
+      runGit(clone, 'switch', '-q', '-c', 'fix/x');
+      await commitFile(clone, 'b.txt', 'b\n', 'fix change');
+      await commitFile(seed, 'a.txt', 'two\n', 'upstream change');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
+
+      const result = await startRebase({ gpgSign: false, onto: 'up/stream/main', fetch: true, cwd: clone });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(clone, 'log', '--format=%s', '-1', 'HEAD~1').trim(), 'upstream change');
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

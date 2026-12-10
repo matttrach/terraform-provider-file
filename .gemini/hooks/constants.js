@@ -292,7 +292,6 @@ export const MUTATING_GH_VERBS = new Set([
   'transfer',
   'pin',
   'unpin',
-  'develop',
   'upload',
   'rerun',
   'cancel',
@@ -342,7 +341,18 @@ export const MUTATING_GH_NOUNS = new Set([
  * gh sub-verbs that mutate only within a specific command group, because the same word
  * is a read-only command group elsewhere (e.g. `gh workflow run` versus `gh run list`).
  */
-export const GH_NOUN_MUTATING_VERBS = new Map([['workflow', new Set(['run', 'enable', 'disable'])]]);
+export const GH_NOUN_MUTATING_VERBS = new Map([
+  ['workflow', new Set(['run', 'enable', 'disable'])],
+  ['issue', new Set(['develop'])],
+  ['label', new Set(['clone'])],
+]);
+
+/**
+ * gh command groups with nested groups (`gh repo deploy-key add`, `gh repo autolink create`),
+ * the only ones whose third command word is a verb. In other groups it is a value, such as
+ * the branch in `gh pr view develop`.
+ */
+export const GH_NESTED_GROUP_NOUNS = new Set(['repo']);
 
 export const GH_FLAGS_CONSUMING_ARG = new Set([
   '-R',

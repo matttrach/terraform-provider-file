@@ -213,7 +213,11 @@ async function matchesAIExclude(fullPath, repoRoot) {
       repoRoot,
       '-c',
       'core.quotepath=false',
+      // Literal pathspecs and NUL-separated output, so a name with quotes or glob
+      // characters is matched and read back exactly.
+      '--literal-pathspecs',
       'ls-files',
+      '-z',
       '-o',
       '-c',
       '-i',
@@ -232,13 +236,8 @@ async function matchesAIExclude(fullPath, repoRoot) {
   }
 
   const lines = (res.stdout || '')
-    .split('\n')
-    .map((l) =>
-      l
-        .trim()
-        .replace(/^"(.*)"$/, '$1')
-        .replace(/\/+$/, ''),
-    )
+    .split('\0')
+    .map((l) => l.replace(/\/+$/, ''))
     .filter(Boolean);
   return lines.includes(relPath) || lines.some((l) => l.startsWith(relPath + '/') || relPath.startsWith(l + '/'));
 }
@@ -272,6 +271,8 @@ export async function filterExcludedByAIExclude(filePaths, repoRoot) {
       '-c',
       'core.quotepath=false',
       'ls-files',
+      // NUL-separated output, so names that git would quote are read back exactly
+      '-z',
       '-o',
       '-c',
       '-i',
@@ -288,13 +289,8 @@ export async function filterExcludedByAIExclude(filePaths, repoRoot) {
   }
 
   const excludedEntries = (res.stdout || '')
-    .split('\n')
-    .map((l) =>
-      l
-        .trim()
-        .replace(/^"(.*)"$/, '$1')
-        .replace(/\/+$/, ''),
-    )
+    .split('\0')
+    .map((l) => l.replace(/\/+$/, ''))
     .filter(Boolean);
 
   const excludedSet = new Set(excludedEntries);

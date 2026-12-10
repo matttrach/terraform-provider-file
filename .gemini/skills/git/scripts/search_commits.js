@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-import { Buffer } from 'node:buffer';
 import { simpleGit } from 'simple-git';
+import { unquoteGitPath } from './git-path.js';
 import { isMainModule } from './is-main-module.js';
+
+export { unquoteGitPath };
 
 export const DEFAULT_SEARCH_LIMIT = 20;
 
@@ -199,6 +201,10 @@ export function buildSearchArgs(options) {
   }
   if (options.includeFiles) {
     args.push('--name-only');
+    if (options.pickaxe || options.diffRegex) {
+      // Without --pickaxe-all, -S/-G would list only the files whose diff matched
+      args.push('--pickaxe-all');
+    }
   }
   if (options.showMatches) {
     // Without --pickaxe-all, git prints only the files whose diff matched -S/-G.
@@ -252,40 +258,6 @@ export function buildLineMatcher(options) {
     ? (options.pickaxe ?? options.diffRegex).toLowerCase()
     : (options.pickaxe ?? options.diffRegex);
   return options.ignoreCase ? (text) => text.toLowerCase().includes(needle) : (text) => text.includes(needle);
-}
-
-const C_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
-
-/**
- * Decodes a git C-quoted path ("a/x\"y.txt", "a/caf\303\251") to its UTF-8 text.
- * @param {string} quoted Path including the surrounding double quotes.
- * @returns {string|null} Null when the value is not a well-formed quoted path.
- */
-export function unquoteGitPath(quoted) {
-  if (quoted.length < 2 || !quoted.startsWith('"') || !quoted.endsWith('"')) {
-    return null;
-  }
-  const bytes = [];
-  const body = quoted.slice(1, -1);
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-    if (ch !== '\\') {
-      bytes.push(...Buffer.from(ch, 'utf8'));
-      continue;
-    }
-    const next = body[i + 1];
-    const octal = body.slice(i + 1, i + 4);
-    if (/^[0-7]{3}$/.test(octal)) {
-      bytes.push(parseInt(octal, 8));
-      i += 3;
-    } else if (next in C_ESCAPES) {
-      bytes.push(C_ESCAPES[next]);
-      i += 1;
-    } else {
-      return null;
-    }
-  }
-  return Buffer.from(bytes).toString('utf8');
 }
 
 /**
@@ -775,7 +747,8 @@ Output:
   -C, --context <lines>       Diff lines around each match with --show-matches (default: ${DEFAULT_MATCH_CONTEXT}; -A/-B
                               are accepted and use the larger value)
       --body                  Include the full commit message body
-      --files                 List the files changed by each commit
+      --files                 List every file changed by each commit (with -S/-G too, not only
+                              the files that matched)
       --json                  Output results as JSON (always includes the body)
   -h, --help                  Show this help message
 

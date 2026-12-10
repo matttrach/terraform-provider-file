@@ -984,6 +984,33 @@ test('git skill - get_staged_files unit tests', async (t) => {
     await assert.rejects(getStagedFiles({ git: mockGit }), /Failed to read staged changes.*index corrupt/);
   });
 
+  await t.test('getStagedFiles and unstageFiles decode names that git C-quotes', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-quoted-names-')));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: dir });
+      const names = ['a"b.txt', 'back\\slash.txt', 'tab\there.txt', 'café.txt', 'plain.txt'];
+      for (const name of names) {
+        await fs.writeFile(path.join(dir, name), 'x');
+      }
+      execFileSync('git', ['add', '--', ...names], { cwd: dir });
+      const { simpleGit } = await import('simple-git');
+      const git = simpleGit(dir);
+      // Unborn branch: unstage --all falls back to ls-files --stage
+      assert.deepStrictEqual((await getStagedFiles({ git })).paths.sort(), [...names].sort());
+      assert.deepStrictEqual((await unstageFiles({ git, all: true })).sort(), [...names].sort());
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('decodeGitPath decodes quoted names and leaves others as they are', async () => {
+    const { decodeGitPath } = await import('../scripts/git-path.js');
+    assert.strictEqual(decodeGitPath('"a\\"b.txt"'), 'a"b.txt');
+    assert.strictEqual(decodeGitPath('"caf\\303\\251"'), 'café');
+    assert.strictEqual(decodeGitPath('plain.txt'), 'plain.txt');
+    assert.strictEqual(decodeGitPath('"bad\\q"'), '"bad\\q"');
+  });
+
   await t.test('parseStageArgs extracts nameOnly flag', () => {
     assert.deepStrictEqual(parseStageArgs([]), { nameOnly: false });
     assert.deepStrictEqual(parseStageArgs(['--name-only']), { nameOnly: true });
@@ -1772,7 +1799,12 @@ test('git skill - getFilesChanged unit tests', async (t) => {
     assert.deepStrictEqual(parseFilesChangedArgs(['--base', 'origin/master']), { baseBranch: 'origin/master' });
     assert.throws(() => parseFilesChangedArgs(['-b', 'main', 'extra_arg']), /Unexpected argument 'extra_arg'/);
     assert.deepStrictEqual(parseFilesChangedArgs(['feature-branch']), { baseBranch: 'feature-branch' });
-    assert.deepStrictEqual(parseFilesChangedArgs(['--', 'upstream/main']), { baseBranch: undefined });
+    assert.deepStrictEqual(parseFilesChangedArgs(['--']), { baseBranch: undefined });
+    assert.throws(
+      () => parseFilesChangedArgs(['--', 'upstream/main']),
+      /Unexpected argument 'upstream\/main' after '--'/,
+    );
+    assert.throws(() => parseFilesChangedArgs(['main', '--', 'x']), /after '--': this script takes no paths/);
   });
 
   await t.test('parseFilesChangedArgs rejects unknown options and missing values', () => {
@@ -1780,6 +1812,8 @@ test('git skill - getFilesChanged unit tests', async (t) => {
     assert.throws(() => parseFilesChangedArgs(['-x']), /Unknown option '-x'/);
     assert.throws(() => parseFilesChangedArgs(['-b']), /requires a value/);
     assert.throws(() => parseFilesChangedArgs(['--base=']), /requires a value/);
+    assert.throws(() => parseFilesChangedArgs(['-b', '--output=x']), /Flag '-b' requires a ref, not '--output=x'/);
+    assert.throws(() => parseFilesChangedArgs(['--base=-p']), /Flag '--base' requires a ref, not '-p'/);
   });
 });
 
@@ -2105,6 +2139,7 @@ test('git skill - createCommit unit tests', async (t) => {
         /aiexclude/,
       );
       assert.strictEqual(calls.gitCommit.length, 0);
+      assert.strictEqual(calls.commit.length, 0);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

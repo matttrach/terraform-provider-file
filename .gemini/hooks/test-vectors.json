@@ -310,7 +310,12 @@
   "nestedCmds": [
     "bash -c 'bash -c \"rm -rf ./tmp\"'",
     "sh -c 'sh -c \"rm -rf ./tmp\"'",
-    "bash -c 'node -e \"require(\"fs\").rmSync(\"./tmp\")\"'"
+    "bash -c 'node -e \"require(\"fs\").rmSync(\"./tmp\")\"'",
+    "bash -c 'for ((i=0;i<1;i++)) do rm -rf x; done'",
+    "sh -c 'echo $(rm -rf x)'",
+    "flock /tmp/l -c 'echo $(git push)'",
+    "bash -c 'cat <(git push)'",
+    "sh -c 'echo `git push`'"
   ],
   "reservedWordBlockedCommands": [
     "if rm -rf x; then :; fi",
@@ -440,7 +445,11 @@
     "gh -R owner/repo secret list",
     "gh auth status -t",
     "gh auth status --show-token",
-    "gh auth status --hostname github.com -at"
+    "gh auth status --hostname github.com -at",
+    "gh issue develop 1",
+    "gh label clone other/repo",
+    "gh repo deploy-key delete 1",
+    "gh repo autolink create x y"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -452,7 +461,11 @@
     "gh repo view",
     "gh auth status",
     "gh issue list",
-    "gh auth status --hostname github.com"
+    "gh auth status --hostname github.com",
+    "gh pr view develop",
+    "gh search code config",
+    "gh pr list --search create",
+    "gh label list"
   ],
   "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
@@ -594,6 +607,36 @@
         "include": ["\\.env"],
         "useDefaultExcludes": false
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/hook?/*.js"]
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".e*v"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".?nv"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/.g?t/config"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".agents/orch*/**"]
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -666,6 +709,24 @@
         "file_filtering_options": {
           "respect_git_ignore": false
         }
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.js"]
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".gemini/*/SKILL.md"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/.github/workflows/*.yml"
       }
     }
   ],

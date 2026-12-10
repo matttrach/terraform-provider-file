@@ -28,22 +28,30 @@ import {
   GIT_MUTATING_SUBVERBS,
   MUTATING_GH_NOUNS,
   GH_NOUN_MUTATING_VERBS,
+  GH_NESTED_GROUP_NOUNS,
   AWK_BINS,
   RSYNC_DESTRUCTIVE_OPTION,
 } from './constants.js';
 
 const originalWrite = process.stdout.write;
-console.log = () => {};
-console.info = () => {};
-console.debug = () => {};
-console.warn = () => {};
-process.stdout.write = function (chunk, encoding, callback) {
-  const cb = typeof encoding === 'function' ? encoding : callback;
-  if (typeof cb === 'function') {
-    cb();
-  }
-  return true;
-};
+
+/**
+ * Discards everything but the hook's JSON decision on stdout. Called only when the hook runs
+ * as a process, so importing this module (from the tests) keeps the console working.
+ */
+function silenceOutput() {
+  console.log = () => {};
+  console.info = () => {};
+  console.debug = () => {};
+  console.warn = () => {};
+  process.stdout.write = function (chunk, encoding, callback) {
+    const cb = typeof encoding === 'function' ? encoding : callback;
+    if (typeof cb === 'function') {
+      cb();
+    }
+    return true;
+  };
+}
 
 function outputResult(obj) {
   originalWrite.call(process.stdout, JSON.stringify(obj) + '\n');
@@ -420,11 +428,60 @@ function extractFlockExecutables(args, depth) {
 }
 
 /**
+ * Returns true when shell text holds an expansion the parser cannot follow: a command
+ * substitution (backtick or `$(`), a process substitution (`<(`, `>(`), or unquoted `((`
+ * arithmetic, whose `;` and `<` the statement splitter misreads (hiding a C-style
+ * `for ((...)) do rm ...` body). Text inside single quotes is skipped, because the shell
+ * does not expand it.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasUnanalyzableExpansion(text) {
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (char === '\\' && !inSingleQuote) {
+      escape = true;
+      continue;
+    }
+    if (char === '"' && !inSingleQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (char === "'" && !inDoubleQuote) {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (!inSingleQuote) {
+      if (char === '`') {
+        return true;
+      }
+      if ((char === '$' || char === '<' || char === '>') && text[i + 1] === '(') {
+        return true;
+      }
+      if (!inDoubleQuote && char === '(' && text[i + 1] === '(') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Parses one statement (as produced by splitStatements) into the executables it runs.
- * Function definitions are denied outright because their bodies cannot be analysed.
+ * Function definitions are denied outright because their bodies cannot be analysed, and so
+ * is any statement with a substitution or arithmetic expansion. The top-level command is
+ * scanned for those first, but a payload such as `bash -c '...'` is single-quoted there and
+ * is only scanned here, once it is unwrapped.
  */
 function parseStatement(statement, depth = 0) {
-  if (FUNCTION_DEFINITION.test(statement)) {
+  if (FUNCTION_DEFINITION.test(statement) || hasUnanalyzableExpansion(statement)) {
     return [denyMarker()];
   }
   return extractExecutables(tokenize(statement), depth);
@@ -1052,8 +1109,10 @@ function isStatementMutatingGit(statement) {
         if (noun && (MUTATING_GH_NOUNS.has(noun) || GH_NOUN_MUTATING_VERBS.get(noun)?.has(verb))) {
           return true;
         }
+        // Only a group with nested groups has a verb in the third word; elsewhere it is a value.
+        const commandWords = GH_NESTED_GROUP_NOUNS.has(noun) ? [noun, verb, ...rest] : [noun, verb];
         if (
-          [noun, verb, ...rest].some(
+          commandWords.some(
             (p) => p !== undefined && (p.includes('$') || MUTATING_GH_VERBS.has(p) || MUTATING_GIT_SUBCOMMANDS.has(p)),
           )
         ) {
@@ -1308,6 +1367,53 @@ function isPathBlacklisted(target) {
 /** Names of the content-search tool: the built-in and the orchestrator's alias. */
 const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch']);
 
+/**
+ * Protected sample paths, each paired with a decoy that differs only in the protected name.
+ * Stripping wildcards misses patterns such as `.gemini/hook?/*.js` or `.e*v`, so a glob is
+ * also matched against these samples. A glob that matches the sample but not its decoy names
+ * the protected path; one that matches both (`**\/*.js`) is a broad wildcard and is left to
+ * the tool's default excludes and .gitignore filtering.
+ */
+const PROTECTED_GLOB_SAMPLES = [
+  ['.env', '.qqq'],
+  ['.env.local', '.qqq.local'],
+  ['x/.env', 'x/.qqq'],
+  ['x/.env.local', 'x/.qqq.local'],
+  ['.gemini/hooks', '.gemini/qqqqq'],
+  ['.gemini/hooks/x.js', '.gemini/qqqqq/x.js'],
+  ['.gemini/orchestrator', '.gemini/qqqqqqqqqqqq'],
+  ['.gemini/orchestrator/x.js', '.gemini/qqqqqqqqqqqq/x.js'],
+  ['.gemini/settings.json', '.gemini/qqqqqqqq.json'],
+  ['.agents/hooks/x.js', '.agents/qqqqq/x.js'],
+  ['.agents/orchestrator/x.js', '.agents/qqqqqqqqqqqq/x.js'],
+  ['.git', '.qqq'],
+  ['.git/config', '.qqq/config'],
+  ['x/.git/config', 'x/.qqq/config'],
+  ['.ssh/config', '.qqq/config'],
+  ['x/.ssh/config', 'x/.qqq/config'],
+  ['id_rsa', 'qqqqqq'],
+];
+
+/**
+ * Returns true when a lowercased, brace-expanded glob matches a protected sample path but
+ * not its decoy (see PROTECTED_GLOB_SAMPLES). A pattern the matcher rejects is treated as
+ * protected, so the hook fails closed.
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function globTargetsProtectedPath(pattern) {
+  if (!/[*?]/.test(pattern)) {
+    return false;
+  }
+  try {
+    return PROTECTED_GLOB_SAMPLES.some(
+      ([sample, decoy]) => path.posix.matchesGlob(sample, pattern) && !path.posix.matchesGlob(decoy, pattern),
+    );
+  } catch {
+    return true;
+  }
+}
+
 /** Most literal candidates one glob may expand to before the hook gives up and denies. */
 const MAX_GLOB_CANDIDATES = 256;
 
@@ -1393,42 +1499,8 @@ function evaluateRules(tool_name, tool_input) {
   }
 
   // 0. Check for command substitutions (which could bypass static analysis)
-  if (cmdStr) {
-    let inSingleQuote = false;
-    let inDoubleQuote = false;
-    let escape = false;
-    for (let i = 0; i < cmdStr.length; i++) {
-      const char = cmdStr[i];
-      if (escape) {
-        escape = false;
-        continue;
-      }
-      if (char === '\\' && !inSingleQuote) {
-        escape = true;
-        continue;
-      }
-      if (char === '"' && !inSingleQuote) {
-        inDoubleQuote = !inDoubleQuote;
-        continue;
-      }
-      if (char === "'" && !inDoubleQuote) {
-        inSingleQuote = !inSingleQuote;
-        continue;
-      }
-      if (!inSingleQuote) {
-        if (char === '`') {
-          return 'deny';
-        }
-        if ((char === '$' || char === '<' || char === '>') && cmdStr[i + 1] === '(') {
-          return 'deny';
-        }
-        // `((...))` arithmetic contains `;` and `<` that the statement splitter misreads,
-        // which would hide a C-style `for ((...)) do rm ...` body, so it is denied.
-        if (!inDoubleQuote && char === '(' && cmdStr[i + 1] === '(') {
-          return 'deny';
-        }
-      }
-    }
+  if (cmdStr && hasUnanalyzableExpansion(cmdStr)) {
+    return 'deny';
   }
 
   // 1. Check destructive shell commands
@@ -1486,7 +1558,7 @@ function evaluateRules(tool_name, tool_input) {
     for (const candidate of candidates) {
       const normalized = path.posix.normalize(candidate);
       const stripped = normalized.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
-      if (isPathBlacklisted(normalized) || isPathBlacklisted(stripped)) {
+      if (isPathBlacklisted(normalized) || isPathBlacklisted(stripped) || globTargetsProtectedPath(normalized)) {
         return 'deny';
       }
     }
@@ -1616,6 +1688,7 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
+  silenceOutput();
   main().catch(() => {
     // Fail closed on an unexpected crash: a security hook must never allow by default.
     outputResult({ decision: 'deny', reason: 'Hook crashed; denying for safety.' });

@@ -229,6 +229,63 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(await getHeadOwner('feat'), 'team');
   });
 
+  await t.test('getHeadOwner uses a fork tracking remote only when origin is the target repository', async () => {
+    const urls = {
+      origin: 'https://github.com/org/repo.git',
+      myfork: 'git@github.com:me/repo.git',
+      upstream: 'https://github.com/org/repo.git',
+    };
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'myfork' }, urls));
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'org' }), 'me', 'gh-fork style setup');
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'ORG' }), 'me', 'owner comparison ignores case');
+    assert.strictEqual(await getHeadOwner('feat'), 'org', 'without a target owner the tracking remote is ignored');
+
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'upstream' }, urls));
+    assert.strictEqual(
+      await getHeadOwner('feat', { targetOwner: 'org' }),
+      'org',
+      'tracking the base repo changes nothing',
+    );
+
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'myfork' }, { ...urls, origin: 'git@github.com:you/repo.git' }),
+    );
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'org' }), 'you', 'a fork origin still wins');
+
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'myfork', 'branch.feat.pushRemote': 'upstream' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'org' }), 'org', 'explicit push config wins');
+  });
+
+  await t.test('getCurrentPRNumber finds a PR pushed to a fork tracking remote when origin is upstream', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feat\n' };
+      }
+      return mockRemotes(
+        { 'branch.feat.remote': 'myfork' },
+        { origin: 'https://github.com/org/repo.git', myfork: 'git@github.com:me/repo.git' },
+      )(cmd, args);
+    });
+    let capturedParams = null;
+    const mockOctokit = {
+      paginate: async (endpoint, params) => {
+        capturedParams = params;
+        return [{ number: 31, head: { ref: 'feat', repo: { owner: { login: 'me' } } } }];
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 31);
+    assert.strictEqual(capturedParams.head, 'me:feat');
+  });
+
   await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {
     mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
@@ -449,10 +506,15 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
     ];
     const mockOctokit = { paginate: async () => twoPrs, rest: { pulls: { list: async () => ({ data: [] }) } } };
+    const warnings = [];
+    mockMethod(t, console, 'error', (msg) => warnings.push(msg));
     // Unknown head owner
     assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+    assert.match(warnings.at(-1), /Multiple open PRs use branch 'feature\/shared' \(#1, #2\); set a push remote/);
     // Known head owner with two PRs from the same fork branch (different bases)
     assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'a' }), null);
+    assert.match(warnings.at(-1), /\(#1, #2\); pass the PR number explicitly\.$/);
+    assert.doesNotMatch(warnings.at(-1), /remote/);
     assert.strictEqual(ghCalled, false);
   });
 

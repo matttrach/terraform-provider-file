@@ -84,7 +84,7 @@ export function parseFilesChangedArgs(args = []) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (separatorReached) {
-      continue;
+      throw new Error(`Unexpected argument '${a}' after '--': this script takes no paths. Pass the base as -b <ref>.`);
     }
     if (a === '--') {
       separatorReached = true;
@@ -93,6 +93,9 @@ export function parseFilesChangedArgs(args = []) {
     if (a === '-b' || a === '--base') {
       if (i + 1 < args.length) {
         baseBranch = args[++i];
+        if (baseBranch.startsWith('-')) {
+          throw new Error(`Flag '${a}' requires a ref, not '${baseBranch}'.`);
+        }
       } else {
         throw new Error(`Flag '${a}' requires a value.`);
       }
@@ -100,6 +103,9 @@ export function parseFilesChangedArgs(args = []) {
       baseBranch = a.slice(a.indexOf('=') + 1);
       if (!baseBranch) {
         throw new Error(`Flag '${a.slice(0, a.indexOf('='))}' requires a value.`);
+      }
+      if (baseBranch.startsWith('-')) {
+        throw new Error(`Flag '${a.slice(0, a.indexOf('='))}' requires a ref, not '${baseBranch}'.`);
       }
     } else if (a.startsWith('-')) {
       throw new Error(`Unknown option '${a}'.`);
