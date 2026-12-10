@@ -53,18 +53,13 @@ run_eslint() {
     fi
   fi
 
-  local lint_dirs=(".github/workflows/scripts/" ".gemini/hooks/" ".gemini/orchestrator/")
+  local lint_dirs=(".github/workflows/scripts/" ".gemini/orchestrator/" "tools/agent-guard/")
   local dir
   for dir in "${lint_dirs[@]}"; do
     if [[ -d "${dir}" ]]; then
       npx eslint "${dir}"
     fi
   done
-
-  echo "==> Auditing catch statements..."
-  if [[ -f ".github/workflows/scripts/check-catch.js" ]]; then
-    node .github/workflows/scripts/check-catch.js
-  fi
 }
 
 run_shellcheck() {

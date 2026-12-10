@@ -176,3 +176,6 @@ worklist
 worktree
 yamux
 yubi
+baselined
+nolint
+rulecheck

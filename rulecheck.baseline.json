@@ -1,0 +1,3737 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "closeSessionSafe",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "isEntryPoint",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "copyGeminiDir",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "ensureRootWrapper",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "readJsonFile",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "readPlatformManifest",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "resolveTargetProductPaths",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "resolveTargetProductPaths",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "resolveTargetProductPaths",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "resolveTargetRoot",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "syncAgentsDir",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "syncAgentsDir",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "cleanDir",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "resolveSdkPaths",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "flushLogs",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "runAgentSession",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "symbol": "packageSkill",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "captureGitState",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "captureGitState",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "captureGitState",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "captureGitState",
+      "detail": "catch#4"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "captureGitState",
+      "detail": "catch#5"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "runRalphLoop",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "runReviewRalphLoop",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "exists",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "formatToolAction",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "getSkillsFingerprint",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "getSkillsFingerprint",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadWorkspaceSkillsContext",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadWorkspaceSkillsContext",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadWorkspaceSkillsContext",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadWorkspaceSkillsContext",
+      "detail": "catch#4"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadWorkspaceSkillsContext",
+      "detail": "catch#5"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "renderToolCard",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.test.js",
+      "symbol": "<module>",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/lib/utils.test.js",
+      "symbol": "<module>",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "registerProcessHandlers",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "registerProcessHandlers",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/lint.js",
+      "symbol": "loadMakeRules",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/lint.js",
+      "symbol": "loadMakeRules",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/test.js",
+      "symbol": "findTestFiles",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "fileExists",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/find-files.js",
+      "symbol": "enumerateDirectories/walk",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/grep.js",
+      "symbol": "grepContent",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "fileExists",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "isCommandAvailable",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "getRepoRoot",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "createBranch",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "getBranchChanges",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "getBranchChanges",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "getBranchChanges",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_commit_log.js",
+      "symbol": "getCommitLog",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "getDeletedFile",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "getDeletedFile",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "getDeletedFile",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "getDeletedFile",
+      "detail": "catch#4"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "getFilesChanged",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "getFilesChanged",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/get_staged_files.js",
+      "symbol": "getStagedFiles",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "containsGoSource",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "detectProductRoots",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "readConfiguredProductRoots",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "readTestFileSuffixes",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/switch-branch.js",
+      "symbol": "switchBranch",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "unstageFiles",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "unstageFiles",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "unstageFiles",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "unstageFiles",
+      "detail": "catch#4"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/git/tests/git.test.js",
+      "symbol": "<module>",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getCurrentBranch",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getGhCliToken",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getRepoFromDirectory",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getRepoFromRemote",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "main",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "searchLogs/walk",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "searchLogs",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "searchLogs",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/scripts/utils.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-ci/tests/github-ci.test.js",
+      "symbol": "<module>",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getGhCliToken",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getRepoFromDirectory",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getRepoFromRemote",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentBranch",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getGhCliToken",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getHeadOwner",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getRepoDetails",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getRepoDetails",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getRepoFromDirectory",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "getDefaultCommitBody",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "getDefaultCommitTitle",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "main",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "lookupCommentPrNumber",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "lookupCommentPrNumber",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "catch#2"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "catch#3"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "main",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "resolveThread",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": ".github/workflows/scripts/validate-commit-message.js",
+      "symbol": "default",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": "tools/validate-commit.js",
+      "symbol": "getProductRoots",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": "tools/validate-commit.js",
+      "symbol": "isMainModule",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": "tools/validate-commit.js",
+      "symbol": "main",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "catch-binding",
+      "file": "tools/validate-commit.js",
+      "symbol": "resolveDefaultBranch",
+      "detail": "catch#1"
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "exerciseModel/closeStream",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "exerciseModel",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "isEntryPoint",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "main/onText",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/exercise-agents.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "assertTargetDirectory",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "cleanObsoleteFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "collectMakeTargets",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "copyGeminiDir",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "ensureMakefileTargets",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "isLocalOrExcluded",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "parseArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "pruneStaleEntries",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "readPlatformManifest",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "removeDirIfEmpty",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "removeNestedGeminiDir",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "reportIgnoredInstalledFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "resolveSourceGemini",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "runValidation",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "stripCompileDocsScript",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "syncAgentsDir",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "symbol": "updateGemini",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/inspect-prompts.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/inspect-prompts.js",
+      "symbol": "hash",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/inspect-prompts.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "cleanDir",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "main/copyNonTsFiles/filter",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "main/copyNonTsFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/install-sdk.js",
+      "symbol": "runCommand",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "flushLogs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "getModelFallbackSequence",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "get",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "initializeAgentRunner",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "isMaxTurnsError",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "isQuotaError",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "runAgentSession/getTurnText",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "runAgentSession/onToolExecution",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "runAgentSession",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "safeGet",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "set/set",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "setupConsoleIntercept/createInterceptor",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "setupConsoleIntercept",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "shouldRedirectLog",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "testObjectForMaxTurns",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "symbol": "truncateDeep",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/git-release.js",
+      "symbol": "validateMessage",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "symbol": "zipDirectory/walk",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/pr-remediation.js",
+      "symbol": "appendRemediationToPlan",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/pr-remediation.js",
+      "symbol": "readFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/pr-remediation.js",
+      "symbol": "writeFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "buildImplementationPrompt",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "captureGitState",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "extractCompletedSuggestionIds",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "formatValidationSpillover/spilloverField",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "parseSuggestionCounts",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "runImplementationRalphLoop",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "runRalphLoop",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "runReviewRalphLoop",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "symbol": "tallySuggestionsWithFlashLite",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/test-isolate.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/test-isolate.js",
+      "symbol": "testIsolate",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "TurnTracker._attachToolRegistryHooks/registry.registerTool",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "TurnTracker._attachToolRegistryHooks/wrapTool/createWrappedExecute",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "TurnTracker._attachToolRegistryHooks/wrapTool",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "TurnTracker._attachToolRegistryHooks",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "TurnTracker.dispose",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "TurnTracker.resetStepLatch",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "bumpTurnCapacity",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "promptTurnBudgetExhaustion",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "requestHandoffSummary/tool.createInvocation/getDescription",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "requestHandoffSummary/tool.createInvocation/getDisplayTitle",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "requestHandoffSummary",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "symbol": "syncSessionTools",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "describeZodType",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "extractTopLevelJSONObjects",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "formatToolAction",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "getSkillsFingerprint",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadAgentInstructions",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "loadWorkspaceSkillsContext",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "normalizePlanObject",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "parseJSONFromText/normalizeResult",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "renderProseCard",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "renderToolCard",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "renderTopicBanner",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "savePlanFromJSON",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "unwrapZodSchema",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "validateAgentOutput",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/lib/utils.js",
+      "symbol": "wrapLine",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getDiffFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getGitDiff",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getReadline",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getStagedDiffFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getStagedGitDiff",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getUnstagedDiffFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "getWorkingTreePaths",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "main/validator",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "parseOrchestratorArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "registerProcessHandlers",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "stageAndCommit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/orchestrator/orchestrator.js",
+      "symbol": "verifyTestScopeBoundaries",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/format.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/format.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/format.js",
+      "symbol": "parseFormatArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/format.js",
+      "symbol": "runFormat",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/lint.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/lint.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/lint.js",
+      "symbol": "parseLintArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/lint.js",
+      "symbol": "runLint",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/review.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/review.js",
+      "symbol": "parseReviewArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/review.js",
+      "symbol": "runReview",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/test.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/test.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/test.js",
+      "symbol": "parseTestArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/test.js",
+      "symbol": "runComposite",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/test.js",
+      "symbol": "runMakeMode",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/utils.js",
+      "symbol": "runCommand",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/validate.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/validate.js",
+      "symbol": "formatSummary",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/validate.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/code-validation/scripts/validate.js",
+      "symbol": "runValidate",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/extract-text.js",
+      "symbol": "extractText",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/extract-text.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/extract-text.js",
+      "symbol": "parseExtractArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/find-files.js",
+      "symbol": "enumerateDirectories/walk",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/find-files.js",
+      "symbol": "findFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/find-files.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/find-files.js",
+      "symbol": "parseFindFilesArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/grep.js",
+      "symbol": "grepContent",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/grep.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/grep.js",
+      "symbol": "parseGrepArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/grep.js",
+      "symbol": "parseRgaLineFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/interactive.js",
+      "symbol": "launchInteractive",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/is-main-module.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/is-main-module.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "filterExcludedByAIExclude",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "getRepoRoot",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "isExcludedByAIExclude",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "printWarnings",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "resolveSearchBinary",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "runCommand",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "truncateOutput",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "truncateStringToByteLimit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/codebase-search/scripts/utils.js",
+      "symbol": "validateRepoPath",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/amend.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/amend.js",
+      "symbol": "amendCommit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/amend.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/amend.js",
+      "symbol": "parseAmendArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/amend.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "checkSpelling",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "createCommit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "getRepoRoot",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "parseCommitOptions",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "validateCommitMessage",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/commit.js",
+      "symbol": "validateCommit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "parseCreateBranchArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "getBranchChanges",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "parseBranchChangesArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_branch_changes.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_files.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_files.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_files.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_log.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_log.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_log.js",
+      "symbol": "parseCommitLogOptions",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_commit_log.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "getDeletedFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_deleted_file.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_diff_to_review.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_diff_to_review.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_diff_to_review.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "getFilesChanged",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "parseFilesChangedArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_files_changed.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_modified_paths.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_modified_paths.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_modified_paths.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_staged_files.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_staged_files.js",
+      "symbol": "getStagedFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_staged_files.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_staged_files.js",
+      "symbol": "parseStageOutput",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/get_staged_files.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/is-main-module.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/is-main-module.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "containsGoSource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "fileAffectsProduct",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/product-roots.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "checkBranchAncestry",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "parsePushArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "validatePushTarget",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
+      "symbol": "isExcludedByAIExclude",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
+      "symbol": "readIgnoredFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/stage-files.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/stage-files.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/stage-files.js",
+      "symbol": "stageFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/switch-branch.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/switch-branch.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/switch-branch.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/switch-branch.js",
+      "symbol": "switchBranch",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/git/scripts/unstage-files.js",
+      "symbol": "unstageFiles",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getAuthToken",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn.hook",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth/authStrategy",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit/octokit.graphql",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getRepoDetails",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "isAuthError",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/download_logs.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/download_logs.js",
+      "symbol": "parseDownloadArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/find_failed_runs.js",
+      "symbol": "findFailedRuns",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/find_failed_runs.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/find_failed_runs.js",
+      "symbol": "parseRunArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/get_failed_log.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/list_runs.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "searchLogs/walk",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/search_logs.js",
+      "symbol": "searchLogs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/utils.js",
+      "symbol": "decodeLogData",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/utils.js",
+      "symbol": "isAuthError",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-ci/scripts/utils.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getAuthToken",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getGhCliToken",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getOctokit/authStrategy/authFn",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getOctokit/graphqlWithFallback",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getOctokit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getRepoDetails",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getRepoFromDirectory",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getRepoFromRemote",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "buildSearchQuery",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "formatDate",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "listIssues",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "formatIssue",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "parseReadArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "readIssue",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getAuthToken",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentBranch",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getGhCliToken",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn.hook",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth/authStrategy",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit/createDynamicAuth",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit/octokit.graphql",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getRepoDetails",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getRepoFromDirectory",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "isAuthError",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "parsePrUrl",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "getDefaultCommitBody",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "getDefaultCommitTitle",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "parseCreateArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "findPR",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "hideResolvedCopilotReviews",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/is-main-module.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/is-main-module.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/is-main-module.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "isGraphqlAuthError",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "closeThread",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "filterActionable",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "normalizeThreads",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "parseRemediateArgs",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/remediate_pr.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "lookupCommentPrNumber/prFromUrl",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "lookupCommentPrNumber",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "parseReplyArgsLoose",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "parseResolveArgsInner",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "resolveThread",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
+      "symbol": "parseRespondArgsLoose/toNum",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
+      "symbol": "parseRespondArgsLoose",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
+      "symbol": "runCli",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
+      "symbol": "updatePR",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/check-maintainer.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/create-push-tag.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/get-target-pr.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-merge-failure.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-merge-failure.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-merge-failure.js",
+      "symbol": "updateOrPostComment",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-merge-failure.js",
+      "symbol": "withRetry",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-verification-failure.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-verification-failure.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-verification-failure.js",
+      "symbol": "updateOrPostComment",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/handle-verification-failure.js",
+      "symbol": "withRetry",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "craftSquashCommitMessage",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "deleteBotCommentIfExists",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "validateCommitTitle",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "withRetry",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/post-pr-comment.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/publish-release.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/validate-commit-message.js",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
+      "symbol": "default",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
+      "symbol": "verifyPullRequest",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
+      "symbol": "withRetry",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "gemini-dir-update.js",
+      "symbol": "<module>",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_memory_client.go",
+      "symbol": "MemoryDirectoryClient.CreateFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_os_client.go",
+      "symbol": "OsDirectoryClient.CreateFile",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_os_client.go",
+      "symbol": "OsDirectoryClient.Create",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_os_client.go",
+      "symbol": "OsDirectoryClient.Delete",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_os_client.go",
+      "symbol": "OsDirectoryClient.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_os_client.go",
+      "symbol": "OsDirectoryClient.Update",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/directory_client/directory_os_client.go",
+      "symbol": "makePath",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_memory_client.go",
+      "symbol": "MemoryFileClient.Compress",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Compress",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Copy",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Create",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Delete",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Encode",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Hash",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_client/file_os_client.go",
+      "symbol": "OsFileClient.Update",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_data_source.go",
+      "symbol": "LocalDataSource.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_data_source.go",
+      "symbol": "LocalDataSource.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_data_source.go",
+      "symbol": "NewLocalDataSource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "LocalResource.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "LocalResource.Create",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "LocalResource.Delete",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "LocalResource.ImportState",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "LocalResource.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "LocalResource.Update",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "NewLocalResource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "calculateID",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local/file_local_resource.go",
+      "symbol": "validateProtected",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_data_source.go",
+      "symbol": "LocalDirectoryDataSource.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_data_source.go",
+      "symbol": "LocalDirectoryDataSource.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_data_source.go",
+      "symbol": "NewLocalDirectoryDataSource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "LocalDirectoryResource.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "LocalDirectoryResource.Create",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "LocalDirectoryResource.Delete",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "LocalDirectoryResource.ImportState",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "LocalDirectoryResource.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "LocalDirectoryResource.Update",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_directory/directory_resource.go",
+      "symbol": "NewLocalDirectoryResource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_data_source.go",
+      "symbol": "LocalSnapshotDataSource.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_data_source.go",
+      "symbol": "LocalSnapshotDataSource.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_data_source.go",
+      "symbol": "NewLocalSnapshotDataSource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
+      "symbol": "LocalSnapshotResource.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
+      "symbol": "LocalSnapshotResource.Create",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
+      "symbol": "LocalSnapshotResource.ImportState",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
+      "symbol": "LocalSnapshotResource.Read",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
+      "symbol": "LocalSnapshotResource.Update",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
+      "symbol": "NewLocalSnapshotResource",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/provider.go",
+      "symbol": "FileProvider.Configure",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/provider.go",
+      "symbol": "FileProvider.DataSources",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/provider.go",
+      "symbol": "FileProvider.Resources",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/provider.go",
+      "symbol": "FileProvider.Schema",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "internal/provider/provider.go",
+      "symbol": "New",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "checkSpelling",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "getProductRoots",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "isMainModule",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "main",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "printHelp",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "resolveDefaultBranch",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "runGit",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "validateCommitMessage",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "validateCommitTitle",
+      "detail": ""
+    },
+    {
+      "rule": "no-untested-code",
+      "file": "tools/validate-commit.js",
+      "symbol": "validateCommit",
+      "detail": ""
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "createBranch",
+      "detail": "git.fetch#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/git/scripts/create-branch.js",
+      "symbol": "createBranch",
+      "detail": "git.fetch#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "checkBranchAncestry",
+      "detail": "git.fetch#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/git/scripts/push.js",
+      "symbol": "pushBranch",
+      "detail": "git.push#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/auth.js",
+      "symbol": "getOctokit",
+      "detail": "octokit.request#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/download_logs.js",
+      "symbol": "downloadLogs",
+      "detail": "octokit.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/download_logs.js",
+      "symbol": "downloadLogs",
+      "detail": "octokit.rest.actions.listJobsForWorkflowRun#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/find_failed_runs.js",
+      "symbol": "findFailedRuns",
+      "detail": "octokit.rest.actions.listWorkflowRunsForRepo#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/get_failed_log.js",
+      "symbol": "getFailedLog",
+      "detail": "octokit.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/get_failed_log.js",
+      "symbol": "getFailedLog",
+      "detail": "octokit.rest.actions.getWorkflowRun#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/get_failed_log.js",
+      "symbol": "getFailedLog",
+      "detail": "octokit.rest.actions.listJobsForWorkflowRun#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/list_runs.js",
+      "symbol": "listRunsByConclusion",
+      "detail": "octokit.rest.actions.listWorkflowRunsForRepo#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/list_runs.js",
+      "symbol": "listRuns",
+      "detail": "octokit.rest.actions.listWorkflowRunsForRepo#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-ci/scripts/utils.js",
+      "symbol": "fetchJobLog",
+      "detail": "octokit.rest.actions.downloadJobLogsForWorkflowRun#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/auth.js",
+      "symbol": "getOctokit",
+      "detail": "octokit.request#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "listIssues",
+      "detail": "octokit.rest.issues.listForRepo#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "listIssues",
+      "detail": "octokit.rest.search.issuesAndPullRequests#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/list_issues.js",
+      "symbol": "resolveMilestone",
+      "detail": "octokit.rest.issues.listMilestones#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "fetchRelated",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "paginateConnection",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
+      "symbol": "readIssue",
+      "detail": "octokit.rest.issues.get#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": "execFileAsync: gh pr view#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": "octokit.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getCurrentPRNumber",
+      "detail": "octokit.rest.pulls.list#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/auth.js",
+      "symbol": "getOctokit",
+      "detail": "octokit.request#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
+      "symbol": "createPR",
+      "detail": "octokit.rest.pulls.create#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "findPR",
+      "detail": "octokit.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "findPR",
+      "detail": "octokit.rest.pulls.get#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "findPR",
+      "detail": "octokit.rest.pulls.list#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
+      "symbol": "findPR",
+      "detail": "octokit.rest.pulls.list#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "hideResolvedCopilotReviews",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "hideResolvedCopilotReviews",
+      "detail": "octokit.graphql#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/hide_copilot_review.js",
+      "symbol": "minimizeComment",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": "octokit.graphql#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": "octokit.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": "octokit.paginate#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": "octokit.rest.issues.listComments#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/read_comments.js",
+      "symbol": "readComments",
+      "detail": "octokit.rest.pulls.listReviewComments#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "lookupCommentPrNumber",
+      "detail": "octokit.rest.issues.getComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "lookupCommentPrNumber",
+      "detail": "octokit.rest.pulls.getReviewComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "octokit.rest.issues.createComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "octokit.rest.issues.getComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "octokit.rest.issues.getComment#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "octokit.rest.pulls.createReplyForReviewComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/reply-comment.js",
+      "symbol": "replyComment",
+      "detail": "octokit.rest.pulls.getReviewComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "main",
+      "detail": "octokit.rest.pulls.getReviewComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "resolveThread",
+      "detail": "octokit.graphql#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/resolve_comment.js",
+      "symbol": "resolveThread",
+      "detail": "octokit.rest.pulls.getReviewComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
+      "symbol": "respondComment",
+      "detail": "octokit.rest.issues.createComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
+      "symbol": "updatePR",
+      "detail": "octokit.rest.pulls.update#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/create-push-tag.js",
+      "symbol": "default",
+      "detail": "github.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/create-push-tag.js",
+      "symbol": "default",
+      "detail": "github.rest.git.createRef#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/create-push-tag.js",
+      "symbol": "default",
+      "detail": "github.rest.git.getRef#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/create-push-tag.js",
+      "symbol": "default",
+      "detail": "github.rest.git.getTag#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/get-target-pr.js",
+      "symbol": "default",
+      "detail": "github.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/get-target-pr.js",
+      "symbol": "default",
+      "detail": "github.paginate#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/get-target-pr.js",
+      "symbol": "default",
+      "detail": "github.rest.actions.getWorkflowRun#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/get-target-pr.js",
+      "symbol": "default",
+      "detail": "github.rest.pulls.get#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/handle-verification-failure.js",
+      "symbol": "default",
+      "detail": "github.rest.issues.removeLabel#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "default",
+      "detail": "execFileSync: gh#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/merge-pr.js",
+      "symbol": "default",
+      "detail": "execFileSync: gh#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/post-pr-comment.js",
+      "symbol": "default",
+      "detail": "github.rest.issues.createComment#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/publish-release.js",
+      "symbol": "default",
+      "detail": "github.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/publish-release.js",
+      "symbol": "default",
+      "detail": "github.rest.issues.addLabels#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/publish-release.js",
+      "symbol": "default",
+      "detail": "github.rest.issues.removeLabel#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/publish-release.js",
+      "symbol": "default",
+      "detail": "github.rest.repos.listPullRequestsAssociatedWithCommit#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/publish-release.js",
+      "symbol": "default",
+      "detail": "github.rest.repos.updateRelease#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/validate-commit-message.js",
+      "symbol": "default",
+      "detail": "github.paginate#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/validate-commit-message.js",
+      "symbol": "default",
+      "detail": "github.paginate#2"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/validate-commit-message.js",
+      "symbol": "default",
+      "detail": "github.rest.repos.getCommit#1"
+    },
+    {
+      "rule": "remote-call-retry",
+      "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
+      "symbol": "verifyPullRequest",
+      "detail": "github.paginate#1"
+    }
+  ]
+}

@@ -1,35 +1,39 @@
-#!/usr/bin/env node
+/**
+ * Agent-agnostic policy engine shared by every agent hook adapter.
+ *
+ * The engine evaluates a normalized tool call (see adapters.js) and returns a
+ * decision. It is pure: no I/O, no network, no clock, so the same input always
+ * yields the same decision.
+ */
 
-import { Buffer } from 'node:buffer';
-import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   DESTRUCTIVE_BINS,
   SHELL_WRAPPERS,
   MUTATING_GIT_SUBCOMMANDS,
   MUTATING_GH_VERBS,
   GH_FLAGS_CONSUMING_ARG,
-  BLACKLIST_PATHS,
+  GIT_GLOBAL_FLAGS_CONSUMING_ARG,
+  SECRET_PATH_PATTERNS,
+  SECRET_ENV_NAME,
+  SECRET_COMMANDS,
+  SKILL_ALTERNATIVES,
+  PACKAGE_RUNNERS,
+  PACKAGE_MANAGERS,
+  RUNNER_FLAGS_CONSUMING_ARG,
+  GREP_FLAGS_CONSUMING_ARG,
+  GREP_SHORT_FLAGS_CONSUMING_ARG,
   TMUX_EXEC_SUBCOMMANDS,
   MUTATING_REMOTE_SUBCOMMANDS,
+  RULE_MESSAGES,
 } from './constants.js';
 
-const originalWrite = process.stdout.write;
-console.log = () => {};
-console.info = () => {};
-console.debug = () => {};
-console.warn = () => {};
-process.stdout.write = function (chunk, encoding, callback) {
-  const cb = typeof encoding === 'function' ? encoding : callback;
-  if (typeof cb === 'function') {
-    cb();
-  }
-  return true;
-};
-
-function outputResult(obj) {
-  originalWrite.call(process.stdout, JSON.stringify(obj) + '\n');
+/**
+ * Synthetic executable recorded when a wrapper flag or argument names a secret
+ * path. It ends parsing of the statement and is reported as `secret-path`.
+ */
+function secretPathMarker() {
+  return { executable: '', baseName: '', args: [], secretPath: true };
 }
 
 function isFlagConsumingArg(wrapper, flag) {
@@ -447,8 +451,8 @@ function extractExecutables(tokens, depth = 0) {
           if (flag.includes('=')) {
             const assignment = flag.slice(flag.indexOf('=') + 1).replace(/^["']|["']$/g, '');
             const canonicalToken = path.posix.normalize(assignment.replace(/\\/g, '/').toLowerCase());
-            if (isPathBlacklisted(canonicalToken)) {
-              executables.push({ executable: 'rm', baseName: 'rm', args: [] });
+            if (isSecretPath(canonicalToken)) {
+              executables.push(secretPathMarker());
               payloadFoundInWrapper = true;
               break;
             }
@@ -465,12 +469,8 @@ function extractExecutables(tokens, depth = 0) {
             // If the flag is one that consumes an argument, check the argument
             if (isFlagConsumingArg(baseName, flagName)) {
               const canonicalToken = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
-              if (isPathBlacklisted(canonicalToken)) {
-                executables.push({
-                  executable: 'rm',
-                  baseName: 'rm',
-                  args: [],
-                });
+              if (isSecretPath(canonicalToken)) {
+                executables.push(secretPathMarker());
                 payloadFoundInWrapper = true;
                 break;
               }
@@ -484,12 +484,8 @@ function extractExecutables(tokens, depth = 0) {
             if (idx + 1 < tokens.length) {
               const arg = tokens[idx + 1].replace(/^["']|["']$/g, '');
               const canonicalToken = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
-              if (isPathBlacklisted(canonicalToken)) {
-                executables.push({
-                  executable: 'rm',
-                  baseName: 'rm',
-                  args: [],
-                });
+              if (isSecretPath(canonicalToken)) {
+                executables.push(secretPathMarker());
                 payloadFoundInWrapper = true;
                 break;
               }
@@ -548,7 +544,7 @@ function extractExecutables(tokens, depth = 0) {
         } else if (/^-[a-zA-Z](.+)$/.test(argToken)) {
           const candidate = argToken.slice(2).replace(/^["']|["']$/g, '');
           const candidateNormalized = path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase());
-          if (isPathBlacklisted(candidateNormalized)) {
+          if (isSecretPath(candidateNormalized)) {
             argToken = candidate;
           } else {
             continue;
@@ -561,8 +557,8 @@ function extractExecutables(tokens, depth = 0) {
         continue;
       }
       const canonicalToken = path.posix.normalize(argToken.replace(/\\/g, '/').toLowerCase());
-      if (isPathBlacklisted(canonicalToken)) {
-        executables.push({ executable: 'rm', baseName: 'rm', args: [] });
+      if (isSecretPath(canonicalToken)) {
+        executables.push(secretPathMarker());
         return executables;
       }
     }
@@ -578,31 +574,25 @@ function extractExecutables(tokens, depth = 0) {
   return executables;
 }
 
-function isStatementDestructive(statement) {
-  const tokens = tokenize(statement);
-  if (tokens.length === 0) {
-    return false;
-  }
+/**
+ * Parses every statement of a shell command into its executables. Returns
+ * `{ statements }` (one executable list per statement), or `{ error }` when a
+ * statement cannot be parsed (e.g. recursion depth exceeded), so the caller
+ * can fail closed.
+ */
+function parseCommand(cmdStr) {
   try {
-    const execs = extractExecutables(tokens);
-    return execs.some((exec) => DESTRUCTIVE_BINS.has(exec.baseName));
-  } catch {
-    return true; // Deny if recursion depth exceeded
+    return { statements: splitStatements(cmdStr).map((stmt) => extractExecutables(tokenize(stmt))) };
+  } catch (err) {
+    return { error: err };
   }
 }
 
-function isStatementMutatingGit(statement) {
-  const tokens = tokenize(statement);
-  if (tokens.length === 0) {
-    return false;
-  }
-  let execs;
-  try {
-    execs = extractExecutables(tokens);
-  } catch {
-    return true; // Deny if recursion depth exceeded
-  }
+function isStatementDestructive(execs) {
+  return execs.some((exec) => DESTRUCTIVE_BINS.has(exec.baseName));
+}
 
+function isStatementMutatingGit(execs) {
   for (const { baseName, args } of execs) {
     if (baseName !== 'git' && baseName !== 'gh') {
       continue;
@@ -632,7 +622,7 @@ function isStatementMutatingGit(statement) {
     let subCmdIdx = 0;
     while (subCmdIdx < args.length) {
       const arg = args[subCmdIdx];
-      if (arg === '-C' || arg === '-c' || arg === '--git-dir' || arg === '--work-tree') {
+      if (GIT_GLOBAL_FLAGS_CONSUMING_ARG.has(arg)) {
         subCmdIdx += 2;
         continue;
       }
@@ -758,43 +748,16 @@ function isStatementMutatingGit(statement) {
 
 const ALLOWED_ENV_FILES = new Set(['.envrc']);
 
-function isPathBlacklisted(target) {
+/**
+ * Returns true when a lowercased path names a secret file or directory
+ * (see SECRET_PATH_PATTERNS), or a `.env*` file other than `.envrc`.
+ */
+function isSecretPath(target) {
   if (!target) {
     return false;
   }
   const canonicalTarget = path.posix.normalize(target);
-  const normalizedTarget = canonicalTarget.endsWith('/') ? canonicalTarget : canonicalTarget + '/';
-
-  // Check for exact match or sub-directory match
-  for (const b of BLACKLIST_PATHS) {
-    const canonicalBlacklist = path.posix.normalize(b);
-    const normalizedBlacklist = canonicalBlacklist.endsWith('/') ? canonicalBlacklist : canonicalBlacklist + '/';
-
-    if (
-      normalizedTarget === normalizedBlacklist ||
-      normalizedTarget.startsWith(normalizedBlacklist) ||
-      (!normalizedBlacklist.startsWith('/') && normalizedTarget.includes('/' + normalizedBlacklist))
-    ) {
-      return true;
-    }
-  }
-
-  if (/(?:^|\/)\.git(?:$|\/)/.test(canonicalTarget)) {
-    return true;
-  }
-
-  if (/(?:^|\/)\.ssh(?:$|\/)/.test(canonicalTarget)) {
-    return true;
-  }
-
-  if (/(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:$|[._-])/.test(path.basename(canonicalTarget))) {
-    return true;
-  }
-
-  if (
-    /(?:^|\/)\.gemini\/settings\.json(?:$|\/)/.test(canonicalTarget) ||
-    /(?:^|\/)block-restricted-commands\.js(?:$|\/)/.test(canonicalTarget)
-  ) {
+  if (SECRET_PATH_PATTERNS.some((pattern) => pattern.test(canonicalTarget))) {
     return true;
   }
   // Check for ".env" as an exact filename or path segment (e.g. .env, dir/.env, .env/file, .env.local).
@@ -808,178 +771,387 @@ function isPathBlacklisted(target) {
 }
 
 /**
- * Checks whether a tool call is safe or should be blocked.
- * Fast, 100% deterministic, zero-network evaluation.
+ * Returns true when the command contains a command substitution (`$(...)`,
+ * backticks, or process substitution `<(...)` / `>(...)`) outside single
+ * quotes. Substitutions hide the real command from static analysis.
  */
-function evaluateRules(tool_name, tool_input) {
-  let cmdStr = '';
-  if (tool_name === 'run_shell_command' && tool_input && typeof tool_input.command === 'string') {
-    cmdStr = tool_input.command.trim();
-  }
-
-  // 0. Check for command substitutions (which could bypass static analysis)
-  if (cmdStr) {
-    let inSingleQuote = false;
-    let inDoubleQuote = false;
-    let escape = false;
-    for (let i = 0; i < cmdStr.length; i++) {
-      const char = cmdStr[i];
-      if (escape) {
-        escape = false;
-        continue;
+function hasCommandSubstitution(cmdStr) {
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escape = false;
+  for (let i = 0; i < cmdStr.length; i++) {
+    const char = cmdStr[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (char === '\\' && !inSingleQuote) {
+      escape = true;
+      continue;
+    }
+    if (char === '"' && !inSingleQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (char === "'" && !inDoubleQuote) {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (!inSingleQuote) {
+      if (char === '`') {
+        return true;
       }
-      if (char === '\\' && !inSingleQuote) {
-        escape = true;
-        continue;
-      }
-      if (char === '"' && !inSingleQuote) {
-        inDoubleQuote = !inDoubleQuote;
-        continue;
-      }
-      if (char === "'" && !inDoubleQuote) {
-        inSingleQuote = !inSingleQuote;
-        continue;
-      }
-      if (!inSingleQuote) {
-        if (char === '`') {
-          return 'deny';
-        }
-        if ((char === '$' || char === '<' || char === '>') && cmdStr[i + 1] === '(') {
-          return 'deny';
-        }
+      if ((char === '$' || char === '<' || char === '>') && cmdStr[i + 1] === '(') {
+        return true;
       }
     }
   }
-
-  // 1. Check destructive shell commands
-  if (cmdStr && splitStatements(cmdStr).some((stmt) => isStatementDestructive(stmt))) {
-    return 'deny';
-  }
-
-  // 2. Check mutating git commands
-  if (cmdStr && splitStatements(cmdStr).some((stmt) => isStatementMutatingGit(stmt))) {
-    return 'deny';
-  }
-
-  // 3. Check sensitive file paths - canonicalize paths to defeat traversal
-  const rawTargetPath = (tool_input?.file_path || tool_input?.path || tool_input?.dir_path || '').replace(/\\/g, '/');
-
-  if (rawTargetPath) {
-    const canonicalTarget = path.posix.normalize(rawTargetPath.toLowerCase());
-    if (isPathBlacklisted(canonicalTarget)) {
-      return 'deny';
-    }
-  }
-
-  if (cmdStr) {
-    let execs;
-    try {
-      execs = splitStatements(cmdStr).flatMap((stmt) => extractExecutables(tokenize(stmt)));
-    } catch {
-      return 'deny';
-    }
-    for (const exec of execs) {
-      const canonicalExec = path.posix.normalize(exec.executable.replace(/\\/g, '/').toLowerCase());
-      const execStripped = canonicalExec.replace(/^\/usr\/(?:local\/)?(?:bin|sbin)\//, '');
-      if (isPathBlacklisted(execStripped)) {
-        return 'deny';
-      }
-      for (const rawArg of exec.args) {
-        let arg = rawArg;
-        if (arg.startsWith('-')) {
-          if (arg.includes('=')) {
-            arg = arg.slice(arg.indexOf('=') + 1).replace(/^["']|["']$/g, '');
-          } else if (/^-[a-zA-Z](.+)$/.test(arg)) {
-            const candidate = arg.slice(2).replace(/^["']|["']$/g, '');
-            const candidateNormalized = path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase());
-            if (isPathBlacklisted(candidateNormalized)) {
-              arg = candidate;
-            } else {
-              continue;
-            }
-          } else {
-            continue;
-          }
-        }
-        if (!arg || arg.startsWith('-')) {
-          continue;
-        }
-        const canonicalArg = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
-        if (isPathBlacklisted(canonicalArg)) {
-          return 'deny';
-        }
-      }
-    }
-  }
-
-  // 4. Block unauthorized subagent spawning via hook
-  if (tool_name === 'invoke_agent') {
-    return 'deny';
-  }
-
-  // 5. Block external GitHub PR/issue web fetches
-  if (tool_name === 'web_fetch' && tool_input) {
-    const targetStr = `${tool_input.url || ''} ${tool_input.prompt || ''}`.toLowerCase();
-    if (targetStr.includes('github.com') && (targetStr.includes('/pull') || targetStr.includes('/issues'))) {
-      return 'deny';
-    }
-  }
-
-  return 'allow';
-}
-
-async function main() {
-  let inputData;
-  try {
-    const buffers = [];
-    for await (const chunk of process.stdin) {
-      buffers.push(chunk);
-    }
-    const rawData = Buffer.concat(buffers).toString('utf-8');
-    inputData = JSON.parse(rawData);
-  } catch {
-    outputResult({
-      decision: 'deny',
-      reason: 'Failed to parse input parameters.',
-    });
-    process.exit(0);
-  }
-
-  const { tool_name, tool_input } = inputData;
-  const decision = evaluateRules(tool_name, tool_input);
-
-  if (decision === 'deny') {
-    const proposedCall = `${tool_name}(${JSON.stringify(tool_input || {})})`;
-    outputResult({
-      decision: 'deny',
-      reason: `tool call ${proposedCall} was detected as potentially destructive`,
-    });
-    process.exit(0);
-  }
-
-  outputResult({ decision: 'allow' });
-  process.exit(0);
+  return false;
 }
 
 /**
- * Returns true when this module is the process entry point. Compares real
- * paths so the guard also holds when invoked through a symlink (e.g. .agents/).
+ * Returns true when any executable or argument of the parsed command names a
+ * secret path.
  */
-function isMainModule() {
-  if (!process.argv[1]) {
+function touchesSecretPath(execs) {
+  for (const exec of execs) {
+    if (exec.secretPath) {
+      return true;
+    }
+    const canonicalExec = path.posix.normalize(exec.executable.replace(/\\/g, '/').toLowerCase());
+    if (isSecretPath(canonicalExec)) {
+      return true;
+    }
+    for (const rawArg of exec.args) {
+      let arg = rawArg;
+      if (arg.startsWith('-')) {
+        if (arg.includes('=')) {
+          arg = arg.slice(arg.indexOf('=') + 1).replace(/^["']|["']$/g, '');
+        } else if (/^-[a-zA-Z](.+)$/.test(arg)) {
+          const candidate = arg.slice(2).replace(/^["']|["']$/g, '');
+          const candidateNormalized = path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase());
+          if (isSecretPath(candidateNormalized)) {
+            arg = candidate;
+          } else {
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
+      if (!arg || arg.startsWith('-')) {
+        continue;
+      }
+      const canonicalArg = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
+      if (isSecretPath(canonicalArg)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function deny(rule, detail) {
+  const reason = detail ? `${RULE_MESSAGES[rule]} (${detail})` : RULE_MESSAGES[rule];
+  return { decision: 'deny', rule, reason };
+}
+
+/**
+ * Returns the lowercased non-flag arguments of a command. For git and gh, the
+ * values of global flags that take an argument are skipped too.
+ */
+function positionalArgs(baseName, args) {
+  const consuming =
+    baseName === 'gh' ? GH_FLAGS_CONSUMING_ARG : baseName === 'git' ? GIT_GLOBAL_FLAGS_CONSUMING_ARG : undefined;
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith('-')) {
+      if (consuming?.has(arg)) {
+        i++;
+      }
+      continue;
+    }
+    positionals.push(arg.toLowerCase());
+  }
+  return positionals;
+}
+
+/**
+ * Returns true when `sequence` appears in `list` at the start, or, when
+ * `anywhere` is set, at any position.
+ */
+function hasSequence(list, sequence, anywhere) {
+  const lastStart = anywhere ? list.length - sequence.length : 0;
+  for (let start = 0; start <= lastStart; start++) {
+    if (sequence.every((word, i) => list[start + i] === word)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the tool a command really runs: `npx eslint .` and
+ * `pnpm exec eslint .` run `eslint` with the arguments that follow it.
+ */
+function resolveTool({ baseName, args }) {
+  let rest = args;
+  if (PACKAGE_MANAGERS.has(baseName)) {
+    const subIdx = rest.findIndex((arg) => !arg.startsWith('-'));
+    if (subIdx === -1 || (rest[subIdx] !== 'exec' && rest[subIdx] !== 'dlx')) {
+      return { tool: baseName, args };
+    }
+    rest = rest.slice(subIdx + 1);
+  } else if (!PACKAGE_RUNNERS.has(baseName)) {
+    return { tool: baseName, args };
+  }
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg.startsWith('-')) {
+      if (RUNNER_FLAGS_CONSUMING_ARG.has(arg)) {
+        i++;
+      }
+      continue;
+    }
+    // Strip a version suffix: `eslint@9` and `@scope/pkg@1` run `eslint` and `pkg`.
+    return { tool: path.basename(arg).toLowerCase().replace(/@.*$/, ''), args: rest.slice(i + 1) };
+  }
+  return { tool: baseName, args };
+}
+
+/**
+ * Returns true when grep is pointed at files or directories (recursive, or
+ * given file operands) rather than filtering piped input.
+ */
+function grepSearchesFiles(args) {
+  let patternFromFlag = false;
+  let operands = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      operands += args.length - i - 1;
+      break;
+    }
+    if (arg === '-') {
+      continue; // explicit stdin
+    }
+    if (arg.startsWith('--')) {
+      const name = arg.split('=')[0];
+      if (name === '--recursive' || name === '--dereference-recursive') {
+        return true;
+      }
+      patternFromFlag ||= name === '--regexp' || name === '--file';
+      if (!arg.includes('=') && GREP_FLAGS_CONSUMING_ARG.has(name)) {
+        i++;
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j];
+        if (flag === 'r' || flag === 'R') {
+          return true;
+        }
+        if (GREP_SHORT_FLAGS_CONSUMING_ARG.includes(flag)) {
+          patternFromFlag ||= flag === 'e' || flag === 'f';
+          if (j === arg.length - 1) {
+            i++; // the value is the next argument
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    operands++;
+  }
+  return operands > (patternFromFlag ? 0 : 1);
+}
+
+/** Conditions referenced by SKILL_ALTERNATIVES `when` keys. */
+const SKILL_CONDITIONS = {
+  'searches-files': grepSearchesFiles,
+  recursive: (args) => args.some((arg) => arg === '--recursive' || /^-[a-zA-Z]*R/.test(arg)),
+};
+
+/** Returns the SKILL_ALTERNATIVES entry that replaces a parsed command, if any. */
+function findSkillAlternative(execs) {
+  for (const exec of execs) {
+    const { tool, args } = resolveTool(exec);
+    const alternative = SKILL_ALTERNATIVES.find(
+      (alt) =>
+        alt.bins.includes(tool) &&
+        (!alt.sequence || hasSequence(positionalArgs(tool, args), alt.sequence, false)) &&
+        (!alt.when || SKILL_CONDITIONS[alt.when](args)),
+    );
+    if (alternative) {
+      return alternative;
+    }
+  }
+  return undefined;
+}
+
+function isSecretName(name) {
+  return SECRET_ENV_NAME.test(name);
+}
+
+/**
+ * Returns true when the command string expands a secret-named variable
+ * (`$GITHUB_TOKEN`, `${AWS_SECRET_ACCESS_KEY}`) or uses indirect expansion
+ * (`${!name}`, `${!prefix*}`), which hides the variable being read. Quotes
+ * are ignored on purpose: nested `bash -c '...'` payloads expand later.
+ */
+function readsSecretVariable(cmdStr) {
+  if (cmdStr.includes('${!')) {
+    return true;
+  }
+  return Array.from(cmdStr.matchAll(/\$\{?([A-Za-z_]\w*)/g)).some((match) => isSecretName(match[1]));
+}
+
+const ENV_FLAGS_CONSUMING_ARG = new Set(['-u', '--unset', '-C', '--chdir']);
+
+/** Returns true when `env` runs no command, i.e. prints the environment. */
+function envRunsNoCommand(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith('-S') || arg.startsWith('--split-string')) {
+      return false;
+    }
+    if (ENV_FLAGS_CONSUMING_ARG.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-') || /^[A-Za-z_]\w*=/.test(arg)) {
+      continue;
+    }
     return false;
   }
-  try {
-    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
+  return true;
+}
+
+/**
+ * Returns true when a parsed command dumps the environment or prints a
+ * secret-named variable.
+ */
+function revealsEnvironment({ baseName, args }) {
+  const positionals = args.filter((arg) => !arg.startsWith('-'));
+  switch (baseName) {
+    case 'env':
+      return envRunsNoCommand(args);
+    case 'printenv':
+      return positionals.length === 0 || positionals.some(isSecretName);
+    case 'set':
+      return args.length === 0;
+    case 'export':
+      return positionals.length === 0;
+    case 'declare':
+    case 'typeset':
+      return positionals.length === 0 || positionals.some((arg) => !arg.includes('=') && isSecretName(arg));
+    case 'launchctl':
+      return positionals[0] === 'getenv' && positionals.slice(1).some(isSecretName);
+    case 'ps':
+      // BSD `ps e`/`ps eww` and macOS `ps -E` print each process's environment.
+      return /^[a-z]*e[a-z]*$/i.test(args[0] ?? '') || args.some((arg) => /^-[a-zA-Z]*E/.test(arg));
+    default:
+      return false;
   }
 }
 
-if (isMainModule()) {
-  main().catch(() => {
-    // Fail-open on unexpected crash to avoid locking developer workflow
-    outputResult({ decision: 'allow' });
-    process.exit(0);
-  });
+/** Returns true when a parsed command prints credentials (see SECRET_COMMANDS). */
+function printsCredentials({ baseName, args }) {
+  const positionals = positionalArgs(baseName, args);
+  return SECRET_COMMANDS.some(
+    (cmd) =>
+      cmd.bin === baseName &&
+      hasSequence(positionals, cmd.sequence, true) &&
+      (!cmd.flags || args.some((arg) => cmd.flags.includes(arg))),
+  );
 }
+
+const ALLOW = Object.freeze({ decision: 'allow' });
+
+/**
+ * Evaluates a normalized tool call and returns `{ decision: 'allow' }` or
+ * `{ decision: 'deny', rule, reason }`.
+ *
+ * @param {object} request
+ * @param {'shell'|'file'|'web_fetch'|'subagent'|'other'} request.kind
+ * @param {string} [request.command] Shell command string (kind === 'shell').
+ * @param {string[]} [request.paths] Paths the tool reads, writes, or runs in.
+ * @param {string} [request.url] URL for web fetches.
+ * @param {string} [request.prompt] Free-text prompt for web fetches.
+ */
+export function evaluate(request) {
+  const kind = request?.kind ?? 'other';
+  const cmdStr = kind === 'shell' && typeof request.command === 'string' ? request.command.trim() : '';
+
+  // 0. Command substitutions could bypass static analysis.
+  if (cmdStr && hasCommandSubstitution(cmdStr)) {
+    return deny('command-substitution');
+  }
+
+  // 1. Commands too complex to verify fail closed.
+  let statements = [];
+  if (cmdStr) {
+    const parsed = parseCommand(cmdStr);
+    if (parsed.error) {
+      return deny('unparseable-command', parsed.error.message);
+    }
+    statements = parsed.statements;
+  }
+
+  // 2. Destructive shell commands.
+  if (statements.some(isStatementDestructive)) {
+    return deny('destructive-command');
+  }
+
+  // 3. Commands that mutate git or GitHub state.
+  if (statements.some(isStatementMutatingGit)) {
+    return deny('mutating-vcs');
+  }
+
+  // 4. Secret file paths, canonicalized to defeat traversal.
+  for (const rawPath of request?.paths ?? []) {
+    if (typeof rawPath !== 'string' || !rawPath) {
+      continue;
+    }
+    const canonicalTarget = path.posix.normalize(rawPath.replace(/\\/g, '/').toLowerCase());
+    if (isSecretPath(canonicalTarget)) {
+      return deny('secret-path');
+    }
+  }
+
+  // 5. Secret paths among the executables and arguments of the shell command.
+  const execs = statements.flat();
+  if (touchesSecretPath(execs)) {
+    return deny('secret-path');
+  }
+
+  // 6. Secret environment variables, environment dumps, and credential-printing commands.
+  if (readsSecretVariable(cmdStr) || execs.some((exec) => revealsEnvironment(exec) || printsCredentials(exec))) {
+    return deny('secret-env');
+  }
+
+  // 7. Raw commands that a repository skill replaces.
+  const alternative = findSkillAlternative(execs);
+  if (alternative) {
+    return deny('skill-alternative', `use the ${alternative.skill} skill: ${alternative.scripts}`);
+  }
+
+  // 8. Unauthorized subagent spawning.
+  if (kind === 'subagent') {
+    return deny('subagent');
+  }
+
+  // 9. External GitHub PR/issue web fetches.
+  if (kind === 'web_fetch') {
+    const targetStr = `${request.url || ''} ${request.prompt || ''}`.toLowerCase();
+    if (targetStr.includes('github.com') && (targetStr.includes('/pull') || targetStr.includes('/issues'))) {
+      return deny('github-web-fetch');
+    }
+  }
+
+  return ALLOW;
+}
+
+export { isSecretPath, splitStatements, tokenize, extractExecutables };

@@ -1,0 +1,8 @@
+{
+  "rules": {
+    "no-untested-code": {
+      "exclude": ["**/*.spec.js"],
+      "js": { "testFiles": ["**/*.spec.js"] }
+    }
+  }
+}

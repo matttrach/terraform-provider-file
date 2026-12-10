@@ -45,62 +45,14 @@
     "SessionStart": [],
     "BeforeTool": [
       {
-        "matcher": "run_shell_command",
+        "matcher": "run_shell_command|write_file|replace|read_file|read_many_files|glob|grep_search|search_file_content|list_directory|web_fetch",
         "hooks": [
           {
-            "name": "block-restricted-commands",
+            "name": "agent-guard",
             "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
+            "command": "node \"$GEMINI_PROJECT_DIR/tools/agent-guard/hook.js\" gemini",
             "timeout": 5000,
-            "description": "Prevents running destructive commands."
-          }
-        ]
-      },
-      {
-        "matcher": "write_file",
-        "hooks": [
-          {
-            "name": "block-restricted-commands",
-            "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
-            "timeout": 5000,
-            "description": "Prevents running destructive commands."
-          }
-        ]
-      },
-      {
-        "matcher": "replace",
-        "hooks": [
-          {
-            "name": "block-restricted-commands",
-            "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
-            "timeout": 5000,
-            "description": "Prevents running destructive commands."
-          }
-        ]
-      },
-      {
-        "matcher": "read_file",
-        "hooks": [
-          {
-            "name": "block-restricted-commands",
-            "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
-            "timeout": 5000,
-            "description": "Prevents running destructive commands."
-          }
-        ]
-      },
-      {
-        "matcher": "web_fetch",
-        "hooks": [
-          {
-            "name": "block-restricted-commands",
-            "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
-            "timeout": 5000,
-            "description": "Prevents running destructive commands."
+            "description": "Blocks destructive commands, repository mutations, secret reads, and commands with a skill alternative (tools/agent-guard)."
           }
         ]
       }

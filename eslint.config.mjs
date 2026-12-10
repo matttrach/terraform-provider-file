@@ -1,6 +1,8 @@
 import js from '@eslint/js';
 
 export default [
+  // rulecheck fixtures intentionally contain violations; they are verified by the rulecheck self-test.
+  { ignores: ['tools/rulecheck/testdata/**'] },
   js.configs.recommended,
   {
     languageOptions: {
@@ -49,7 +51,7 @@ export default [
   // Non-restricted rules for local utility, hooks, and test files
   {
     files: [
-      '.gemini/hooks/**/*.js',
+      'tools/agent-guard/**/*.js',
       '.gemini/skills/**/*.js',
       '.gemini/orchestrator/**/*.js',
       'test/**/*.js',

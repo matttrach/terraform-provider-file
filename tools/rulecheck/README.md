@@ -1,0 +1,88 @@
+# rulecheck
+
+Deterministic, pass/fail static checks of this repository against custom rules. It covers the Go provider
+code and the JavaScript tooling, runs in one command, and prints one report.
+
+```sh
+make rulecheck            # check; writes rulecheck-report.json (exit 0 pass, 1 fail, 2 usage/config error)
+make rulecheck-baseline   # rewrite rulecheck.baseline.json from the current findings
+make rulecheck-selftest   # rule fixtures + framework unit tests
+node tools/rulecheck/cli.js --help
+```
+
+## Rules
+
+| Rule                | Languages | What it enforces                                                                                                                                                  |
+| ------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-untested-code`  | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).          |
+| `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go). |
+| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Replaces the regex-based `check-catch.js`, which was never actually executed.             |
+
+## How pass/fail is decided
+
+1. Each rule produces findings: `{rule, file, line, col, symbol, detail, message}`.
+2. Findings are compared with the committed baseline `rulecheck.baseline.json` by fingerprint
+   `rule|file|symbol|detail`. Line numbers are not part of the fingerprint, so moving code does not churn it.
+3. The run **fails** if any of these is true:
+   - there is a finding that is not in the baseline (a new violation);
+   - a baseline entry no longer occurs (a stale entry: the violation was fixed, so remove it with
+     `make rulecheck-baseline`);
+   - a rule could not complete. For example, `no-untested-code` refuses to judge coverage from a failing test suite.
+
+Because of the stale check, the baseline works as a ratchet: it can only shrink. Do not add entries to
+silence new violations. Fix the code instead.
+
+The report contains no timestamps or absolute paths, and every list in it is sorted, so the same tree always
+produces a byte-identical report.
+
+## Configuration
+
+`rulecheck.config.json` (repo root) is deep-merged over the defaults in [lib/config.js](lib/config.js):
+
+- `scopes.js` / `scopes.go`: include and exclude globs (`**/`, `*`, `?`, `{a,b}`) relative to the root.
+  The walk never descends into `.git` or `node_modules`, and never follows symlinks (`.agents/` mirrors `.gemini/`).
+- `rules.<id>.scope.<lang>`: replaces the scope for one rule.
+- `rules.<id>.exclude`: adds excludes for one rule.
+- `rules.<id>.*`: rule options. See each rule's `DEFAULT_OPTIONS`.
+
+## Adding a rule
+
+1. Create `rules/<id>.js` exporting `id`, `description`, `languages`, and `async check(ctx)`.
+   `ctx.files(lang)` gives the in-scope files and `ctx.analyzeJs(file)` gives a cached acorn AST with parents
+   and named units. Go rules that need type information belong in the Go engine (`goengine/`, called via
+   `ctx.runGoEngine`).
+2. Register it in [rules/index.js](rules/index.js).
+3. Add fixtures under `testdata/<id>/`: at least one `<lang>-pass*` and one `<lang>-fail*` directory for
+   **every** declared language. Each fixture is a scan root with its own optional `rulecheck.config.json`.
+   - Mark each line that must produce a finding with `// want: <id>`. Use `// want-above: <id>` on the
+     following line where a formatter would move a trailing comment.
+   - The self-test requires the findings to match the annotations exactly. Pass fixtures must have no
+     annotations, and fail fixtures must have at least one. A rule that silently stops detecting anything
+     therefore fails CI.
+   - Go fixtures need a `go.mod`. JS coverage fixtures name their tests `*.spec.js`, so the repository's own
+     `tools/**/*.test.js` glob does not pick them up.
+4. Run `make rulecheck-selftest`, then `make rulecheck-baseline` if the new rule has pre-existing findings.
+
+## Notes and limits
+
+- **JS remote-call detection is pattern-based.** It recognizes:
+  - `fetch`;
+  - `<client>.rest.<ns>.<method>`, `.request`, `.graphql`, `.paginate` (Octokit and `actions/github-script`);
+  - simple-git `git.push/pull/fetch/clone/listRemote`;
+  - `exec*`/`spawn*` running `gh` (except `auth token`, `help`, `version`) or `git push/fetch/pull/clone/ls-remote`.
+
+  Aliased clients (for example `const gql = octokit.graphql; gql(...)`) are not detected. Go detection is
+  exact, because it resolves callees with full type information.
+
+- **Octokit's built-in retry is not exponential.** `@octokit/plugin-retry` waits `(retryCount + 1)^2` seconds,
+  which is quadratic. Wrap calls in `withRetry` and, when constructing a client that has the plugin, consider
+  `retry: { enabled: false }` so retries don't multiply.
+- **`withRetry` has one canonical source,** [.github/workflows/scripts/lib/with-retry.js](../../.github/workflows/scripts/lib/with-retry.js),
+  with byte-identical copies in `.gemini/skills/{git,github-ci,github-issues,github-pr}/scripts/lib/`. Skills must
+  be self-contained, which is why the copies exist. `remote-call-retry` reports a missing or drifted copy.
+  `.gemini/` is synced from upstream, so a sync that drops or changes a copy shows up here.
+- **`no-untested-code` coverage sources.**
+  - JS runs the configured `node --test` globs with `NODE_V8_COVERAGE`. Raw V8 ranges map exactly onto AST
+    offsets. LCOV does not: it misses uncalled callbacks on covered lines.
+  - Go runs `go test ./... -coverpkg=./...`, so cross-package tests count.
+  - Both refuse to judge coverage when the tests fail.

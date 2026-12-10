@@ -90,8 +90,8 @@ run_agent_script_tests() {
   if [[ -d "agent-scripts" ]]; then
     test_dirs+=("agent-scripts")
   fi
-  if [[ -d ".gemini/hooks" ]]; then
-    test_dirs+=(".gemini/hooks")
+  if [[ -d "tools/agent-guard" ]]; then
+    test_dirs+=("tools/agent-guard")
   fi
   if [[ -d ".gemini/skills" ]]; then
     test_dirs+=(".gemini/skills")
@@ -115,6 +115,12 @@ run_agent_script_tests() {
   fi
 }
 
+run_rule_checks() {
+  ensure_node_dependencies
+  echo "==> Running static rule checks..."
+  make rulecheck
+}
+
 run_all_tests() {
   run_compile_check
   run_unit_tests
@@ -136,6 +142,7 @@ Modes:
   acc-relay         Run AWS Test Relay acceptance tests
   workflow-scripts  Run workflow script unit tests
   agent-scripts     Run agent script unit tests
+  rulecheck         Run static rule checks (tools/rulecheck) against the baseline
   all               Run all compile, unit, and script tests
 
 Default mode is 'unit'.
@@ -178,6 +185,9 @@ main() {
       ;;
     agent-scripts)
       run_agent_script_tests
+      ;;
+    rulecheck)
+      run_rule_checks
       ;;
     all)
       run_all_tests

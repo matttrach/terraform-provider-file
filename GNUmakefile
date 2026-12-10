@@ -16,7 +16,7 @@ lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
-	npx eslint .github/workflows/scripts/ .gemini/hooks/ .gemini/orchestrator/ .gemini/skills/ tools/
+	npx eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/skills/ tools/
 
 export COMMIT_MSG
 export COMMIT_RANGE
@@ -52,42 +52,40 @@ test:
 	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./test/summarize.sh" -- ./... -v -p=10 -timeout=300s -cover
 
 testacc: build
-	export REPO_ROOT="../../../."; \
-	pushd ./test; \
-	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=900s; \
-	popd;
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=900s
 
 testaccrelay: build
-	export REPO_ROOT="../../../."; \
-	pushd ./test; \
-	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -tags=relay -timeout=1800s; \
-	popd;
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -tags=relay -timeout=1800s
 
 testracc: buildrace
-	export REPO_ROOT="../../../."; \
-	pushd ./test; \
-	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s; \
-	popd;
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s
 
 et: build
-	export REPO_ROOT="../../../."; \
-	pushd ./test; \
-	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=300s -run=$(t); \
-	popd;
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=300s -run=$(t)
 
 rt: buildrace
-	export REPO_ROOT="../../../."; \
-	pushd ./test; \
-	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s -run=$(t); \
-	popd;
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s -run=$(t)
 
 unit: test
 
 acc: testacc
 
 test-scripts:
-	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
+	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
 
 test-all: test test-scripts
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testacc testaccrelay debug unit acc test-scripts test-all
+# Static rule checks (tools/rulecheck): fails on findings that are not in rulecheck.baseline.json
+# and on baseline entries that no longer occur.
+rulecheck:
+	node tools/rulecheck/cli.js --report rulecheck-report.json
+
+# Rewrites rulecheck.baseline.json from the current findings (review the diff before committing).
+rulecheck-baseline:
+	node tools/rulecheck/cli.js --update-baseline
+
+# Self-test of the rules against their pass/fail fixtures, plus the framework unit tests.
+rulecheck-selftest:
+	node --test "tools/rulecheck/tests/**/*.test.js"
+
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testacc testaccrelay debug unit acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest

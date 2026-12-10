@@ -341,6 +341,26 @@ jobs:
         id: run-unit-tests
         run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh unit
 
+  rule-check:
+    name: 'Static Rule Checks'
+    needs: enforce-fork-contribution
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Run Static Rule Checks
+        id: run-rule-checks
+        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh rulecheck
+
   acceptance-tests:
     name: 'Acceptance Tests (No Relay)'
     needs: enforce-fork-contribution

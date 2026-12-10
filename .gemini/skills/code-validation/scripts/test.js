@@ -39,7 +39,7 @@ export const MAKE_TARGET_FALLBACKS = {
  * Workflow tests may live directly in `.github/workflows/scripts/` or under its `tests/` subdirectory.
  */
 export const SCRIPT_SUITE_DIRS = {
-  'agent-scripts': ['.gemini/orchestrator', 'agent-scripts', '.gemini/hooks', '.gemini/skills'],
+  'agent-scripts': ['.gemini/orchestrator', 'agent-scripts', 'tools/agent-guard', '.gemini/skills'],
   'workflow-scripts': ['.github/workflows/scripts'],
   'release-scripts': ['scripts'],
 };

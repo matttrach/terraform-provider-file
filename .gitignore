@@ -22,6 +22,7 @@ modules-dev/
 *.test
 *.iml
 report.json
+rulecheck-report.json
 
 .nix-script.sh
 .claude/settings.local.json
@@ -38,3 +39,6 @@ REVIEW_FINDINGS.md
 .gemini/tmp
 .gemini/.gemini
 .aiexclude
+
+# rulecheck Go engine binary (built on demand into a temp dir)
+/tools/goengine

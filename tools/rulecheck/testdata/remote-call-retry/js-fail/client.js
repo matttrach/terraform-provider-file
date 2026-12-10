@@ -1,0 +1,30 @@
+import { execFileSync } from 'node:child_process';
+import { withRetry } from './lib/with-retry.js';
+
+export async function getPull(octokit, owner, repo, number) {
+  const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number: number }); // want: remote-call-retry
+  return data;
+}
+
+export async function listAll(octokit, query) {
+  const pages = await octokit.paginate(octokit.rest.issues.listForRepo, query); // want: remote-call-retry
+  const meta = await octokit.graphql('query { viewer { login } }'); // want: remote-call-retry
+  return { pages, meta };
+}
+
+export async function download(url) {
+  const res = await fetch(url); // want: remote-call-retry
+  return res.text();
+}
+
+// A callback that is not passed directly to withRetry is not protected.
+export async function indirect(url) {
+  const attempt = () => fetch(url); // want: remote-call-retry
+  return withRetry(attempt);
+}
+
+export function shellOut(git) {
+  execFileSync('gh', ['pr', 'view', '1']); // want: remote-call-retry
+  execFileSync('git', ['push', 'origin', 'main']); // want: remote-call-retry
+  return git.fetch('origin'); // want: remote-call-retry
+}

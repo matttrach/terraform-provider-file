@@ -1,0 +1,57 @@
+{
+  "scopes": {
+    "js": {
+      "include": ["**/*.js", "**/*.mjs"],
+      "exclude": [
+        "**/*.test.js",
+        "**/*.test.mjs",
+        "**/tests/**",
+        "**/testdata/**",
+        "eslint.config.mjs",
+        ".gemini/tmp/**"
+      ]
+    },
+    "go": {
+      "include": ["**/*.go"],
+      "exclude": ["**/*_test.go", "**/testdata/**", "test/**", "tools/**", "examples/**"]
+    }
+  },
+  "rules": {
+    "catch-binding": {
+      "scope": {
+        "js": {
+          "include": ["**/*.js", "**/*.mjs"],
+          "exclude": ["**/node_modules/**", "**/testdata/**", ".gemini/tmp/**"]
+        }
+      }
+    },
+    "no-untested-code": {
+      "exclude": ["main.go"],
+      "js": {
+        "testFiles": [
+          "tools/**/*.test.js",
+          ".github/workflows/scripts/tests/**/*.test.js",
+          ".gemini/orchestrator/lib/**/*.test.js",
+          ".gemini/skills/**/tests/**/*.test.js"
+        ]
+      },
+      "go": {
+        "packages": ["./..."]
+      }
+    },
+    "remote-call-retry": {
+      "js": {
+        "helperSource": ".github/workflows/scripts/lib/with-retry.js",
+        "helperCopies": [
+          ".gemini/skills/git/scripts/lib/with-retry.js",
+          ".gemini/skills/github-ci/scripts/lib/with-retry.js",
+          ".gemini/skills/github-issues/scripts/lib/with-retry.js",
+          ".gemini/skills/github-pr/scripts/lib/with-retry.js"
+        ]
+      },
+      "go": {
+        "approvedHelpers": ["github.com/rancher/terraform-provider-file/internal/retry.Do"]
+      }
+    }
+  }
+}

@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, test } from 'node:test';
+import { deepMerge, loadConfig } from '../lib/config.js';
+import { compileGoEngine, runGoEngine } from '../lib/go-engine.js';
+import { analyzeJs, parseJs } from '../lib/js-ast.js';
+import { runRules } from '../lib/runner.js';
+import { RULES, selectRules } from '../rules/index.js';
+import { evaluateJsFile } from '../rules/no-untested-code.js';
+import {
+  DEFAULT_OPTIONS,
+  checkHelperCopies,
+  classifyCall,
+  gitSubcommand,
+  processCommand,
+  remoteProcessLabel,
+  staticString,
+} from '../rules/remote-call-retry.js';
+
+const tempDirs = [];
+
+function tempDir(files = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rulecheck-rules-'));
+  tempDirs.push(dir);
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content);
+  }
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function runOne(ruleId, files, config = {}) {
+  const root = tempDir({ ...files, 'rulecheck.config.json': JSON.stringify(config) });
+  const [result] = await runRules({ root, config: loadConfig(root), ruleIds: [ruleId] });
+  return result;
+}
+
+const call = (code) => parseJs(code, 'a.js').body[0].expression;
+
+describe('rule registry', () => {
+  test('every rule exposes the rule interface', () => {
+    for (const rule of RULES) {
+      assert.match(rule.id, /^[a-z0-9-]+$/);
+      assert.equal(typeof rule.description, 'string');
+      assert.ok(rule.languages.length > 0);
+      assert.equal(typeof rule.check, 'function');
+    }
+  });
+
+  test('selectRules returns all rules or the requested ones', () => {
+    assert.deepEqual(
+      selectRules().map((r) => r.id),
+      RULES.map((r) => r.id),
+    );
+    assert.deepEqual(
+      selectRules(['remote-call-retry']).map((r) => r.id),
+      ['remote-call-retry'],
+    );
+    assert.throws(() => selectRules(['nope']), /unknown rule "nope"/);
+  });
+});
+
+describe('runner', () => {
+  test('rejects configuration for unknown rules', async () => {
+    const root = tempDir();
+    const config = deepMerge(loadConfig(root), { rules: { typo: {} } });
+    await assert.rejects(runRules({ root, config }), /unknown rule "typo"/);
+  });
+
+  test('reports a throwing rule as an error result', async () => {
+    const result = await runOne('catch-binding', { 'bad.js': 'let = ;' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /bad\.js: cannot parse JavaScript/);
+    assert.deepEqual(result.findings, []);
+  });
+});
+
+describe('remote-call-retry classification', () => {
+  const options = DEFAULT_OPTIONS.js;
+  const cases = [
+    ['fetch(u)', 'fetch'],
+    ['globalThis.fetch(u)', 'fetch'],
+    ['api.fetch(u)', null],
+    ['octokit.rest.pulls.get({})', 'octokit.rest.pulls.get'],
+    ['this.octokit.rest.pulls.get({})', 'this.octokit.rest.pulls.get'],
+    ['rest.pulls.get({})', null],
+    ['octokit.request("GET /")', 'octokit.request'],
+    ['octokit.paginate.iterator(x)', 'octokit.paginate.iterator'],
+    ['octokit.graphql.paginate(q)', 'octokit.graphql.paginate'],
+    ['octokit.request.defaults(x)', null],
+    ['git.push()', 'git.push'],
+    ['this.git.fetch()', 'this.git.fetch'],
+    ['git.status()', null],
+    ['getClient().rest.pulls.list()', '<expr>.rest.pulls.list'],
+    ['execFileSync("gh", ["pr", "view"])', 'execFileSync: gh pr view'],
+    ['execFileSync("gh", ["auth", "token"])', null],
+    ['execFileSync("/usr/bin/git", ["-C", "dir", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["status"])', null],
+    ['execFileSync(cmd, [])', null],
+    ['execSync("git fetch origin")', 'execSync: git fetch'],
+    ['execSync(`gh api ${path}`)', 'execSync: gh api'],
+    ['execSync(`${tool} run`)', null],
+    ['exec("ls -la")', null],
+    ['(() => 1)()', null],
+    ['a[b]()', null],
+  ];
+  for (const [code, expected] of cases) {
+    test(code, () => {
+      assert.equal(classifyCall(call(code), options), expected);
+    });
+  }
+
+  test('helpers handle partial information', () => {
+    assert.equal(staticString(undefined), null);
+    assert.deepEqual(staticString(call('`a${b}c`')), { text: 'a', complete: false });
+    assert.deepEqual(processCommand(call('execFile("gh", ["pr", x, "y"])'), 'execFile'), {
+      program: 'gh',
+      args: ['pr'],
+    });
+    assert.deepEqual(processCommand(call('execFile("gh", [, "x"])'), 'execFile'), { program: 'gh', args: [] });
+    assert.deepEqual(processCommand(call('spawn("gh")'), 'spawn'), { program: 'gh', args: [] });
+    assert.equal(processCommand(call('exec(" ")'), 'exec'), null);
+    assert.deepEqual(processCommand(call('exec(`gh pr ${n}`)'), 'exec'), { program: 'gh', args: ['pr'] });
+    assert.equal(gitSubcommand(['-c', 'k=v', '--no-pager']), null);
+    assert.equal(gitSubcommand(['--no-pager', 'clone']), 'clone');
+    assert.equal(remoteProcessLabel({ program: 'curl', args: [] }, DEFAULT_OPTIONS.js), null);
+    assert.equal(remoteProcessLabel({ program: 'gh', args: ['--version'] }, DEFAULT_OPTIONS.js), null);
+  });
+});
+
+describe('remote-call-retry helper copies', () => {
+  test('reports missing and drifted copies', () => {
+    const root = tempDir({ 'src.js': 'a', 'same.js': 'a', 'drift.js': 'b' });
+    const findings = checkHelperCopies(root, {
+      helperSource: 'src.js',
+      helperCopies: ['same.js', 'drift.js', 'missing.js'],
+    });
+    assert.deepEqual(
+      findings.map((f) => `${f.file}:${f.detail}`),
+      ['drift.js:helper-copy-drifted', 'missing.js:helper-copy-missing'],
+    );
+  });
+
+  test('is a no-op without a helper source and an error when the source is missing', () => {
+    assert.deepEqual(checkHelperCopies(tempDir(), { helperSource: null, helperCopies: ['x'] }), []);
+    assert.throws(() => checkHelperCopies(tempDir(), { helperSource: 'gone.js', helperCopies: [] }), /does not exist/);
+  });
+
+  test('requires Go approved helpers when Go files are in scope', async () => {
+    const result = await runOne('remote-call-retry', { 'go.mod': 'module x\n', 'a.go': 'package a\n' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /approvedHelpers is empty/);
+  });
+
+  test('surfaces Go package load errors', async () => {
+    const result = await runOne(
+      'remote-call-retry',
+      { 'go.mod': 'module example.com/x\n\ngo 1.26\n', 'a.go': 'package a\n\nfunc broken( {\n' },
+      { rules: { 'remote-call-retry': { go: { approvedHelpers: ['example.com/x.Do'] } } } },
+    );
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /packages failed to load|loading packages/);
+  });
+});
+
+describe('no-untested-code', () => {
+  const jsConfig = {
+    rules: { 'no-untested-code': { exclude: ['**/*.spec.js'], js: { testFiles: ['**/*.spec.js'] } } },
+  };
+
+  test('is clean when there is nothing in scope', async () => {
+    const result = await runOne('no-untested-code', { 'README.md': '' });
+    assert.equal(result.status, 'clean');
+  });
+
+  test('refuses coverage from a failing JS suite', async () => {
+    const result = await runOne(
+      'no-untested-code',
+      {
+        'package.json': '{"type":"module"}',
+        'a.js': 'export const a = 1;\n',
+        'a.spec.js': 'import { test } from "node:test";\ntest("x", () => { throw new Error("nope"); });\n',
+      },
+      jsConfig,
+    );
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /JS tests failed/);
+  });
+
+  test('requires go.mod for Go files', async () => {
+    const result = await runOne('no-untested-code', { 'a.go': 'package a\n' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /no go\.mod/);
+  });
+
+  test('refuses coverage from a failing Go suite', async () => {
+    const result = await runOne('no-untested-code', {
+      'go.mod': 'module example.com/x\n\ngo 1.26\n',
+      'a.go': 'package a\n\n// A is covered.\nfunc A() int { return 1 }\n',
+      'a_test.go': 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) { t.Fatal("nope") }\n',
+    });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /Go tests failed/);
+  });
+});
+
+describe('go engine', () => {
+  test('reports engine failures', async () => {
+    await assert.rejects(runGoEngine('no-such-command', {}), /Go engine "no-such-command" failed/);
+  });
+
+  test('reports build failures', async () => {
+    const dir = tempDir();
+    await assert.rejects(compileGoEngine(dir, path.join(dir, 'bin')), /building the Go engine failed/);
+  });
+});
+
+describe('no-untested-code JS evaluation', () => {
+  test('lists every unexecuted line once, in order', () => {
+    const source = 'function f(a) {\n  if (a) {\n    b();\n    c();\n  }\n}\n';
+    const analysis = analyzeJs(source, 'a.js');
+    const fn = analysis.nodes.find((n) => n.type === 'FunctionDeclaration');
+    const ifStmt = analysis.nodes.find((n) => n.type === 'IfStatement');
+    const ranges = [
+      { startOffset: 0, endOffset: source.length, count: 1 },
+      { startOffset: ifStmt.consequent.start, endOffset: ifStmt.consequent.end, count: 0 },
+    ];
+    assert.ok(fn);
+    const [finding] = evaluateJsFile('a.js', analysis, [ranges]);
+    assert.equal(finding.symbol, 'f');
+    assert.equal(finding.message, '2 statement(s) never executed (line(s) 3, 4) by any test');
+  });
+});

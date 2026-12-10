@@ -5,46 +5,30 @@ import { fileURLToPath, URL } from 'node:url';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { evaluate } from '../engine.js';
+import { runHook as runHookInProcess } from '../hook.js';
 
-function runHook(inputPayload) {
-  return new Promise((resolve, reject) => {
-    const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
-    const child = spawn('node', [hookPath]);
-
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout.on('data', (data) => {
-      stdout += data.toString();
-    });
-
-    child.stderr.on('data', (data) => {
-      stderr += data.toString();
-    });
-
-    child.on('close', (code) => {
-      resolve({ code, stdout, stderr });
-    });
-
-    child.on('error', (err) => {
-      reject(err);
-    });
-
-    child.stdin.write(JSON.stringify(inputPayload));
-    child.stdin.end();
-  });
+/**
+ * Runs the gemini hook protocol in-process, so coverage is measured. The real
+ * process entry point is exercised by the symlink test below and hook.test.js.
+ */
+async function runHook(inputPayload) {
+  const { stdout, stderr, exitCode } = runHookInProcess('gemini', JSON.stringify(inputPayload));
+  return { code: exitCode, stdout, stderr };
 }
 
 function parseJSON(stdout) {
   const lines = stdout.trim().split('\n');
+  let lastError;
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
       return JSON.parse(lines[i]);
-    } catch {
+    } catch (err) {
       // Continue scanning upward
+      lastError = err;
     }
   }
-  throw new Error(`Failed to parse JSON from stdout:\n${stdout}`);
+  throw new Error(`Failed to parse JSON from stdout:\n${stdout}`, { cause: lastError });
 }
 
 async function loadTestVectors() {
@@ -53,17 +37,18 @@ async function loadTestVectors() {
   return JSON.parse(content);
 }
 
-test('block-restricted-commands.js deterministic guardrail rules', async (t) => {
+test('agent-guard engine deterministic guardrail rules (via the gemini adapter)', async (t) => {
   const vectors = await loadTestVectors();
 
-  await t.test('blocks blacklisted paths like /var/ or /usr/ in write_file', async () => {
+  await t.test('blocks secret paths like ~/.aws/credentials in write_file', async () => {
     const payload = {
       tool_name: 'write_file',
-      tool_input: { file_path: '/usr/local/bin/some-script' },
+      tool_input: { file_path: '/Users/someone/.aws/credentials' },
     };
     const res = await runHook(payload);
     const parsed = parseJSON(res.stdout);
     assert.strictEqual(parsed.decision, 'deny');
+    assert.match(parsed.reason, /holds secrets/);
   });
 
   await t.test('blocks id_rsa accesses', async () => {
@@ -101,7 +86,7 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
   });
 
   await t.test(
-    'allows safe read-only git commands (status, diff, log, rev-parse, branch listing) and safe gh commands',
+    'allows read-only git commands without a skill alternative (rev-parse, show, blame, branch listing) and safe gh commands',
     async () => {
       for (const cmd of vectors.safeGitCommands) {
         const payload = {
@@ -157,7 +142,7 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     const res = await runHook(payload);
     const parsed = parseJSON(res.stdout);
     assert.strictEqual(parsed.decision, 'deny');
-    assert.match(parsed.reason, /potentially destructive/);
+    assert.match(parsed.reason, /subagent/);
   });
 
   await t.test('outputs only valid JSON without unnecessary noise', async () => {
@@ -172,9 +157,9 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
   });
 
   await t.test(
-    'blocks access to security-controlled .gemini files (.gemini/hooks/block-restricted-commands.js, .gemini/settings.json, including traversal)',
+    'blocks reading and writing secret files (SSH keys, cloud and GitHub credentials, key bundles)',
     async () => {
-      for (const file of vectors.restrictedFiles) {
+      for (const file of vectors.secretFiles) {
         const readPayload = {
           tool_name: 'read_file',
           tool_input: { file_path: file },
@@ -202,7 +187,7 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     },
   );
 
-  await t.test('allows access to legitimate non-gemini settings files like .vscode/settings.json', async () => {
+  await t.test('allows ordinary files, agent guard code and configs, .git internals, and system paths', async () => {
     for (const file of vectors.allowedFiles) {
       const readPayload = {
         tool_name: 'read_file',
@@ -394,7 +379,7 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     }
   });
 
-  await t.test('blocks destructive and mutating commands wrapped in find (-delete, -exec, -execdir)', async () => {
+  await t.test('redirects find to the codebase-search skill, and still blocks destructive find payloads', async () => {
     for (const cmd of vectors.findBlockedCommands) {
       const payload = {
         tool_name: 'run_shell_command',
@@ -403,16 +388,18 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
       const res = await runHook(payload);
       const parsed = parseJSON(res.stdout);
       assert.strictEqual(parsed.decision, 'deny', `Expected "${cmd}" to be denied`);
+      assert.doesNotMatch(parsed.reason, /skill replaces/, `Expected "${cmd}" to be denied as destructive or mutating`);
     }
 
-    for (const cmd of vectors.findAllowedCommands) {
+    for (const cmd of vectors.findSkillCommands) {
       const payload = {
         tool_name: 'run_shell_command',
         tool_input: { command: cmd },
       };
       const res = await runHook(payload);
       const parsed = parseJSON(res.stdout);
-      assert.strictEqual(parsed.decision, 'allow', `Expected "${cmd}" to be allowed`);
+      assert.strictEqual(parsed.decision, 'deny', `Expected "${cmd}" to be denied`);
+      assert.match(parsed.reason, /codebase-search skill: find-files\.js/);
     }
   });
 
@@ -492,33 +479,54 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     }
   });
 
-  await t.test('blocks macOS /private/ system paths', async () => {
+  await t.test('allows system paths that hold no secrets', async () => {
     for (const payload of [
-      { tool_name: 'read_file', tool_input: { file_path: '/private/etc/sudoers' } },
-      { tool_name: 'write_file', tool_input: { file_path: '/private/var/db/x' } },
-      { tool_name: 'run_shell_command', tool_input: { command: 'cat /private/etc/master.passwd' } },
+      { tool_name: 'read_file', tool_input: { file_path: '/private/etc/hosts' } },
+      { tool_name: 'write_file', tool_input: { file_path: '/private/tmp/x' } },
+      { tool_name: 'run_shell_command', tool_input: { command: 'cat /etc/hosts' } },
     ]) {
       const res = await runHook(payload);
-      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected ${JSON.stringify(payload)} to be denied`);
+      assert.strictEqual(parseJSON(res.stdout).decision, 'allow', `Expected ${JSON.stringify(payload)} to be allowed`);
     }
   });
 
-  await t.test('blocks access to the hook rule data (constants.js, test-vectors.json)', async () => {
-    for (const file of ['.gemini/hooks/constants.js', '.gemini/hooks/test-vectors.json']) {
+  await t.test('allows agents to edit the guard itself; human review is the safeguard', async () => {
+    for (const file of ['tools/agent-guard/constants.js', 'tools/agent-guard/tests/test-vectors.json']) {
       const res = await runHook({ tool_name: 'write_file', tool_input: { file_path: file } });
-      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected writing "${file}" to be denied`);
+      assert.strictEqual(parseJSON(res.stdout).decision, 'allow', `Expected writing "${file}" to be allowed`);
+    }
+  });
+
+  await t.test('blocks reads of secret environment variables and credential-printing commands', async () => {
+    for (const command of vectors.secretEnvCommands) {
+      const result = evaluate({ kind: 'shell', command });
+      assert.strictEqual(result.rule, 'secret-env', `Expected "${command}" to be denied as secret-env`);
+    }
+    for (const command of vectors.allowedEnvCommands) {
+      assert.strictEqual(evaluate({ kind: 'shell', command }).decision, 'allow', `Expected "${command}" to be allowed`);
+    }
+  });
+
+  await t.test('redirects commands that a repository skill replaces, naming the skill', async () => {
+    for (const [command, skill] of Object.entries(vectors.skillAlternativeCommands)) {
+      const result = evaluate({ kind: 'shell', command });
+      assert.strictEqual(result.rule, 'skill-alternative', `Expected "${command}" to be redirected to a skill`);
+      assert.match(result.reason, new RegExp(`\\(use the ${skill} skill: `), command);
+    }
+    for (const command of vectors.allowedNonSkillCommands) {
+      assert.strictEqual(evaluate({ kind: 'shell', command }).decision, 'allow', `Expected "${command}" to be allowed`);
     }
   });
 });
 
-test('block-restricted-commands.js runs when invoked through a symlink', async () => {
-  const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
+test('hook.js runs when invoked through a symlink', async () => {
+  const hookPath = fileURLToPath(new URL('../hook.js', import.meta.url));
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-link-'));
   try {
-    const link = path.join(tmp, 'block-restricted-commands.js');
+    const link = path.join(tmp, 'hook.js');
     await fs.symlink(hookPath, link);
     const res = await new Promise((resolve, reject) => {
-      const child = spawn('node', [link]);
+      const child = spawn('node', [link, 'gemini']);
       let stdout = '';
       child.stdout.on('data', (d) => {
         stdout += d.toString();

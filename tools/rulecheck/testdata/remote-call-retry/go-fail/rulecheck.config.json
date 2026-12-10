@@ -1,0 +1,7 @@
+{
+  "rules": {
+    "remote-call-retry": {
+      "go": { "approvedHelpers": ["example.com/fixture/retry.Do"] }
+    }
+  }
+}
