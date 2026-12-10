@@ -59,6 +59,33 @@ function isAuthError(err) {
 }
 
 /**
+ * Wraps an Octokit `graphql` function so a failed call is retried once when
+ * `shouldRetry(error)` returns true. Clients derived through `.defaults()` are
+ * wrapped as well, so they keep the same fallback instead of bypassing it.
+ * Other helpers (for example `paginate` and `endpoint`) are copied over.
+ * @param {Function} graphqlFn - Octokit graphql function
+ * @param {(error: any) => boolean} shouldRetry - Decides whether to retry (may switch tokens)
+ * @returns {Function}
+ */
+export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
+  const wrapped = async (query, parameters) => {
+    try {
+      return await graphqlFn(query, parameters);
+    } catch (error) {
+      if (shouldRetry(error)) {
+        return await graphqlFn(query, parameters);
+      }
+      throw error;
+    }
+  };
+  Object.assign(wrapped, graphqlFn);
+  if (typeof graphqlFn.defaults === 'function') {
+    wrapped.defaults = (options) => wrapGraphqlWithFallback(graphqlFn.defaults(options), shouldRetry);
+  }
+  return wrapped;
+}
+
+/**
  * Returns an authenticated Octokit instance with automatic credential fallback.
  * @param {string} [tokenOverride] - Optional token override
  * @returns {Promise<Octokit>}
@@ -102,20 +129,16 @@ export async function getOctokit(tokenOverride) {
       throw error;
     });
 
-    const originalGraphql = octokit.graphql;
-    const graphqlWithFallback = async (query, vars) => {
-      try {
-        return await originalGraphql(query, vars);
-      } catch (err) {
-        if (isAuthError(err) && activeToken !== fallbackToken) {
-          activeToken = fallbackToken;
-          return await originalGraphql(query, vars);
-        }
-        throw err;
+    // GraphQL can also reject a token inside a 200 response (e.g. FORBIDDEN), which the
+    // request hook never sees. Retry those once with the fallback token, including calls
+    // made through clients derived with graphql.defaults().
+    octokit.graphql = wrapGraphqlWithFallback(octokit.graphql, (err) => {
+      if (isAuthError(err) && activeToken !== fallbackToken) {
+        activeToken = fallbackToken;
+        return true;
       }
-    };
-    // Keep the original helpers (graphql.paginate, .defaults, .endpoint) on the wrapper
-    octokit.graphql = Object.assign(graphqlWithFallback, originalGraphql);
+      return false;
+    });
   }
 
   return octokit;
@@ -236,86 +259,97 @@ export async function getHeadOwner() {
 /**
  * Resolves current pull request number from branch via GitHub API.
  * When the head owner is known the lookup is filtered server-side (`head=owner:branch`);
- * otherwise a branch-name match is only accepted when it is unambiguous.
- * Falls back to `gh pr view` if available. If the API lookup failed and the fallback
- * also fails, the API error is thrown so auth problems are not reported as "no PR".
+ * otherwise a branch-name match is only accepted when it is unambiguous. When several
+ * open PRs match, a warning is printed and null is returned without guessing.
+ * Falls back to `gh pr view <branch> --repo <owner>/<repo>` when the API finds nothing
+ * or fails; a fallback result from a different head owner is ignored. If the API lookup
+ * failed and the fallback also fails, the API error is thrown so auth problems are not
+ * reported as "no PR".
  * @param {import('octokit').Octokit} [octokitInstance]
  * @param {{owner: string, repo: string, headOwner?: string}} [repoDetails]
  * @returns {Promise<number|null>}
  */
 export async function getCurrentPRNumber(octokitInstance, repoDetails) {
   let apiError = null;
-  try {
-    const branch = await getCurrentBranch();
-
-    if (branch) {
-      try {
-        const octokit = octokitInstance || (await getOctokit());
-        const { owner, repo } = repoDetails || (await getRepoDetails());
-        const headOwner = (repoDetails && repoDetails.headOwner) || (await getHeadOwner());
-
-        const matches = (p) => {
-          if (p.head?.ref !== branch) {
-            return false;
-          }
-          if (!headOwner) {
-            return true;
-          }
-          const prHeadOwner =
-            p.head?.repo?.owner?.login ||
-            p.head?.user?.login ||
-            (p.head?.label && p.head.label.includes(':') ? p.head.label.split(':')[0] : null);
-          return !prHeadOwner || prHeadOwner.toLowerCase() === headOwner.toLowerCase();
-        };
-
-        const listParams = { owner, repo, state: 'open', per_page: 100 };
-        if (headOwner) {
-          listParams.head = `${headOwner}:${branch}`;
-        }
-
-        const found = [];
-        if (octokit.paginate) {
-          const pulls = await octokit.paginate(octokit.rest.pulls.list, listParams);
-          found.push(...pulls.filter(matches));
-        } else {
-          let page = 1;
-          while (page <= 15) {
-            const res = await octokit.rest.pulls.list({ ...listParams, page });
-            const pagePulls = res.data || [];
-            found.push(...pagePulls.filter(matches));
-            if (headOwner && found.length > 0) {
-              break;
-            }
-            if (pagePulls.length < 100) {
-              break;
-            }
-            page++;
-          }
-        }
-
-        if (found.length === 1 || (headOwner && found.length > 0)) {
-          return found[0].number;
-        }
-        if (found.length > 1) {
-          console.error(
-            `⚠️  Multiple open PRs use branch '${branch}' (#${found.map((p) => p.number).join(', #')}); ` +
-              'set the origin remote or pass the PR number explicitly.',
-          );
-        }
-      } catch (err) {
-        // Keep the API error so it can be reported if the CLI fallback fails too
-        apiError = err;
-      }
-    }
-  } catch {
-    // Git branch inspection failed
+  const branch = await getCurrentBranch();
+  if (!branch) {
+    // Detached HEAD or git failure: there is no branch to match against
+    return null;
   }
 
+  let target = repoDetails && repoDetails.owner && repoDetails.repo ? repoDetails : null;
+  let headOwner = (repoDetails && repoDetails.headOwner) || '';
   try {
-    const { stdout } = await sys.execFileAsync('gh', ['pr', 'view', '--json', 'number', '-q', '.number']);
-    const num = parseInt(stdout.trim(), 10);
-    if (!isNaN(num)) {
-      return num;
+    const octokit = octokitInstance || (await getOctokit());
+    target = target || (await getRepoDetails());
+    const { owner, repo } = target;
+    headOwner = headOwner || (await getHeadOwner());
+
+    const matches = (p) => {
+      if (p.head?.ref !== branch) {
+        return false;
+      }
+      if (!headOwner) {
+        return true;
+      }
+      const prHeadOwner =
+        p.head?.repo?.owner?.login ||
+        p.head?.user?.login ||
+        (p.head?.label && p.head.label.includes(':') ? p.head.label.split(':')[0] : null);
+      return !prHeadOwner || prHeadOwner.toLowerCase() === headOwner.toLowerCase();
+    };
+
+    const listParams = { owner, repo, state: 'open', per_page: 100 };
+    if (headOwner) {
+      listParams.head = `${headOwner}:${branch}`;
+    }
+
+    const found = [];
+    if (octokit.paginate) {
+      const pulls = await octokit.paginate(octokit.rest.pulls.list, listParams);
+      found.push(...pulls.filter(matches));
+    } else {
+      let page = 1;
+      while (page <= 15) {
+        const res = await octokit.rest.pulls.list({ ...listParams, page });
+        const pagePulls = res.data || [];
+        found.push(...pagePulls.filter(matches));
+        if (pagePulls.length < 100) {
+          break;
+        }
+        page++;
+      }
+    }
+
+    if (found.length === 1) {
+      return found[0].number;
+    }
+    if (found.length > 1) {
+      // Never guess between several PRs, and do not let the gh fallback guess either
+      console.error(
+        `⚠️  Multiple open PRs use branch '${branch}' (#${found.map((p) => p.number).join(', #')}); ` +
+          'set the origin remote or pass the PR number explicitly.',
+      );
+      return null;
+    }
+  } catch (err) {
+    // Keep the API error so it can be reported if the CLI fallback fails too
+    apiError = err;
+  }
+
+  const ghArgs = ['pr', 'view', branch];
+  if (target) {
+    // Scope the lookup to the requested repository instead of the working directory's repo
+    ghArgs.push('--repo', `${target.owner}/${target.repo}`);
+  }
+  ghArgs.push('--json', 'number,headRepositoryOwner');
+  try {
+    const { stdout } = await sys.execFileAsync('gh', ghArgs);
+    const data = JSON.parse(stdout);
+    const prOwner = data?.headRepositoryOwner?.login;
+    const ownerMatches = !headOwner || !prOwner || prOwner.toLowerCase() === headOwner.toLowerCase();
+    if (Number.isInteger(data?.number) && ownerMatches) {
+      return data.number;
     }
   } catch {
     // gh is unavailable or found no PR for this branch

@@ -15,6 +15,7 @@ import {
   parseRepoSpec,
   PROJECT_ACCESS_HINT,
   sys,
+  wrapGraphqlWithFallback,
 } from '../scripts/auth.js';
 import {
   assertReadOnly,
@@ -214,6 +215,68 @@ test('github-issues skill - auth helpers', async (t) => {
         sys.execFileAsync = originalExec;
       }
     }
+  });
+
+  await t.test('getOctokit keeps the gh token fallback on graphql.defaults() clients', async () => {
+    const seen = [];
+    const originalFetch = globalThis.fetch;
+    const originalExec = sys.execFileAsync;
+    sys.execFileAsync = async () => ({ stdout: 'good-gh-token\n' });
+    globalThis.fetch = async (url, init) => {
+      const auth = new globalThis.Headers(init.headers).get('authorization');
+      seen.push(auth);
+      const body =
+        auth === 'token good-gh-token'
+          ? { data: { viewer: { login: 'me' } } }
+          : { data: null, errors: [{ type: 'FORBIDDEN', message: 'Resource protected by SAML enforcement.' }] };
+      return new globalThis.Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    try {
+      await withEnv({ GITHUB_TOKEN: 'bad-env-token', GH_TOKEN: undefined }, async () => {
+        const octokit = await getOctokit();
+        const derived = octokit.graphql.defaults({ headers: { 'x-test': '1' } });
+        assert.deepStrictEqual(await derived('query { viewer { login } }'), { viewer: { login: 'me' } });
+      });
+      assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+    } finally {
+      globalThis.fetch = originalFetch;
+      sys.execFileAsync = originalExec;
+    }
+  });
+
+  await t.test('wrapGraphqlWithFallback retries once on base and derived clients only when allowed', async () => {
+    const makeFn = (calls, failures) => {
+      const fn = async (query) => {
+        calls.push(query);
+        if (failures.length > 0) {
+          throw failures.shift();
+        }
+        return { ok: query };
+      };
+      fn.paginate = 'paginate-helper';
+      fn.defaults = () => makeFn(calls, failures);
+      return fn;
+    };
+    const authErr = Object.assign(new Error('forbidden'), { errors: [{ type: 'FORBIDDEN' }] });
+    const calls = [];
+    const failures = [authErr];
+    const wrapped = wrapGraphqlWithFallback(makeFn(calls, failures), (e) => e === authErr);
+    assert.strictEqual(wrapped.paginate, 'paginate-helper');
+    assert.deepStrictEqual(await wrapped('q1'), { ok: 'q1' });
+    assert.deepStrictEqual(calls, ['q1', 'q1']);
+
+    failures.push(authErr);
+    const derived = wrapped.defaults({});
+    assert.deepStrictEqual(await derived('q2'), { ok: 'q2' });
+    assert.deepStrictEqual(calls, ['q1', 'q1', 'q2', 'q2']);
+
+    const other = new Error('boom');
+    failures.push(other);
+    await assert.rejects(() => derived('q3'), /boom/);
+    assert.deepStrictEqual(calls.slice(4), ['q3']);
   });
 
   await t.test('isGraphqlAuthError only matches authorization payload errors', () => {

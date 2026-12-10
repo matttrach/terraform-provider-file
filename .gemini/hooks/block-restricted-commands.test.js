@@ -573,6 +573,20 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     }
   });
 
+  await t.test('settings.json routes every file tool, including the GrepSearch alias, through the hook', async () => {
+    const settings = JSON.parse(await fs.readFile(new URL('../settings.json', import.meta.url), 'utf8'));
+    const hookMatchers = settings.hooks.BeforeTool.filter((entry) =>
+      entry.hooks.some((hook) => hook.command.includes('block-restricted-commands.js')),
+    ).map((entry) => new RegExp(entry.matcher));
+    const fileTools = ['read_file', 'read_many_files', 'list_directory', 'glob', 'grep_search', 'GrepSearch'];
+    for (const tool of [...fileTools, 'write_file', 'replace', 'run_shell_command', 'web_fetch']) {
+      assert.ok(
+        hookMatchers.some((re) => re.test(tool)),
+        `Expected a block-restricted-commands matcher for ${tool}`,
+      );
+    }
+  });
+
   await t.test('fails closed when the hook crashes on unexpected input', async () => {
     // A JSON `null` payload parses, then throws when destructured inside main().
     const res = await runHook(null);

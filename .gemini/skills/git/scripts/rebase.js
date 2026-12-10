@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName } from './push.js';
-import { getDefaultBranch, isProtectedBranch } from './rename-branch.js';
+import { getDefaultBranches, isProtectedBranch } from './rename-branch.js';
 import { getInProgressOperations } from './status.js';
 
 const execFileAsync = promisify(execFile);
@@ -108,7 +108,7 @@ export async function startRebase({ onto, fetch = false, cwd = process.cwd() } =
     throw new Error('HEAD is detached. Switch to the branch you want to rebase first (switch-branch.js).');
   }
   const branch = branches.current;
-  if (isProtectedBranch(branch, await getDefaultBranch(git))) {
+  if (isProtectedBranch(branch, await getDefaultBranches(git))) {
     throw new Error(`Rebasing the protected branch '${branch}' is not allowed. Switch to a feature branch first.`);
   }
   const dirty = await git.raw(['status', '--porcelain', '--untracked-files=no']);
@@ -321,7 +321,7 @@ Options:
   -h, --help      Show this help message
 
 Guardrails:
-  - Refuses to start on main, master, the remote default branch, or a detached HEAD.
+  - Refuses to start on main, master, the default branch of any remote, or a detached HEAD.
   - Refuses to start with uncommitted changes to tracked files or another operation in progress.
   - Interactive rebase (-i) is not supported.
 

@@ -25,6 +25,8 @@ export async function getCommitLog({ git = simpleGit(), limit = 5, file, branch 
   }
   // The ref goes in the custom-args array: simple-git's `from` option builds a symmetric range
   // (`<from>...HEAD`), which lists the commits that differ between the refs, not the ref's history.
+  // simple-git reads a leading array as custom args and a trailing object as options. The typings
+  // list only `log(options)`, so tests/get-commit-log.test.js checks this call against real git.
   const customArgs = branch ? [branch] : [];
   try {
     const log = await git.log(customArgs, options);

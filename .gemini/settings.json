@@ -49,7 +49,7 @@
         ]
       },
       {
-        "matcher": "^(read_file|read_many_files|list_directory|glob|grep_search)$",
+        "matcher": "^(read_file|read_many_files|list_directory|glob|grep_search|GrepSearch)$",
         "hooks": [
           {
             "name": "block-restricted-commands",

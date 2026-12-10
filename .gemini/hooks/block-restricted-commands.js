@@ -857,6 +857,15 @@ function isStatementMutatingGit(statement) {
         subCmdIdx += 2;
         continue;
       }
+      if (arg.startsWith('-c') && arg.length > 2) {
+        // Attached form `-c<key>=<value>`. Current git rejects it, but it is checked the same way
+        // as `-c <key>=<value>` in case a git version or wrapper accepts it.
+        if (isUnsafeGitConfigPair(arg.slice(2))) {
+          return true;
+        }
+        subCmdIdx++;
+        continue;
+      }
       if (arg.startsWith('--config-env') || arg.startsWith('--exec-path=')) {
         return true;
       }
@@ -1068,6 +1077,9 @@ function isPathBlacklisted(target) {
   return false;
 }
 
+/** Names of the content-search tool: the built-in and the orchestrator's alias. */
+const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch']);
+
 /**
  * Checks whether a tool call is safe or should be blocked.
  * Fast, 100% deterministic, zero-network evaluation.
@@ -1162,8 +1174,9 @@ function evaluateRules(tool_name, tool_input) {
     return 'deny';
   }
   // no_ignore searches gitignored files (local .env files, logs); read those with the git
-  // skill's read-ignored-file.js, which enforces .aiexclude.
-  if (tool_name === 'grep_search' && tool_input?.no_ignore === true) {
+  // skill's read-ignored-file.js, which enforces .aiexclude. GrepSearch is the orchestrator's
+  // alias for grep_search (registered in agent-runner.js) and takes the same input.
+  if (GREP_TOOL_NAMES.has(tool_name) && tool_input?.no_ignore === true) {
     return 'deny';
   }
 

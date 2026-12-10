@@ -7,12 +7,14 @@ import {
   assertPrUrlRepo,
   getCurrentBranch,
   getCurrentPRNumber,
+  getOctokit,
   getRepoDetails,
   isOptionLike,
   isPrUrl,
   parsePrTarget,
   parsePrUrl,
   sys,
+  wrapGraphqlWithFallback,
 } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
 import { findPR, formatPR, listPRFiles, parseFindArgs, runCli, summarizePR } from '../scripts/find_pr.js';
@@ -308,6 +310,101 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       rest: { pulls: { list: async () => ({ data: [] }) } },
     };
     await assert.rejects(getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), /Bad credentials/);
+  });
+
+  await t.test('does not use the gh fallback when the API reports several matching PRs', async () => {
+    t.mock.method(console, 'error', () => {});
+    let ghCalled = false;
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/shared\n' };
+      }
+      if (cmd === 'gh') {
+        ghCalled = true;
+        return { stdout: JSON.stringify({ number: 1, headRepositoryOwner: { login: 'a' } }) };
+      }
+      return { stdout: '' };
+    });
+    const twoPrs = [
+      { number: 1, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+      { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+    ];
+    const mockOctokit = { paginate: async () => twoPrs, rest: { pulls: { list: async () => ({ data: [] }) } } };
+    // Unknown head owner
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+    // Known head owner with two PRs from the same fork branch (different bases)
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'a' }), null);
+    assert.strictEqual(ghCalled, false);
+  });
+
+  await t.test('scopes the gh fallback to the requested repository and branch', async () => {
+    let ghArgs = null;
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        ghArgs = args;
+        return { stdout: JSON.stringify({ number: 42, headRepositoryOwner: { login: 'me' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => {
+        throw Object.assign(new Error('Bad credentials'), { status: 401 });
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    const num = await getCurrentPRNumber(mockOctokit, { owner: 'other', repo: 'project', headOwner: 'me' });
+    assert.strictEqual(num, 42);
+    assert.deepStrictEqual(ghArgs, [
+      'pr',
+      'view',
+      'feature/x',
+      '--repo',
+      'other/project',
+      '--json',
+      'number,headRepositoryOwner',
+    ]);
+  });
+
+  await t.test('ignores a gh fallback PR from a different head owner', async () => {
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: JSON.stringify({ number: 7, headRepositoryOwner: { login: 'SomeoneElse' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' }), null);
+    // Owner comparison is case-insensitive
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: JSON.stringify({ number: 8, headRepositoryOwner: { login: 'ME' } }) };
+      }
+      return { stdout: '' };
+    });
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' }), 8);
+  });
+
+  await t.test('returns null without calling gh when there is no current branch', async () => {
+    let ghCalled = false;
+    t.mock.method(sys, 'execFileAsync', async (cmd) => {
+      if (cmd === 'gh') {
+        ghCalled = true;
+        return { stdout: JSON.stringify({ number: 5 }) };
+      }
+      return { stdout: '\n' };
+    });
+    const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+    assert.strictEqual(ghCalled, false);
   });
 });
 
@@ -3511,5 +3608,70 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
     assert.strictEqual((await runCli(['2725', '-R', 'rancher/terraform-provider-rancher2'], deps)).exitCode, 0);
     assert.strictEqual((await runCli(['https://github.com/x/y/pull/9', '--json'], deps)).exitCode, 0);
     assert.deepStrictEqual(seen, ['rancher/terraform-provider-rancher2#2725', 'x/y#9']);
+  });
+});
+
+test('github-pr skill - getOctokit GraphQL token fallback', async (t) => {
+  const runWithFakeGitHub = async (fn) => {
+    const seen = [];
+    const originalFetch = globalThis.fetch;
+    const originalExec = sys.execFileAsync;
+    const originalEnv = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
+    sys.execFileAsync = async () => ({ stdout: 'good-gh-token\n' });
+    globalThis.fetch = async (url, init) => {
+      const auth = new globalThis.Headers(init.headers).get('authorization');
+      seen.push(auth);
+      const body =
+        auth === 'token good-gh-token'
+          ? { data: { viewer: { login: 'me' } } }
+          : { data: null, errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] };
+      return new globalThis.Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    process.env.GITHUB_TOKEN = 'bad-env-token';
+    delete process.env.GH_TOKEN;
+    try {
+      await fn(await getOctokit());
+    } finally {
+      globalThis.fetch = originalFetch;
+      sys.execFileAsync = originalExec;
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+    return seen;
+  };
+
+  await t.test('retries GraphQL payload auth errors with the gh token', async () => {
+    const seen = await runWithFakeGitHub(async (octokit) => {
+      assert.deepStrictEqual(await octokit.graphql('query { viewer { login } }'), { viewer: { login: 'me' } });
+    });
+    assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+  });
+
+  await t.test('keeps the fallback on clients derived with graphql.defaults()', async () => {
+    const seen = await runWithFakeGitHub(async (octokit) => {
+      const derived = octokit.graphql.defaults({ headers: { 'x-test': '1' } });
+      assert.deepStrictEqual(await derived('query { viewer { login } }'), { viewer: { login: 'me' } });
+    });
+    assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+  });
+
+  await t.test('wrapGraphqlWithFallback does not retry when shouldRetry declines', async () => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      throw new Error('boom');
+    };
+    fn.defaults = () => fn;
+    const wrapped = wrapGraphqlWithFallback(fn, () => false);
+    await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
+    assert.strictEqual(calls, 1);
   });
 });

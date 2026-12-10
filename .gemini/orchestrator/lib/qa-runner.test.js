@@ -1,13 +1,22 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 
-import { isFileInReviewScope, parseOrchestratorArgs, stageAndCommit, stageReviewedFiles } from '../orchestrator.js';
+import {
+  getGitDiff,
+  getUntrackedSections,
+  isFileInReviewScope,
+  parseOrchestratorArgs,
+  stageAndCommit,
+  stageReviewedFiles,
+} from '../orchestrator.js';
+import { stripDiffMetadata } from './git-release.js';
 import { DEFAULT_FIXER_COMMAND, DEFAULT_QA_COMMANDS, runQAPipeline, shellQuote } from './qa-runner.js';
 
 test('runQAPipeline execution flow and concurrency rules', async (t) => {
@@ -316,5 +325,69 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
 
   await t.test('stageAndCommit refuses an empty reviewed path list', async () => {
     await assert.rejects(stageAndCommit('docs: x', '/nonexistent', []), /No reviewed files available to stage/);
+  });
+});
+
+test('orchestrator review diff covers untracked files', async (t) => {
+  const hash = (text) => crypto.createHash('sha256').update(stripDiffMetadata(text)).digest('hex');
+
+  await t.test('getUntrackedSections shows text, hashes binary and .aiexclude files, skips ignored', async () => {
+    const { dir } = await makeTempRepo('untracked-sections-');
+    try {
+      await fs.writeFile(path.join(dir, '.gitignore'), 'ignored.txt\n');
+      await fs.writeFile(path.join(dir, '.aiexclude'), 'secret.txt\n');
+      await fs.writeFile(path.join(dir, 'ignored.txt'), 'never shown\n');
+      await fs.writeFile(path.join(dir, 'new.txt'), 'hello\n');
+      await fs.writeFile(path.join(dir, 'secret.txt'), 'TOP-SECRET\n');
+      await fs.writeFile(path.join(dir, 'blob.bin'), Buffer.from([0, 1, 2, 3]));
+
+      const out = await getUntrackedSections(dir);
+      assert.match(out, /=== New untracked file: new\.txt ===\nhello/);
+      assert.match(out, /=== New untracked file: blob\.bin \(binary, 4 bytes; sha256 [0-9a-f]{64}\) ===/);
+      assert.match(
+        out,
+        /=== New untracked file: secret\.txt \(content withheld by \.aiexclude; sha256 [0-9a-f]{64}\) ===/,
+      );
+      assert.doesNotMatch(out, /TOP-SECRET/);
+      assert.doesNotMatch(out, /New untracked file: ignored\.txt|never shown/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('getUntrackedSections returns an empty string for a clean tree', async () => {
+    const { dir } = await makeTempRepo('untracked-clean-');
+    try {
+      assert.strictEqual(await getUntrackedSections(dir), '');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('getGitDiff hash changes when an untracked file is added or edited', async () => {
+    const { dir } = await makeTempRepo('untracked-hash-');
+    try {
+      // getGitDiff runs the git skill's diff script from <root>/.gemini; link the real one in
+      // and hide the link from git so it is not itself an untracked file.
+      const realGemini = fileURLToPath(new URL('../..', import.meta.url));
+      await fs.symlink(realGemini, path.join(dir, '.gemini'));
+      await fs.appendFile(path.join(dir, '.git', 'info', 'exclude'), '.gemini\n');
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+
+      const base = await getGitDiff(dir);
+      assert.match(base, /tracked\.txt/);
+      assert.doesNotMatch(base, /New untracked file/);
+
+      await fs.writeFile(path.join(dir, 'added.txt'), 'first\n');
+      const withNew = await getGitDiff(dir);
+      assert.match(withNew, /=== New untracked file: added\.txt ===\nfirst/);
+      assert.notStrictEqual(hash(withNew), hash(base));
+
+      await fs.writeFile(path.join(dir, 'added.txt'), 'second\n');
+      const edited = await getGitDiff(dir);
+      assert.notStrictEqual(hash(edited), hash(withNew));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

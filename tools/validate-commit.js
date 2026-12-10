@@ -86,11 +86,13 @@ export function resolveAffectsProduct({ files = null, explicit = null, roots = D
  * Executes cspell on the provided commit message text.
  * @param {string} message
  * @param {string} [repoRoot=REPO_ROOT]
+ * @param {Function} [execFileFn] - Injectable execFile (tests)
  * @returns {Promise<{valid: boolean, reason?: string}>}
  */
-export async function checkSpelling(message, repoRoot = REPO_ROOT) {
+export async function checkSpelling(message, repoRoot = REPO_ROOT, execFileFn = execFile) {
   return new Promise((resolve) => {
-    const child = execFile(
+    let stdinError = null;
+    const child = execFileFn(
       'cspell',
       ['stdin', '--no-summary', '--no-progress', '--config', path.join(repoRoot, 'cspell.json')],
       {
@@ -98,11 +100,15 @@ export async function checkSpelling(message, repoRoot = REPO_ROOT) {
         timeout: 10000,
       },
       (err, stdout, stderr) => {
+        if (err?.code === 'ENOENT') {
+          return resolve({ valid: true, skipped: true });
+        }
+        if (stdinError) {
+          // cspell may not have received the whole message, so a clean exit proves nothing.
+          return resolve({ valid: false, reason: `Spellcheck input could not be written: ${stdinError.message}` });
+        }
         if (!err) {
           return resolve({ valid: true });
-        }
-        if (err.code === 'ENOENT') {
-          return resolve({ valid: true, skipped: true });
         }
         const output = (stdout || '') + '\n' + (stderr || '');
         const issues = output
@@ -127,8 +133,13 @@ export async function checkSpelling(message, repoRoot = REPO_ROOT) {
     );
 
     if (child.stdin) {
-      // cspell can exit before reading all input; its exit status is reported instead of EPIPE.
-      child.stdin.on('error', () => {});
+      // cspell can exit before reading all input; that broken pipe is expected and its exit status
+      // is reported instead. Any other write error fails the check.
+      child.stdin.on('error', (err) => {
+        if (err?.code !== 'EPIPE') {
+          stdinError = err;
+        }
+      });
       child.stdin.end(message);
     }
   });

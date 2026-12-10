@@ -25,6 +25,17 @@ test('git skill - path-policy', async (t) => {
     assert.deepStrictEqual(await findAIExcludedPaths([path.join(repo, 'notes.env')], repo), []);
   });
 
+  await t.test('rejects paths outside the repository even when .aiexclude is absent', async () => {
+    await assert.rejects(
+      findAIExcludedPaths(['ok.txt', path.join(repo, '..', 'elsewhere')], repo),
+      /outside the repository root/,
+    );
+    await assert.rejects(
+      isExcludedByAIExclude(path.join(repo, '..', 'elsewhere'), repo),
+      /outside the repository root/,
+    );
+  });
+
   await t.test('blocks excluded files and directories that contain them in one batch', async () => {
     await fs.writeFile(path.join(repo, '.aiexclude'), '*.env\nsecrets/\n');
     const input = ['ok.txt', 'notes.env', 'secrets/key.pem', 'secrets', '..cache/file', '.'];

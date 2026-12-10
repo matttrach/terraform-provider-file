@@ -95,6 +95,8 @@ To view the pull request for the current branch:
 node ./scripts/view_pr.js
 ```
 
+The current-branch lookup matches open PRs whose head is your branch on your fork (the `origin` remote owner). If several open PRs match, the script warns and does not pick one, so pass the PR number explicitly.
+
 To view a specific PR by number, URL, or branch name, optionally in another repository (`-R`; a PR URL selects its repository automatically):
 
 ```bash

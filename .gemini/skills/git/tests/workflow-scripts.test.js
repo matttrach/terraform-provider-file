@@ -16,7 +16,13 @@ import {
   rebaseStatus,
   startRebase,
 } from '../scripts/rebase.js';
-import { isProtectedBranch, parseRenameArgs, renameBranch } from '../scripts/rename-branch.js';
+import {
+  getDefaultBranch,
+  getDefaultBranches,
+  isProtectedBranch,
+  parseRenameArgs,
+  renameBranch,
+} from '../scripts/rename-branch.js';
 import { formatStatus, getStatus, parsePorcelainV2, parseStatusArgs } from '../scripts/status.js';
 
 // Real-repository tests for status.js, fetch.js, rename-branch.js, and rebase.js. Every
@@ -245,6 +251,44 @@ test('git skill - rename-branch.js', async (t) => {
     assert.strictEqual(isProtectedBranch('Master', null), true);
     assert.strictEqual(isProtectedBranch('develop', 'develop'), true);
     assert.strictEqual(isProtectedBranch('fix/x', 'main'), false);
+    assert.strictEqual(isProtectedBranch('trunk', ['develop', 'trunk']), true);
+    assert.strictEqual(isProtectedBranch('fix/x', []), false);
+  });
+
+  await t.test('protects the default branch of every remote, not only origin', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'a.txt', 'a\n', 'base');
+      const git = simpleGit(dir);
+      assert.deepStrictEqual(await getDefaultBranches(git), []);
+      assert.strictEqual(await getDefaultBranch(git), null);
+
+      // upstream/HEAD -> develop, my/fork/HEAD -> release (a remote name with a slash); no origin/HEAD.
+      for (const [remote, branch] of [
+        ['upstream', 'develop'],
+        ['my/fork', 'release'],
+      ]) {
+        runGit(dir, 'update-ref', `refs/remotes/${remote}/${branch}`, 'HEAD');
+        runGit(dir, 'symbolic-ref', `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${branch}`);
+      }
+      assert.deepStrictEqual((await getDefaultBranches(git)).sort(), ['develop', 'release']);
+      assert.ok(['develop', 'release'].includes(await getDefaultBranch(git)));
+
+      runGit(dir, 'branch', 'develop');
+      await assert.rejects(renameBranch({ git, oldName: 'develop', newName: 'x' }), /protected branch 'develop'/);
+      await assert.rejects(renameBranch({ git, newName: 'release' }), /protected name 'release'/);
+      runGit(dir, 'switch', '-q', 'develop');
+      await assert.rejects(startRebase({ onto: 'feature', cwd: dir }), /protected branch 'develop'/);
+      runGit(dir, 'switch', '-q', 'feature');
+
+      // origin/HEAD, when present, is the answer for the single-branch helper.
+      runGit(dir, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+      runGit(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+      assert.strictEqual(await getDefaultBranch(git), 'trunk');
+      assert.deepStrictEqual((await getDefaultBranches(git)).sort(), ['develop', 'release', 'trunk']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('renames the current or a named branch and never overwrites', async () => {

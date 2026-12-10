@@ -741,6 +741,32 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(await readPlatformManifest(path.join(tmpBase, 'no-such-gemini')), null);
   });
 
+  await t.test('pruneTypeConflicts: refuses to remove an empty directory no sync created', async () => {
+    const sourceGemini = path.join(tmpBase, 'tc-empty-src');
+    const targetGemini = path.join(tmpBase, 'tc-empty-dest');
+    await fs.mkdir(sourceGemini, { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'notes'), 'file now\n');
+    await fs.writeFile(path.join(sourceGemini, 'old'), 'file now\n');
+    await fs.mkdir(path.join(targetGemini, 'notes', 'nested'), { recursive: true });
+    await fs.mkdir(path.join(targetGemini, 'old'), { recursive: true });
+
+    // Unowned empty directories (even with empty subdirectories) block the swap.
+    await assert.rejects(
+      pruneTypeConflicts(sourceGemini, targetGemini, { log: () => {}, managed: new Set() }),
+      /notes \(notes\/ \(empty directory not created by a previous sync\)\)/,
+    );
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'notes', 'nested')), true);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'old')), true);
+
+    // An empty directory a previous sync installed into (its files since deleted) is replaced.
+    const removed = await pruneTypeConflicts(sourceGemini, targetGemini, {
+      log: () => {},
+      managed: new Set(['notes/nested/a.md', 'old/b.md']),
+    });
+    assert.deepStrictEqual(removed.sort(), ['notes', 'old']);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'notes')), false);
+  });
+
   await t.test('pruneTypeConflicts: leaves matching types and local entries alone', async () => {
     const sourceGemini = path.join(tmpBase, 'tc-src');
     const targetGemini = path.join(tmpBase, 'tc-dest');

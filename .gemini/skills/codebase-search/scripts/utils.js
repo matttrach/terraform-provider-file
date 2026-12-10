@@ -153,7 +153,9 @@ export async function validateRepoPath(targetPath, repoRoot = null) {
 }
 
 /**
- * Checks if a given path is excluded by .aiexclude policy.
+ * Checks if a given path is excluded by .aiexclude policy. Both the path as given and its
+ * symlink-resolved target are checked, so a link inside the repository cannot expose an excluded
+ * file. A target that resolves outside the repository counts as excluded (fail closed).
  * @param {string} fullPath - Full absolute path to file
  * @param {string} repoRoot - Root of git repository
  * @returns {Promise<boolean>} True if blocked by .aiexclude
@@ -169,6 +171,40 @@ export async function isExcludedByAIExclude(fullPath, repoRoot) {
     throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
   }
 
+  if (await matchesAIExclude(fullPath, repoRoot)) {
+    return true;
+  }
+
+  let realPath;
+  let realRoot;
+  try {
+    realPath = await fs.realpath(fullPath);
+    realRoot = await fs.realpath(repoRoot);
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      // Nothing exists at the path, so no link can lead to an excluded file.
+      return false;
+    }
+    throw new Error(`Failed to resolve '${fullPath}' for the .aiexclude policy: ${err.message}`, { cause: err });
+  }
+  const realRel = path.relative(realRoot, realPath).replace(/\/+$/, '');
+  if (escapesRoot(realRel)) {
+    return true;
+  }
+  if (realRel === path.relative(repoRoot, fullPath).replace(/\/+$/, '')) {
+    return false;
+  }
+  return matchesAIExclude(realPath, realRoot);
+}
+
+/**
+ * Asks git whether `fullPath` (or something under it) matches the repository's .aiexclude.
+ * The caller has already confirmed that .aiexclude exists.
+ * @param {string} fullPath
+ * @param {string} repoRoot
+ * @returns {Promise<boolean>}
+ */
+async function matchesAIExclude(fullPath, repoRoot) {
   const relPath = path.relative(repoRoot, fullPath).replace(/\/+$/, '');
   const res = await runCommand(
     'git',

@@ -4,29 +4,62 @@ import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName, PROTECTED_BRANCHES } from './push.js';
 
 /**
- * Returns the repository's default branch name from `origin/HEAD`, or null when unknown.
+ * Returns the default branch names recorded by every remote's `HEAD` symref (`origin/HEAD`,
+ * `upstream/HEAD`, ...), deduplicated. Empty when no remote has one (e.g. `git remote set-head`
+ * was never run); main and master stay protected regardless.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<Array<string>>}
+ */
+export async function getDefaultBranches(git) {
+  let output;
+  try {
+    output = await git.raw(['for-each-ref', '--format=%(refname)%00%(symref)', 'refs/remotes']);
+  } catch {
+    return [];
+  }
+  const branches = new Set();
+  for (const line of output.split('\n')) {
+    const [refname, symref] = line.split('\0');
+    if (!refname?.endsWith('/HEAD') || !symref) {
+      continue;
+    }
+    const remotePrefix = refname.slice(0, -'HEAD'.length);
+    if (symref.startsWith(remotePrefix) && symref.length > remotePrefix.length) {
+      branches.add(symref.slice(remotePrefix.length));
+    }
+  }
+  return [...branches];
+}
+
+/**
+ * Returns the repository's default branch name from `origin/HEAD`, or from the first other remote
+ * that records one, or null when unknown.
  * @param {import('simple-git').SimpleGit} git
  * @returns {Promise<string|null>}
  */
 export async function getDefaultBranch(git) {
   try {
     const ref = (await git.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim();
-    return ref ? ref.replace(/^origin\//, '') : null;
+    if (ref) {
+      return ref.replace(/^origin\//, '');
+    }
   } catch {
-    return null;
+    // No origin/HEAD; fall back to the other remotes below.
   }
+  return (await getDefaultBranches(git))[0] ?? null;
 }
 
 /**
  * Returns true for branches that must not be renamed or created by rename: main, master,
- * and the remote default branch.
+ * and any remote default branch.
  * @param {string} branch
- * @param {string|null} defaultBranch
+ * @param {string|Array<string>|null} defaultBranches - One name, a list of names, or null
  * @returns {boolean}
  */
-export function isProtectedBranch(branch, defaultBranch) {
+export function isProtectedBranch(branch, defaultBranches) {
   const normalized = branch.toLowerCase();
-  return PROTECTED_BRANCHES.includes(normalized) || (defaultBranch !== null && branch === defaultBranch);
+  const defaults = Array.isArray(defaultBranches) ? defaultBranches : defaultBranches ? [defaultBranches] : [];
+  return PROTECTED_BRANCHES.includes(normalized) || defaults.includes(branch);
 }
 
 /**
@@ -63,11 +96,11 @@ export async function renameBranch({ git = simpleGit(), oldName, newName } = {})
     throw new Error(`Branch '${newName}' already exists. Pick another name; existing branches are never overwritten.`);
   }
 
-  const defaultBranch = await getDefaultBranch(git);
-  if (isProtectedBranch(source, defaultBranch)) {
+  const defaultBranches = await getDefaultBranches(git);
+  if (isProtectedBranch(source, defaultBranches)) {
     throw new Error(`Renaming the protected branch '${source}' is not allowed.`);
   }
-  if (isProtectedBranch(newName, defaultBranch)) {
+  if (isProtectedBranch(newName, defaultBranches)) {
     throw new Error(`Renaming a branch to the protected name '${newName}' is not allowed.`);
   }
 
@@ -130,7 +163,7 @@ Renames a local branch. With one argument the current branch is renamed. Use it 
 
 Guardrails:
   - Never overwrites an existing branch (no 'git branch -M').
-  - main, master, and the remote default branch cannot be renamed or used as the new name.
+  - main, master, and the default branch of any remote cannot be renamed or used as the new name.
   - Names are checked with 'git check-ref-format --branch'; refspecs are rejected.
 
 The branch keeps its upstream setting, and the branch on the remote keeps its old name.

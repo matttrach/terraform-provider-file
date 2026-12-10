@@ -611,9 +611,10 @@ async function listUnmanagedFiles(fullPath, relPath, owned) {
  * the same path. `fs.cp` cannot overwrite a directory with a file or a file with a directory, so
  * this runs before the copy. Local and transient entries are never touched.
  *
- * A conflicting target entry is removed only when every file in it is listed in `managed` (an empty
- * directory holds no files and may be removed). Otherwise nothing is removed and the sync fails with
- * an error naming the files, because the copy could not proceed without deleting user data.
+ * A conflicting target entry is removed only when every file in it is listed in `managed`. A target
+ * directory that holds no files is removed only when `managed` lists a file under it (a previous
+ * sync created it). Otherwise nothing is removed and the sync fails with an error naming the
+ * entries, because the copy could not proceed without deleting user data.
  * @param {string} sourceGemini
  * @param {string} targetGemini
  * @param {object} [options]
@@ -652,10 +653,15 @@ export async function pruneTypeConflicts(
   // Check every conflict before removing any, so a refusal leaves the target untouched
   const owned = managed ?? new Set();
   const blocked = [];
-  for (const { rel } of conflicts) {
-    const unmanaged = await listUnmanagedFiles(path.join(targetGemini, rel), rel, owned);
+  for (const { rel, sourceIsDir } of conflicts) {
+    const fullPath = path.join(targetGemini, rel);
+    const unmanaged = await listUnmanagedFiles(fullPath, rel, owned);
     if (unmanaged.length > 0) {
       blocked.push({ rel, unmanaged });
+    } else if (!sourceIsDir && !hasOwnedDescendant(owned, rel)) {
+      // A directory with no files that no previous sync installed into was created downstream;
+      // keep it, as pruneStaleEntries keeps empty user directories.
+      blocked.push({ rel, unmanaged: [`${rel}/ (empty directory not created by a previous sync)`] });
     }
   }
   if (blocked.length > 0) {
@@ -668,7 +674,7 @@ export async function pruneTypeConflicts(
       .join('; ');
     throw new Error(
       `Cannot replace target .gemini entries whose type changed (file <-> directory) because they hold files ` +
-        `not installed by a previous sync (not in ${PLATFORM_MANIFEST}): ${details}. ` +
+        `or directories not installed by a previous sync (not in ${PLATFORM_MANIFEST}): ${details}. ` +
         'Move or remove them by hand, then rerun the update.',
     );
   }

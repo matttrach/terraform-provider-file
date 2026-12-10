@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import { Buffer } from 'node:buffer';
 import { Command } from 'commander';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -13,6 +14,7 @@ import { simpleGit } from 'simple-git';
 
 import { PREFERRED_DEFAULT_BRANCHES } from '../skills/git/scripts/create-branch.js';
 import { createCommit } from '../skills/git/scripts/commit.js';
+import { findAIExcludedPaths } from '../skills/git/scripts/path-policy.js';
 import { stageFiles } from '../skills/git/scripts/stage-files.js';
 
 // Import our deterministic modular libraries
@@ -27,11 +29,13 @@ import { exists, getRepoRoot, loadAgentInstructions, savePlanFromJSON, validateA
 const execFileAsync = promisify(execFile);
 
 /**
- * Retrieves git diff relative to HEAD using the git skill script.
+ * Retrieves git diff relative to HEAD using the git skill script, followed by the
+ * untracked files that the commit will stage (see `getUntrackedSections`), so the
+ * displayed diff and its verification hash cover every reviewed path.
  * @param {string} [targetRepoRoot]
  * @returns {Promise<string>}
  */
-async function getGitDiff(targetRepoRoot) {
+export async function getGitDiff(targetRepoRoot) {
   const root = targetRepoRoot || (await getRepoRoot());
   const diffScript = path.join(root, '.gemini/skills/git/scripts/get_diff_to_review.js');
   const { stdout } = await execFileAsync(process.execPath, [diffScript, '--raw', '--head'], {
@@ -39,7 +43,66 @@ async function getGitDiff(targetRepoRoot) {
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
   });
-  return stdout ? stdout.trimEnd() : '';
+  const tracked = stdout ? stdout.trimEnd() : '';
+  const untracked = await getUntrackedSections(root);
+  return [tracked, untracked].filter(Boolean).join('\n\n');
+}
+
+const MAX_UNTRACKED_PREVIEW_BYTES = 256 * 1024;
+
+/**
+ * Describes untracked, non-ignored files as `=== New untracked file: <path> ===` sections.
+ * `git diff HEAD` omits these files, but Phase 4 stages them, so they must be part of the
+ * reviewed snapshot. Text files are shown in full. Binary files, files over 256 KiB, and
+ * files blocked by .aiexclude are shown as their size and SHA-256 only, so any change
+ * still alters the verification hash without printing the content.
+ * @param {string} root - Repository root
+ * @param {{git?: import('simple-git').SimpleGit}} [options]
+ * @returns {Promise<string>} The sections joined by blank lines, or '' when there are none
+ */
+export async function getUntrackedSections(root, { git = simpleGit(root) } = {}) {
+  const raw = await git.raw(['ls-files', '--others', '--exclude-standard', '-z']);
+  const files = raw
+    .split('\0')
+    .filter(Boolean)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (files.length === 0) {
+    return '';
+  }
+  const excluded = new Set(await findAIExcludedPaths(files, root));
+  const sections = [];
+  for (const file of files) {
+    const fullPath = path.join(root, file);
+    let content;
+    try {
+      const stat = await fs.lstat(fullPath);
+      if (stat.isSymbolicLink()) {
+        content = Buffer.from(`symlink -> ${await fs.readlink(fullPath)}`);
+      } else if (stat.isFile()) {
+        content = await fs.readFile(fullPath);
+      } else {
+        // For example a nested repository, which git lists as `dir/`
+        sections.push(`=== New untracked entry: ${file} (not a regular file) ===`);
+        continue;
+      }
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        continue;
+      }
+      throw err;
+    }
+    const digest = crypto.createHash('sha256').update(content).digest('hex');
+    const isBinary = content.includes(0);
+    if (excluded.has(file)) {
+      sections.push(`=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${digest}) ===`);
+    } else if (isBinary || content.length > MAX_UNTRACKED_PREVIEW_BYTES) {
+      const kind = isBinary ? 'binary' : 'large';
+      sections.push(`=== New untracked file: ${file} (${kind}, ${content.length} bytes; sha256 ${digest}) ===`);
+    } else {
+      sections.push(`=== New untracked file: ${file} ===\n${content.toString('utf8').trimEnd()}`);
+    }
+  }
+  return sections.join('\n\n');
 }
 
 /**

@@ -130,9 +130,10 @@ test('git skill - parseSearchArgs', async (t) => {
 test('git skill - validateSearchOptions', async (t) => {
   await t.test('requires a search criterion', () => {
     assert.throws(() => validateSearchOptions({}), /At least one search criterion/);
-    assert.throws(() => validateSearchOptions({ grep: [], paths: ['a'] }), /At least one search criterion/);
+    assert.throws(() => validateSearchOptions({ grep: [], paths: [] }), /At least one search criterion/);
     for (const opts of [
       { grep: ['x'] },
+      { paths: ['a'] },
       { pickaxe: 'x' },
       { diffRegex: 'x' },
       { author: 'x' },
@@ -282,6 +283,12 @@ test('git skill - searchCommits against a real repository', async (t) => {
         scoped.map((c) => c.subject),
         ['docs: add beta'],
       );
+      // A path alone is a valid search: every commit that touched it, newest first.
+      const pathOnly = await searchCommits({ git, paths: ['a.txt'] });
+      assert.deepStrictEqual(
+        pathOnly.map((c) => c.subject),
+        ['fix: gamma handling', 'feat: add alpha'],
+      );
     });
 
     await t.test('scopes to a branch or all refs and honors the limit', async () => {
@@ -306,6 +313,8 @@ test('git skill - searchCommits against a real repository', async (t) => {
       assert.strictEqual(json[0].subject, 'docs: add beta');
       const none = await execFileAsync('node', [SCRIPT, 'zzz-no-match'], { cwd: dir });
       assert.match(none.stdout, /No commits found matching message ~ "zzz-no-match"/);
+      const byPath = await execFileAsync('node', [SCRIPT, '--', 'docs'], { cwd: dir });
+      assert.match(byPath.stdout, /1 commit\(s\) matching paths: docs; ref: HEAD ===\n[0-9a-f]+ .*docs: add beta/);
       await assert.rejects(execFileAsync('node', [SCRIPT], { cwd: dir }), (err) => {
         assert.strictEqual(err.code, 1);
         assert.match(err.stderr, /At least one search criterion/);

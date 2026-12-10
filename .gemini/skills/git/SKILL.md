@@ -115,7 +115,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```
 
 - **Rename Branch (replaces `git branch -m`)**:
-  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename `main`, `master`, or the remote default branch, and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u` (the old remote branch is left in place):
+  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename `main`, `master`, or the default branch of any remote (`origin/HEAD`, `upstream/HEAD`, ...), and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u` (the old remote branch is left in place):
 
   ```bash
   node ./scripts/rename-branch.js [old-name] <new-name>
@@ -130,7 +130,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```
 
 - **Rebase (replaces `git rebase`)**:
-  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on `main`, `master`, the default branch, or a detached HEAD, with uncommitted changes to tracked files, or while another rebase, merge, cherry-pick, or revert is in progress. `-i` is not supported:
+  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on `main`, `master`, the default branch of any remote, or a detached HEAD, with uncommitted changes to tracked files, or while another rebase, merge, cherry-pick, or revert is in progress. `-i` is not supported:
 
   ```bash
   node ./scripts/rebase.js origin/main --fetch
@@ -296,7 +296,7 @@ Use `search_commits.js` to find commits by message, by code they added or remove
 node ./scripts/search_commits.js [pattern...] [options] [-- path...]
 ```
 
-At least one search criterion is required. Criteria combine with AND. Multiple message patterns match if any one of them matches, unless you pass `--all-match`.
+At least one search criterion is required; a path counts, so `search_commits.js -- docs/` lists the commits that touched `docs/`. Criteria combine with AND. Multiple message patterns match if any one of them matches, unless you pass `--all-match`.
 
 | Goal                                             | Option                                                      |
 | ------------------------------------------------ | ----------------------------------------------------------- |

@@ -67,6 +67,33 @@ export async function getGhCliToken() {
 }
 
 /**
+ * Wraps an Octokit `graphql` function so a failed call is retried once when
+ * `shouldRetry(error)` returns true. Clients derived through `.defaults()` are
+ * wrapped as well, so they keep the same fallback instead of bypassing it.
+ * Other helpers (for example `paginate` and `endpoint`) are copied over.
+ * @param {Function} graphqlFn - Octokit graphql function
+ * @param {(error: any) => boolean} shouldRetry - Decides whether to retry (may switch tokens)
+ * @returns {Function}
+ */
+export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
+  const wrapped = async (query, parameters) => {
+    try {
+      return await graphqlFn(query, parameters);
+    } catch (error) {
+      if (shouldRetry(error)) {
+        return await graphqlFn(query, parameters);
+      }
+      throw error;
+    }
+  };
+  Object.assign(wrapped, graphqlFn);
+  if (typeof graphqlFn.defaults === 'function') {
+    wrapped.defaults = (options) => wrapGraphqlWithFallback(graphqlFn.defaults(options), shouldRetry);
+  }
+  return wrapped;
+}
+
+/**
  * Returns an authenticated Octokit instance with automatic credential fallback.
  * When an environment token is rejected (401/403) and a different `gh` CLI token
  * exists, requests are transparently retried with the `gh` CLI token.
@@ -113,19 +140,14 @@ export async function getOctokit(tokenOverride) {
 
     // GraphQL can also reject a token inside a 200 response (e.g. FORBIDDEN for SAML
     // enforcement or missing scopes), which the request hook never sees. Retry those too.
-    const originalGraphql = octokit.graphql;
-    const graphqlWithFallback = async (query, parameters) => {
-      try {
-        return await originalGraphql(query, parameters);
-      } catch (error) {
-        if (activeToken !== fallbackToken && isGraphqlAuthError(error)) {
-          activeToken = fallbackToken;
-          return originalGraphql(query, parameters);
-        }
-        throw error;
+    // Clients derived with graphql.defaults() are wrapped too, so they keep the fallback.
+    octokit.graphql = wrapGraphqlWithFallback(octokit.graphql, (error) => {
+      if (activeToken !== fallbackToken && isGraphqlAuthError(error)) {
+        activeToken = fallbackToken;
+        return true;
       }
-    };
-    octokit.graphql = Object.assign(graphqlWithFallback, originalGraphql);
+      return false;
+    });
   }
 
   return octokit;

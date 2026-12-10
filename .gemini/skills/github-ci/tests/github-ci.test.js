@@ -7,10 +7,12 @@ import test from 'node:test';
 import {
   getCurrentBranch,
   getGhCliToken,
+  getOctokit,
   getRepoDetails,
   getRepoFromDirectory,
   parseRepoSpec,
   sys,
+  wrapGraphqlWithFallback,
 } from '../scripts/auth.js';
 import { downloadLogs, parseDownloadArgs, safeJobFileName } from '../scripts/download_logs.js';
 import { findFailedRuns, parseRunArgs } from '../scripts/find_failed_runs.js';
@@ -1871,5 +1873,70 @@ test('github-ci skill - view_run', async (t) => {
     const result = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 99, job: '2', log: true });
     assert.strictEqual(result.logs[0].unavailable, true);
     assert.match(formatViewRun(result), /\(unavailable: expired or not yet generated\)/);
+  });
+});
+
+test('github-ci skill - getOctokit GraphQL token fallback', async (t) => {
+  const runWithFakeGitHub = async (fn) => {
+    const seen = [];
+    const originalFetch = globalThis.fetch;
+    const originalExec = sys.execFileAsync;
+    const originalEnv = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
+    sys.execFileAsync = async () => ({ stdout: 'good-gh-token\n' });
+    globalThis.fetch = async (url, init) => {
+      const auth = new globalThis.Headers(init.headers).get('authorization');
+      seen.push(auth);
+      const body =
+        auth === 'token good-gh-token'
+          ? { data: { viewer: { login: 'me' } } }
+          : { data: null, errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] };
+      return new globalThis.Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    process.env.GITHUB_TOKEN = 'bad-env-token';
+    delete process.env.GH_TOKEN;
+    try {
+      await fn(await getOctokit());
+    } finally {
+      globalThis.fetch = originalFetch;
+      sys.execFileAsync = originalExec;
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+    return seen;
+  };
+
+  await t.test('retries GraphQL payload auth errors with the gh token', async () => {
+    const seen = await runWithFakeGitHub(async (octokit) => {
+      assert.deepStrictEqual(await octokit.graphql('query { viewer { login } }'), { viewer: { login: 'me' } });
+    });
+    assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+  });
+
+  await t.test('keeps the fallback on clients derived with graphql.defaults()', async () => {
+    const seen = await runWithFakeGitHub(async (octokit) => {
+      const derived = octokit.graphql.defaults({ headers: { 'x-test': '1' } });
+      assert.deepStrictEqual(await derived('query { viewer { login } }'), { viewer: { login: 'me' } });
+    });
+    assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+  });
+
+  await t.test('wrapGraphqlWithFallback does not retry when shouldRetry declines', async () => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      throw new Error('boom');
+    };
+    fn.defaults = () => fn;
+    const wrapped = wrapGraphqlWithFallback(fn, () => false);
+    await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
+    assert.strictEqual(calls, 1);
   });
 });

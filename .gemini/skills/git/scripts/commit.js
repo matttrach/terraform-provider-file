@@ -45,20 +45,26 @@ export async function getProductRoots(repoRoot = null) {
  * Runs cspell check on text asynchronously.
  * @param {string} text - Text to check
  * @param {string} [repoRoot] - Repository root directory
+ * @param {Function} [execFileFn] - Injectable execFile (tests)
  * @returns {Promise<{valid: boolean, misspelled?: string, reason?: string, skipped?: boolean}>}
  */
-export function checkSpelling(text, repoRoot = process.cwd()) {
+export function checkSpelling(text, repoRoot = process.cwd(), execFileFn = execFile) {
   return new Promise((resolve) => {
-    const child = execFile(
+    let stdinError = null;
+    const child = execFileFn(
       'cspell',
       ['stdin', '--quiet', '--words-only'],
       { cwd: repoRoot, timeout: 5000 },
       (err, stdout) => {
+        if (err?.code === 'ENOENT') {
+          return resolve({ valid: true, skipped: true });
+        }
+        if (stdinError) {
+          // cspell may not have received the whole message, so a clean exit proves nothing.
+          return resolve({ valid: false, reason: `Spellcheck input could not be written: ${stdinError.message}` });
+        }
         if (!err) {
           return resolve({ valid: true });
-        }
-        if (err.code === 'ENOENT') {
-          return resolve({ valid: true, skipped: true });
         }
         const words = (stdout || '').trim();
         if (words) {
@@ -74,8 +80,13 @@ export function checkSpelling(text, repoRoot = process.cwd()) {
     );
 
     if (child.stdin) {
-      // cspell can exit before reading all input; its exit status is reported instead of EPIPE.
-      child.stdin.on('error', () => {});
+      // cspell can exit before reading all input; that broken pipe is expected and its exit status
+      // is reported instead. Any other write error fails the check.
+      child.stdin.on('error', (err) => {
+        if (err?.code !== 'EPIPE') {
+          stdinError = err;
+        }
+      });
       child.stdin.end(text);
     }
   });

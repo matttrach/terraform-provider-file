@@ -237,6 +237,30 @@ test('codebase-search skill - utils.js', async (t) => {
     },
   );
 
+  await t.test('isExcludedByAIExclude blocks a symlink whose target is excluded', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-symlink-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-outside-'));
+    try {
+      await runCommand('git', ['init'], { cwd: tmpDir });
+      await fs.writeFile(path.join(tmpDir, '.aiexclude'), 'secret_dir/\n', 'utf8');
+      await fs.mkdir(path.join(tmpDir, 'secret_dir'), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, 'secret_dir', 'hidden.txt'), 'secret', 'utf8');
+      await fs.writeFile(path.join(tmpDir, 'public.txt'), 'public', 'utf8');
+      await fs.writeFile(path.join(outside, 'elsewhere.txt'), 'x', 'utf8');
+      await fs.symlink(path.join(tmpDir, 'secret_dir', 'hidden.txt'), path.join(tmpDir, 'innocent.txt'));
+      await fs.symlink(path.join(tmpDir, 'public.txt'), path.join(tmpDir, 'public-link.txt'));
+      await fs.symlink(path.join(outside, 'elsewhere.txt'), path.join(tmpDir, 'escape.txt'));
+
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'innocent.txt'), tmpDir), true);
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'public-link.txt'), tmpDir), false);
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'escape.txt'), tmpDir), true);
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'missing.txt'), tmpDir), false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   await t.test('filterExcludedByAIExclude handles large path arrays without OS argument limit errors', async () => {
     const root = await getRepoRoot();
     const largePaths = Array.from({ length: 5000 }, (_, i) => `src/file_${i}.js`);

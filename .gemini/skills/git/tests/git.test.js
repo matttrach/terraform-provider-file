@@ -1,10 +1,12 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import { promisify } from 'node:util';
 import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
 import {
@@ -738,6 +740,37 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
       assert.strictEqual(res.valid, false);
       assert.match(res.reason, /Commit message contains spelling errors on:/);
     }
+  });
+
+  await t.test('checkSpelling ignores a broken pipe but fails on any other stdin write error', async () => {
+    const fakeCspell =
+      ({ stdinErrorCode = null, exitErr = null, stdout = '' } = {}) =>
+      (_cmd, _args, _opts, callback) => {
+        const stdin = new EventEmitter();
+        stdin.end = () => {
+          setImmediate(() => {
+            if (stdinErrorCode) {
+              stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
+            }
+            setImmediate(() => callback(exitErr, stdout));
+          });
+        };
+        return { stdin };
+      };
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE' })), {
+      valid: true,
+    });
+    const failedExit = Object.assign(new Error('exit 1'), { code: 1 });
+    const misspelled = await checkSpelling(
+      'fix: x',
+      '/repo',
+      fakeCspell({ stdinErrorCode: 'EPIPE', exitErr: failedExit, stdout: 'documntation\n' }),
+    );
+    assert.strictEqual(misspelled.valid, false);
+    assert.strictEqual(misspelled.misspelled, 'documntation');
+    const broken = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET' }));
+    assert.strictEqual(broken.valid, false);
+    assert.match(broken.reason, /Spellcheck input could not be written: write ECONNRESET/);
   });
 
   await t.test('validateCommit validates format and spell check together', async () => {

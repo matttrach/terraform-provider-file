@@ -68,7 +68,8 @@ export const DEFAULT_MATCH_CONTEXT = 3;
 export const MAX_MATCH_LINES = 300;
 
 /**
- * Returns true when at least one search criterion is set.
+ * Returns true when at least one search criterion is set. A path counts, so "which commits
+ * touched this file" works on its own; results are still capped by the limit.
  * @param {CommitSearchOptions} options
  * @returns {boolean}
  */
@@ -80,7 +81,8 @@ export function hasSearchCriteria(options) {
     options.author ||
     options.committer ||
     options.since ||
-    options.until,
+    options.until ||
+    (options.paths && options.paths.length > 0),
   );
 }
 
@@ -91,7 +93,7 @@ export function hasSearchCriteria(options) {
 export function validateSearchOptions(options) {
   if (!hasSearchCriteria(options)) {
     throw new Error(
-      'At least one search criterion is required (pattern, --grep, -S, -G, --author, --committer, --since, or --until). Use get_commit_log.js to list recent commits.',
+      'At least one search criterion is required (pattern, --grep, -S, -G, --author, --committer, --since, --until, or a path). Use get_commit_log.js to list recent commits.',
     );
   }
   if (options.pickaxe && options.diffRegex) {
@@ -653,7 +655,7 @@ export function printHelp() {
   console.log(`Usage: search_commits.js [pattern...] [options] [-- path...]
 
 Searches commit history. Positional arguments are commit message patterns (same as --grep).
-At least one search criterion is required.
+At least one search criterion is required; a path (-f or after "--") counts as one.
 
 Search criteria:
   -g, --grep <pattern>        Match commit messages (subject and body). Repeatable; any pattern matches

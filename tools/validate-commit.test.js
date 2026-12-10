@@ -1,9 +1,11 @@
 import assert from 'node:assert';
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
@@ -175,6 +177,41 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
     const res = await checkSpelling('fix: update documntation and coments');
     assert.strictEqual(res.valid, false);
     assert.match(res.reason, /spelling errors/i);
+  });
+
+  /**
+   * Fake execFile: a stdin write error (by code), then cspell's exit result.
+   */
+  const fakeCspell =
+    ({ stdinErrorCode = null, exitErr = null, stdout = '' } = {}) =>
+    (_cmd, _args, _opts, callback) => {
+      const stdin = new EventEmitter();
+      stdin.end = () => {
+        setImmediate(() => {
+          if (stdinErrorCode) {
+            stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
+          }
+          setImmediate(() => callback(exitErr, stdout, ''));
+        });
+      };
+      return { stdin };
+    };
+
+  await t.test('ignores a broken pipe but fails on any other stdin write error', async () => {
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE' })), {
+      valid: true,
+    });
+    const failedExit = Object.assign(new Error('exit 1'), { code: 1 });
+    const misspelled = await checkSpelling(
+      'fix: x',
+      '/repo',
+      fakeCspell({ stdinErrorCode: 'EPIPE', exitErr: failedExit, stdout: '1:6 - Unknown word (documntation)' }),
+    );
+    assert.strictEqual(misspelled.valid, false);
+    assert.strictEqual(misspelled.misspelled, 'documntation');
+    const broken = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET' }));
+    assert.strictEqual(broken.valid, false);
+    assert.match(broken.reason, /Spellcheck input could not be written: write ECONNRESET/);
   });
 });
 

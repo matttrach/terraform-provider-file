@@ -56,6 +56,15 @@ export async function findAIExcludedPaths(paths, repoRoot) {
   if (!paths || paths.length === 0) {
     return [];
   }
+  // Reject outside paths before looking for .aiexclude, so the error does not depend on the policy file.
+  const rels = paths.map((p) => {
+    const rel = path.relative(repoRoot, path.resolve(repoRoot, p)).replace(/\/+$/, '');
+    if (isOutsideRoot(rel)) {
+      throw new Error(`Path '${p}' is outside the repository root.`);
+    }
+    return rel;
+  });
+
   try {
     await fs.access(path.join(repoRoot, '.aiexclude'));
   } catch (err) {
@@ -64,14 +73,6 @@ export async function findAIExcludedPaths(paths, repoRoot) {
     }
     throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
   }
-
-  const rels = paths.map((p) => {
-    const rel = path.relative(repoRoot, path.resolve(repoRoot, p)).replace(/\/+$/, '');
-    if (isOutsideRoot(rel)) {
-      throw new Error(`Path '${p}' is outside the repository root.`);
-    }
-    return rel;
-  });
 
   const excluded = new Set();
   // git rejects an empty pathspec, so the repository root is passed as '.'.

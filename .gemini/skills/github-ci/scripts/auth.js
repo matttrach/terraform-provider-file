@@ -59,6 +59,33 @@ function isAuthError(err) {
 }
 
 /**
+ * Wraps an Octokit `graphql` function so a failed call is retried once when
+ * `shouldRetry(error)` returns true. Clients derived through `.defaults()` are
+ * wrapped as well, so they keep the same fallback instead of bypassing it.
+ * Other helpers (for example `paginate` and `endpoint`) are copied over.
+ * @param {Function} graphqlFn - Octokit graphql function
+ * @param {(error: any) => boolean} shouldRetry - Decides whether to retry (may switch tokens)
+ * @returns {Function}
+ */
+export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
+  const wrapped = async (query, parameters) => {
+    try {
+      return await graphqlFn(query, parameters);
+    } catch (error) {
+      if (shouldRetry(error)) {
+        return await graphqlFn(query, parameters);
+      }
+      throw error;
+    }
+  };
+  Object.assign(wrapped, graphqlFn);
+  if (typeof graphqlFn.defaults === 'function') {
+    wrapped.defaults = (options) => wrapGraphqlWithFallback(graphqlFn.defaults(options), shouldRetry);
+  }
+  return wrapped;
+}
+
+/**
  * Returns an authenticated Octokit instance with automatic credential fallback.
  * @param {string} [tokenOverride] - Optional token override
  * @returns {Promise<Octokit>}
@@ -102,20 +129,16 @@ export async function getOctokit(tokenOverride) {
       throw error;
     });
 
-    const originalGraphql = octokit.graphql;
-    const graphqlWithFallback = async (query, vars) => {
-      try {
-        return await originalGraphql(query, vars);
-      } catch (err) {
-        if (isAuthError(err) && activeToken !== fallbackToken) {
-          activeToken = fallbackToken;
-          return await originalGraphql(query, vars);
-        }
-        throw err;
+    // GraphQL can also reject a token inside a 200 response (e.g. FORBIDDEN), which the
+    // request hook never sees. Retry those once with the fallback token, including calls
+    // made through clients derived with graphql.defaults().
+    octokit.graphql = wrapGraphqlWithFallback(octokit.graphql, (err) => {
+      if (isAuthError(err) && activeToken !== fallbackToken) {
+        activeToken = fallbackToken;
+        return true;
       }
-    };
-    // Keep the original helpers (graphql.paginate, .defaults, .endpoint) on the wrapper
-    octokit.graphql = Object.assign(graphqlWithFallback, originalGraphql);
+      return false;
+    });
   }
 
   return octokit;
