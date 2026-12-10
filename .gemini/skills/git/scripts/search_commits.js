@@ -223,7 +223,8 @@ export function buildSearchArgs(options) {
     );
   }
   if (options.allRefs) {
-    args.push('--all');
+    // refs/stash would surface stashed work-in-progress as if it were history.
+    args.push('--exclude=refs/stash', '--all');
   } else if (options.branch) {
     args.push(options.branch);
   }
@@ -769,7 +770,7 @@ Matching:
 
 Scope:
   -b, --branch <ref>          Search history reachable from <ref> (default: HEAD)
-      --all                   Search history reachable from every branch, tag, and remote ref
+      --all                   Search history reachable from every branch, tag, and remote ref (stashes excluded)
   -f, --file <path>           Only commits touching <path>. Repeatable; paths after "--" work too
   -n, --limit <count>         Maximum number of commits to return (default: ${DEFAULT_SEARCH_LIMIT})
 

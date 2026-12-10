@@ -600,6 +600,11 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     await expectShellDecisions(vectors.commaWordAllowedCommands, 'allow');
   });
 
+  await t.test('reads comments, ANSI-C strings and here-documents the way bash does', async () => {
+    await expectShellDecisions(vectors.shellCommentBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.shellCommentAllowedCommands, 'allow');
+  });
+
   await t.test('checks the path of a <rev>:<path> argument', async () => {
     await expectShellDecisions(vectors.revisionPathBlockedCommands, 'deny');
     await expectShellDecisions(vectors.revisionPathAllowedCommands, 'allow');
@@ -720,6 +725,38 @@ test('importing the hook leaves console and stdout working', async () => {
   await import('./block-restricted-commands.js');
   assert.strictEqual(console.log, consoleLogAtLoad);
   assert.strictEqual(process.stdout.write, stdoutWriteAtLoad);
+});
+
+test('normalizeShellSource drops comments and here-document bodies and decodes ANSI-C strings', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.js');
+  const cases = [
+    ["ls # it's\nrm x", 'ls \nrm x'],
+    ['echo \'a # b\' "c # d"', 'echo \'a # b\' "c # d"'],
+    ['echo a#b', 'echo a#b'],
+    ["echo $'it\\'s'", "echo 'it'\\''s'"],
+    ["printf $'a\\tb\\x41\\101\\u00e9'", "printf 'a\tbAA\u00e9'"],
+    ["echo $'a\\0b'", "echo 'a'"],
+    ["cat <<EOF >x\nit's\nEOF\nls", 'cat <<< EOF >x\n\nls'],
+    ["cat <<-'E'\n\tit's\n\tE\nls", "cat <<< 'E'\n\nls"],
+    ['cat <<<word', 'cat <<<word'],
+  ];
+  for (const [input, expected] of cases) {
+    const normalized = normalizeShellSource(input);
+    assert.strictEqual(normalized, expected, input);
+    assert.strictEqual(normalizeShellSource(normalized), normalized, `not a fixed point: ${input}`);
+  }
+  for (const input of [
+    "echo 'a",
+    'echo "a',
+    "echo $'a",
+    'cat <<',
+    'cat <<EOF\n$(rm x)\nEOF',
+    'cat <<EOF\n`rm x`\nEOF',
+  ]) {
+    assert.throws(() => normalizeShellSource(input), undefined, input);
+  }
+  assert.doesNotThrow(() => normalizeShellSource("cat <<'EOF'\n$(rm x)\nEOF"));
+  assert.doesNotThrow(() => normalizeShellSource('cat <<EOF\n\\$(rm x)\nEOF'));
 });
 
 test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single quotes', async () => {

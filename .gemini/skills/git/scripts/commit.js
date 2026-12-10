@@ -602,11 +602,19 @@ export function parseCommitOptions(args) {
   const remainingArgs = [];
 
   // Everything after the first `--` is a file path, even when it looks like a flag
-  // (e.g. a file literally named `-A`).
-  const sep = args.indexOf('--');
-  const optionArgs = sep === -1 ? args : args.slice(0, sep);
-  if (sep !== -1) {
-    files.push(...args.slice(sep + 1));
+  // (e.g. a file literally named `-A`). A `--` that is the value of `-m`/`--message`
+  // is the commit message, not the separator.
+  let optionArgs = args;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-m' || args[i] === '--message') {
+      i++;
+      continue;
+    }
+    if (args[i] === '--') {
+      optionArgs = args.slice(0, i);
+      files.push(...args.slice(i + 1));
+      break;
+    }
   }
 
   for (let i = 0; i < optionArgs.length; i++) {

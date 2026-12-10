@@ -922,14 +922,18 @@ test('github-issues skill - projects', async (t) => {
 
   await t.test('fetchProjects returns projects with field values', async () => {
     let vars;
+    let sentQuery;
     const octokit = {
       graphql: async (query, v) => {
         vars = v;
+        sentQuery = query;
         return projectsResponse([projectItem(), projectItem({ isArchived: true })]);
       },
     };
     const projects = await fetchProjects({ octokit, owner: 'o', repo: 'r', number: 5 });
     assert.deepStrictEqual(vars, { owner: 'o', repo: 'r', number: 5 });
+    // Field values are capped per item, so the query must ask whether more exist
+    assert.match(sentQuery, /fieldValues\(first: 50\) \{\s*pageInfo \{ hasNextPage \}/);
     assert.deepStrictEqual(projects.errors, []);
     assert.strictEqual(projects.items.length, 2);
     assert.deepStrictEqual(projects.items[0], {
@@ -983,6 +987,19 @@ test('github-issues skill - projects', async (t) => {
       number: 5,
     });
     assert.match(truncated.errors.join('\n'), /Only the first 1 of 60 project items/);
+
+    const manyFields = projectItem();
+    manyFields.fieldValues = { ...manyFields.fieldValues, pageInfo: { hasNextPage: true } };
+    const fieldsCut = await fetchProjects({
+      octokit: { graphql: async () => projectsResponse([manyFields, projectItem()]) },
+      owner: 'o',
+      repo: 'r',
+      number: 5,
+    });
+    assert.strictEqual(fieldsCut.items.length, 2);
+    assert.deepStrictEqual(fieldsCut.errors, [
+      "Only the first 3 field values of project 'Board' were retrieved; some fields may be missing.",
+    ]);
 
     const scopeError = Object.assign(
       new Error("Your token has not been granted the required scopes: ['read:project']"),
@@ -1489,6 +1506,31 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.throws(() => buildVariables({ rawFields: ['a=1', 'a[]=2'] }), /Variable 'a' was given more than once/);
     assert.throws(() => buildVariables({ rawFields: ['query={a}'], fields: ['query={b}'] }), /more than once/);
     assert.throws(() => buildVariables({ fields: ['body=@file.txt'] }), /only supported for the query/);
+  });
+
+  await t.test('parseGraphqlArgs keeps the command-line order of mixed -f and -F list items', () => {
+    const parsed = parseGraphqlArgs([
+      '-F',
+      'ids[]=1',
+      '-f',
+      'ids[]=2',
+      '--field=ids[]=3',
+      '--raw-field',
+      'ids[]=4',
+      '-f',
+      'query=query { x }',
+    ]);
+    assert.deepStrictEqual(parsed.variables, { ids: [1, '2', 3, '4'] });
+    assert.deepStrictEqual(
+      buildVariables({
+        orderedFields: [
+          { typed: true, pair: 'n[]=1' },
+          { typed: false, pair: 'n[]=1' },
+        ],
+      }).variables,
+      { n: [1, '1'] },
+    );
+    assert.throws(() => buildVariables({ orderedFields: [{ typed: true, pair: 'novalue' }] }), /Invalid -F 'novalue'/);
   });
 
   await t.test('parseGraphqlArgs takes the query from one source', () => {

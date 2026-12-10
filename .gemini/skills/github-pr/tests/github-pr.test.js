@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { URL } from 'node:url';
 import {
   assertPrUrlRepo,
   describePrLookup,
@@ -4058,6 +4059,22 @@ test('github-pr skill - getOctokit GraphQL token fallback', async (t) => {
     await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
     assert.strictEqual(calls, 1);
   });
+});
+
+test('every script entrypoint runs through async main().catch', async () => {
+  // system.md: wrap script execution in an async main() so failures set exitCode 1 the same way everywhere.
+  const dir = new URL('../scripts/', import.meta.url);
+  const checked = [];
+  for (const name of (await fs.readdir(dir)).filter((n) => n.endsWith('.js') && n !== 'is-main-module.js')) {
+    const src = await fs.readFile(new URL(name, dir), 'utf8');
+    if (!src.includes('isMainModule(import.meta.url)')) {
+      continue;
+    }
+    checked.push(name);
+    assert.match(src, /async function main\(/, `${name} defines async main()`);
+    assert.match(src, /isMainModule\(import\.meta\.url\)\) \{\s*main\(\)\.catch\(/, `${name} calls main().catch()`);
+  }
+  assert.ok(checked.includes('find_pr.js') && checked.includes('view_pr.js'), checked.join(', '));
 });
 
 test('earlier tests leave no mocks installed', () => {

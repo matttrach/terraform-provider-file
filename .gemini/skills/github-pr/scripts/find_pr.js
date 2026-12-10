@@ -383,13 +383,14 @@ export async function runCli(args, deps = {}) {
   }
 }
 
+async function main() {
+  const { exitCode } = await runCli(process.argv.slice(2));
+  process.exitCode = exitCode;
+}
+
 if (isMainModule(import.meta.url)) {
-  runCli(process.argv.slice(2))
-    .then(({ exitCode }) => {
-      process.exitCode = exitCode;
-    })
-    .catch((err) => {
-      console.error(`❌ ${err?.message || err}`);
-      process.exitCode = 1;
-    });
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

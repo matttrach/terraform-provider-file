@@ -152,17 +152,6 @@ async function runGitDiffWithUnbornFallback(
 }
 
 /**
- * Hashes the paths and contents of untracked, non-ignored files, so that an edit to a file that
- * was already untracked counts as a change. Files are streamed into the hash, never read whole.
- * Returns '' when there are no untracked files. A file that disappears or cannot be read is
- * hashed by its error code, so the result stays deterministic.
- *
- * @param {Function} runner - execFile-like function
- * @param {string} root - Repository root
- * @param {string[]} [fileArgs] - Optional '--' followed by pathspecs
- * @returns {Promise<string>} Hex digest, or '' when nothing is untracked
- */
-/**
  * Reads the HEAD commit of a nested repository, which git lists as an untracked `dir/` and
  * `git add` records as a gitlink at that commit.
  * @param {Function} runner - execFile-like function
@@ -184,6 +173,17 @@ export async function nestedRepoHead(runner, dir) {
   }
 }
 
+/**
+ * Hashes the paths and contents of untracked, non-ignored files, so that an edit to a file that
+ * was already untracked counts as a change. Files are streamed into the hash, never read whole.
+ * Returns '' when there are no untracked files. A file that disappears or cannot be read is
+ * hashed by its error code, so the result stays deterministic.
+ *
+ * @param {Function} runner - execFile-like function
+ * @param {string} root - Repository root
+ * @param {string[]} [fileArgs] - Optional '--' followed by pathspecs
+ * @returns {Promise<string>} Hex digest, or '' when nothing is untracked
+ */
 export async function hashUntrackedFiles(runner, root, fileArgs = []) {
   let stdout;
   try {

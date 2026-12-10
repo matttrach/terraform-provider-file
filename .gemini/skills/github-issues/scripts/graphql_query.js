@@ -288,16 +288,20 @@ function splitField(pair, flag) {
  * Builds the request from `-f` (raw string) and `-F` (typed) fields. The
  * `query` and `operationName` keys set the query and operation name, as with
  * `gh api graphql`; `-F query=@file` reads the query from a file. A key ending
- * in `[]` collects repeated values into a list.
- * @param {{rawFields?: string[], fields?: string[], placeholders?: Record<string, string>}} params
+ * in `[]` collects repeated values into a list. `orderedFields` gives the
+ * `-f`/`-F` pairs in command-line order, so a list mixing both keeps that
+ * order as gh does; without it, `rawFields` come before `fields`.
+ * @param {{rawFields?: string[], fields?: string[], orderedFields?: Array<{typed: boolean, pair: string}>,
+ *   placeholders?: Record<string, string>}} params
  * @returns {{query?: string, queryFile?: string, operationName?: string, variables: object}}
  */
-export function buildVariables({ rawFields = [], fields = [], placeholders = {} }) {
+export function buildVariables({ rawFields = [], fields = [], orderedFields, placeholders = {} }) {
   const result = { variables: {} };
-  const entries = [
-    ...rawFields.map((pair) => ({ ...splitField(pair, '-f'), typed: false })),
-    ...fields.map((pair) => ({ ...splitField(pair, '-F'), typed: true })),
+  const ordered = orderedFields || [
+    ...rawFields.map((pair) => ({ typed: false, pair })),
+    ...fields.map((pair) => ({ typed: true, pair })),
   ];
+  const entries = ordered.map(({ typed, pair }) => ({ ...splitField(pair, typed ? '-F' : '-f'), typed }));
   for (const { key, value, typed } of entries) {
     if (key === 'query') {
       if (result.query !== undefined || result.queryFile !== undefined) {
@@ -346,10 +350,11 @@ export function buildVariables({ rawFields = [], fields = [], placeholders = {} 
  * @returns {{help: boolean, needsPlaceholders?: string[], query?: string, queryFile?: string, operationName?: string, variables: object}}
  */
 export function parseGraphqlArgs(argv, { placeholders } = {}) {
-  const { values, positionals } = parseArgs({
+  const { values, positionals, tokens } = parseArgs({
     args: argv,
     allowPositionals: true,
     strict: true,
+    tokens: true,
     options: {
       'raw-field': { type: 'string', short: 'f', multiple: true },
       field: { type: 'string', short: 'F', multiple: true },
@@ -369,7 +374,10 @@ export function parseGraphqlArgs(argv, { placeholders } = {}) {
   if (needed.length > 0 && !placeholders) {
     return { help: false, needsPlaceholders: needed, variables: {} };
   }
-  const built = buildVariables({ rawFields: values['raw-field'], fields: values.field, placeholders });
+  const orderedFields = tokens
+    .filter((tok) => tok.kind === 'option' && (tok.name === 'raw-field' || tok.name === 'field'))
+    .map((tok) => ({ typed: tok.name === 'field', pair: tok.value }));
+  const built = buildVariables({ orderedFields, placeholders });
   const sources = [
     positionals[0] !== undefined,
     values['query-file'] !== undefined,

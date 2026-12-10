@@ -74,6 +74,7 @@ const PROJECT_ITEMS_CONNECTION = `projectItems(first: 50) {
           isArchived
           project { number title url closed }
           fieldValues(first: 50) {
+            pageInfo { hasNextPage }
             nodes {
               __typename
               ... on ProjectV2ItemFieldSingleSelectValue { name ${FIELD_NAME} }
@@ -468,6 +469,11 @@ export async function fetchProjects({ octokit, owner, repo, number }) {
       if (entry) {
         fields[entry[0]] = entry[1];
       }
+    }
+    if (node.fieldValues?.pageInfo?.hasNextPage) {
+      projects.errors.push(
+        `Only the first ${node.fieldValues.nodes?.length ?? 0} field values of project '${node.project.title}' were retrieved; some fields may be missing.`,
+      );
     }
     projects.items.push({
       number: node.project.number,

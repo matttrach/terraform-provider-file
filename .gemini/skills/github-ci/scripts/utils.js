@@ -187,7 +187,8 @@ export function parseRunRef(value) {
  * workflow runs API. Numeric IDs and workflow file names (`ci.yml`, or a
  * `.github/workflows/ci.yml` path) are used directly; anything else is matched
  * case-insensitively against the workflow names, then the file names without
- * extension, of the repository's workflows.
+ * extension, of the repository's workflows. A name that matches more than one
+ * workflow is an error, so the caller can pass the file name or ID instead.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
@@ -206,13 +207,19 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
   const workflows = await listWorkflows({ octokit, owner, repo });
   const wanted = ref.toLowerCase();
   const fileStem = (w) => path.posix.basename(w.path || '').replace(/\.ya?ml$/i, '');
-  const match =
-    workflows.find((w) => (w.name || '').toLowerCase() === wanted) ||
-    workflows.find((w) => fileStem(w).toLowerCase() === wanted);
-  if (!match) {
+  const byName = workflows.filter((w) => (w.name || '').toLowerCase() === wanted);
+  const matches = byName.length > 0 ? byName : workflows.filter((w) => fileStem(w).toLowerCase() === wanted);
+  if (matches.length === 0) {
     throw workflowNotFoundError({ ref, owner, repo, workflows });
   }
-  return match.id;
+  if (matches.length > 1) {
+    // Several workflows can share a display name; picking one silently would show the wrong runs.
+    const candidates = matches.map((w) => `${w.id} (${w.path})`).join(', ');
+    throw new Error(
+      `Workflow '${ref}' matches more than one workflow in ${owner}/${repo}: ${candidates}. Pass the workflow file name or ID instead.`,
+    );
+  }
+  return matches[0].id;
 }
 
 /**

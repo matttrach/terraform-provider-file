@@ -735,10 +735,213 @@ function parseStatement(statement, depth = 0) {
 }
 
 /**
+ * Decodes the body of an ANSI-C quoted string (`$'...'`) the way bash does. bash ends the
+ * string at a NUL character, so the rest is dropped.
+ * @param {string} body - The text between `$'` and the closing quote
+ * @returns {string}
+ */
+function decodeAnsiCString(body) {
+  const simple = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+  let out = '';
+  for (let i = 0; i < body.length; i++) {
+    let ch = body[i];
+    if (ch === '\\' && i + 1 < body.length) {
+      const next = body[++i];
+      let match;
+      if (next in simple) {
+        ch = simple[next];
+      } else if (next === '\\' || next === "'" || next === '"' || next === '?') {
+        ch = next;
+      } else if ((match = /^[0-7]{1,3}/.exec(body.slice(i)))) {
+        ch = String.fromCodePoint(parseInt(match[0], 8) & 0xff);
+        i += match[0].length - 1;
+      } else if (next === 'x' && (match = /^[0-9A-Fa-f]{1,2}/.exec(body.slice(i + 1)))) {
+        ch = String.fromCodePoint(parseInt(match[0], 16));
+        i += match[0].length;
+      } else if ((next === 'u' || next === 'U') && (match = /^[0-9A-Fa-f]+/.exec(body.slice(i + 1)))) {
+        const digits = match[0].slice(0, next === 'u' ? 4 : 8);
+        const code = parseInt(digits, 16);
+        ch = code <= 0x10ffff ? String.fromCodePoint(code) : '';
+        i += digits.length;
+      } else if (next === 'c' && i + 1 < body.length) {
+        ch = String.fromCodePoint(body.charCodeAt(++i) & 0x1f);
+      } else {
+        ch = `\\${next}`;
+      }
+    }
+    if (ch === '\0') {
+      break;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Thrown when shell text cannot be normalized safely; the hook then denies the command. */
+class UnanalyzableShellError extends Error {}
+
+/**
+ * Rewrites shell text so the quote-aware scanners (splitStatements, tokenize,
+ * hasUnanalyzableExpansion) read it the way bash does. In each of these cases an apostrophe is
+ * literal text to bash, but would open a quote for the scanners and hide every later command:
+ * - A comment (`#` at the start of a word, outside quotes) is removed up to the end of the line.
+ * - An ANSI-C string (`$'it\'s'`) is decoded and written as a plain single-quoted string.
+ * - The body of a here-document is removed and `<<DELIM` becomes the here-string `<<< DELIM`,
+ *   so the command still reads stdin. An unquoted delimiter expands the body, so a body with a
+ *   command substitution (`$(` or a backtick) cannot be analysed.
+ * Text that ends inside a quote cannot be analysed either. The output is a fixed point: it
+ * normalizes to itself.
+ * @param {string} src - Shell text
+ * @returns {string}
+ * @throws {UnanalyzableShellError}
+ */
+export function normalizeShellSource(src) {
+  let out = '';
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escape = false;
+  // Whether the next unquoted character starts a word, where `#` starts a comment
+  let wordStart = true;
+  // Here-documents whose bodies start after the current line
+  let pending = [];
+
+  for (let i = 0; i < src.length; i++) {
+    const char = src[i];
+    if (escape) {
+      out += char;
+      escape = false;
+      continue;
+    }
+    if (inSingleQuote) {
+      out += char;
+      inSingleQuote = char !== "'";
+      continue;
+    }
+    if (inDoubleQuote) {
+      out += char;
+      if (char === '\\') {
+        escape = true;
+      } else if (char === '"') {
+        inDoubleQuote = false;
+      }
+      continue;
+    }
+    if (char === '#' && wordStart) {
+      while (i + 1 < src.length && src[i + 1] !== '\n') {
+        i++;
+      }
+      continue;
+    }
+    if (char === '$' && src[i + 1] === "'") {
+      let end = i + 2;
+      while (end < src.length && src[end] !== "'") {
+        end += src[end] === '\\' ? 2 : 1;
+      }
+      if (end >= src.length) {
+        throw new UnanalyzableShellError('Unterminated ANSI-C string');
+      }
+      out += `'${decodeAnsiCString(src.slice(i + 2, end))
+        .split("'")
+        .join("'\\''")}'`;
+      i = end;
+      wordStart = false;
+      continue;
+    }
+    if (char === '<' && src[i + 1] === '<' && src[i + 2] === '<') {
+      out += '<<<';
+      i += 2;
+      wordStart = true;
+      continue;
+    }
+    if (char === '<' && src[i + 1] === '<') {
+      let j = i + 2;
+      const stripTabs = src[j] === '-';
+      if (stripTabs) {
+        j++;
+      }
+      while (src[j] === ' ' || src[j] === '\t') {
+        j++;
+      }
+      const wordStartIdx = j;
+      let quote = '';
+      for (; j < src.length; j++) {
+        const c = src[j];
+        if (quote) {
+          if (c === quote) {
+            quote = '';
+          }
+        } else if (c === "'" || c === '"') {
+          quote = c;
+        } else if (c === '\\') {
+          j++;
+        } else if (/[\s;&|()<>]/.test(c)) {
+          break;
+        }
+      }
+      const word = src.slice(wordStartIdx, j);
+      if (!word || quote) {
+        throw new UnanalyzableShellError('Here-document without a delimiter');
+      }
+      const delimiter = word.replace(/\\(.)|['"]/gs, '$1');
+      pending.push({ delimiter, stripTabs, expands: !/['"\\]/.test(word) });
+      out += `<<< ${word}`;
+      i = j - 1;
+      wordStart = false;
+      continue;
+    }
+    if (char === '\n' && pending.length > 0) {
+      out += char;
+      let lineStart = i + 1;
+      for (const doc of pending) {
+        let body = '';
+        while (lineStart < src.length) {
+          const newline = src.indexOf('\n', lineStart);
+          const lineEnd = newline === -1 ? src.length : newline;
+          const line = src.slice(lineStart, lineEnd);
+          lineStart = lineEnd + 1;
+          if ((doc.stripTabs ? line.replace(/^\t+/, '') : line) === doc.delimiter) {
+            break;
+          }
+          body += `${line}\n`;
+        }
+        if (doc.expands && /`|\$\(/.test(body.replace(/\\[\s\S]/g, ''))) {
+          throw new UnanalyzableShellError('Command substitution in a here-document');
+        }
+      }
+      pending = [];
+      // Continue with the newline that ends the last delimiter line, which ends the statement
+      i = lineStart - 2;
+      wordStart = true;
+      continue;
+    }
+    out += char;
+    if (char === '\\') {
+      escape = true;
+      wordStart = false;
+    } else if (char === "'") {
+      inSingleQuote = true;
+      wordStart = false;
+    } else if (char === '"') {
+      inDoubleQuote = true;
+      wordStart = false;
+    } else {
+      wordStart = /[\s;&|()<>]/.test(char);
+    }
+  }
+  if (inSingleQuote || inDoubleQuote) {
+    throw new UnanalyzableShellError('Unterminated quote');
+  }
+  return out;
+}
+
+/**
  * Splits a compound command string into individual statements
  * separated by ;, &&, ||, |, &, or newlines, ignoring separators inside quotes.
+ * The text is normalized first (comments, ANSI-C strings, here-document bodies).
+ * @throws {UnanalyzableShellError}
  */
-function splitStatements(cmdStr) {
+function splitStatements(rawCmdStr) {
+  const cmdStr = normalizeShellSource(rawCmdStr);
   const statements = [];
   let current = '';
   let inSingleQuote = false;
@@ -1954,6 +2157,14 @@ function evaluateRules(tool_name, tool_input) {
   let cmdStr = '';
   if (tool_name === 'run_shell_command' && tool_input && typeof tool_input.command === 'string') {
     cmdStr = tool_input.command.trim();
+  }
+  // Read comments, ANSI-C strings and here-documents the way bash does before any check
+  if (cmdStr) {
+    try {
+      cmdStr = normalizeShellSource(cmdStr).trim();
+    } catch {
+      return 'deny';
+    }
   }
 
   // 0. Check for command substitutions (which could bypass static analysis)

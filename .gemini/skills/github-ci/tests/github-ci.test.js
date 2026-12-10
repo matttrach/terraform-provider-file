@@ -1365,7 +1365,7 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.deepStrictEqual(mkdirCalls, [], 'the shared default path must not be created with mkdir');
   });
 
-  await t.test('downloadLogs removes the temp directory it created when the download fails', async () => {
+  await t.test('downloadLogs removes the temp directory it created when the download fails', async (tc) => {
     const failing = {
       paginate: async () => [{ id: 1, name: 'job', conclusion: 'failure' }],
       rest: {
@@ -1379,7 +1379,26 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     };
     const runId = 900000000 + Math.floor(Math.random() * 99999999);
     const prefix = path.basename(path.join(tmpdir(), `ci-logs-${runId}-`));
-    await assert.rejects(downloadLogs({ octokit: failing, owner: 'o', repo: 'r', runId }), (err) => err.status === 401);
+    // Record the exact directory mkdtemp created so the check cannot pass by looking in the wrong place.
+    const fsDefault = fsp.default;
+    const realMkdtemp = fsDefault.mkdtemp;
+    const madeDirs = [];
+    tc.mock.method(fsDefault, 'mkdtemp', async (...args) => {
+      const dir = await realMkdtemp(...args);
+      madeDirs.push(dir);
+      return dir;
+    });
+    try {
+      await assert.rejects(
+        downloadLogs({ octokit: failing, owner: 'o', repo: 'r', runId }),
+        (err) => err.status === 401 && /: HTTP 401$/.test(err.message),
+      );
+    } finally {
+      tc.mock.restoreAll();
+    }
+    assert.strictEqual(madeDirs.length, 1, 'downloadLogs created one temp directory');
+    assert.ok(path.basename(madeDirs[0]).startsWith(prefix), madeDirs[0]);
+    await assert.rejects(fsp.access(madeDirs[0]), { code: 'ENOENT' }, 'the created temp directory must be removed');
     const leftovers = (await fsp.readdir(tmpdir())).filter((name) => name.startsWith(prefix));
     assert.deepStrictEqual(leftovers, [], 'the created temp directory must be removed');
 
@@ -1620,6 +1639,30 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
     assert.strictEqual(await resolve('release branch merge'), 11);
     assert.strictEqual(await resolve('test'), 22, 'file name without extension');
     await assert.rejects(resolve('nope'), /Workflow 'nope' not found in o\/r\. Available: 'Release Branch Merge'/);
+  });
+
+  await t.test('resolveWorkflow refuses a name shared by several workflows', async () => {
+    const workflows = [
+      { id: 11, name: 'CI', path: '.github/workflows/ci-linux.yml' },
+      { id: 22, name: 'ci', path: '.github/workflows/ci-mac.yml' },
+      { id: 33, name: 'Lint', path: '.github/workflows/ci.yml' },
+    ];
+    const octokit = { paginate: async () => workflows, rest: { actions: { listRepoWorkflows: () => {} } } };
+    const resolve = (workflow) => resolveWorkflow({ octokit, owner: 'o', repo: 'r', workflow });
+    await assert.rejects(
+      resolve('CI'),
+      /Workflow 'CI' matches more than one workflow in o\/r: 11 \(\.github\/workflows\/ci-linux\.yml\), 22 \(\.github\/workflows\/ci-mac\.yml\)\. Pass the workflow file name or ID instead\./,
+    );
+    assert.strictEqual(await resolve('lint'), 33, 'a unique name still resolves');
+    const stems = [
+      { id: 44, name: 'Build A', path: '.github/workflows/build.yml' },
+      { id: 55, name: 'Build B', path: '.github/workflows/build.yaml' },
+    ];
+    const stemOctokit = { paginate: async () => stems, rest: { actions: { listRepoWorkflows: () => {} } } };
+    await assert.rejects(
+      resolveWorkflow({ octokit: stemOctokit, owner: 'o', repo: 'r', workflow: 'build' }),
+      /matches more than one workflow in o\/r: 44 .*, 55 /,
+    );
   });
 
   await t.test('listRunsPage, listRuns, and findFailedRuns scope requests to the workflow', async () => {

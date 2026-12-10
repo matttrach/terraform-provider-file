@@ -217,7 +217,7 @@ test('git skill - buildSearchArgs', async (t) => {
   await t.test('uses the default limit and --all', () => {
     const args = buildSearchArgs({ diffRegex: 'x', allRefs: true });
     assert.ok(args.includes(`--max-count=${DEFAULT_SEARCH_LIMIT + 1}`));
-    assert.deepStrictEqual(args.slice(-3), ['-Gx', '--all', '--']);
+    assert.deepStrictEqual(args.slice(-4), ['-Gx', '--exclude=refs/stash', '--all', '--']);
   });
 });
 
@@ -336,6 +336,19 @@ test('git skill - searchCommits against a real repository', async (t) => {
       assert.strictEqual((await searchCommits({ git, grep: ['side branch'], branch: 'side' })).length, 1);
       assert.strictEqual((await searchCommits({ git, grep: ['side branch'], allRefs: true })).length, 1);
       assert.strictEqual((await searchCommits({ git, grep: ['fix'], allRefs: true, limit: 1 })).length, 1);
+    });
+
+    await t.test('leaves stashes out of --all', async () => {
+      // A commit reachable only from refs/stash, like a stash entry.
+      const tree = (await git.raw(['rev-parse', 'HEAD^{tree}'])).trim();
+      const stashOnly = (await git.raw(['commit-tree', tree, '-p', 'HEAD', '-m', 'wip: stash only marker'])).trim();
+      await git.raw(['update-ref', 'refs/stash', stashOnly]);
+      try {
+        assert.strictEqual((await searchCommits({ git, grep: ['stash only marker'], branch: 'refs/stash' })).length, 1);
+        assert.strictEqual((await searchCommits({ git, grep: ['stash only marker'], allRefs: true })).length, 0);
+      } finally {
+        await git.raw(['update-ref', '-d', 'refs/stash']);
+      }
     });
 
     await t.test('reports more results only when more commits matched than the limit', async () => {

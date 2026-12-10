@@ -2798,6 +2798,12 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     const parsed = parseCommitOptions(['-m', '-p', '-m', 'body']);
     assert.strictEqual(parsed.push, false);
     assert.strictEqual(parsed.message, '-p\n\nbody');
+    const dashes = parseCommitOptions(['-m', '--', '--', 'a.txt']);
+    assert.strictEqual(dashes.message, '--');
+    assert.deepStrictEqual(dashes.files, ['a.txt']);
+    const dashesOnly = parseCommitOptions(['--message', '--']);
+    assert.strictEqual(dashesOnly.message, '--');
+    assert.strictEqual(dashesOnly.files, undefined);
     assert.throws(() => parseCommitOptions(['-m', 'docs: x', '--files']), /'--files' requires at least one path/);
     assert.throws(() => parseCommitOptions(['-m', 'docs: x', '--files', '-p']), /'--files' requires at least one path/);
     assert.throws(() => parseCommitOptions(['--push-it', '-m', 'docs: x']), /Unknown option '--push-it'/);
