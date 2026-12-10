@@ -75,6 +75,8 @@ export const EXEC_ENV_VARS = new Set([
   'LESSOPEN',
   'LESSCLOSE',
   'BASH_ENV',
+  // bash expands PS4 (including command substitutions) for every line it traces with -x.
+  'PS4',
   'PROMPT_COMMAND',
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
@@ -319,6 +321,7 @@ export const MUTATING_GH_VERBS = new Set([
   'link',
   'unlink',
   'copy',
+  'delete-asset',
 ]);
 
 /**
@@ -345,6 +348,8 @@ export const GH_NOUN_MUTATING_VERBS = new Map([
   ['workflow', new Set(['run', 'enable', 'disable'])],
   ['issue', new Set(['develop'])],
   ['label', new Set(['clone'])],
+  // `gh auth git-credential get` prints the token, like the denied `gh auth token`.
+  ['auth', new Set(['git-credential'])],
 ]);
 
 /**

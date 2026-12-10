@@ -15,6 +15,7 @@ import {
   DEFAULT_PRODUCT_ROOTS,
   fileAffectsProduct,
   getProductRoots,
+  listDiffPaths,
   parseCommitArgs,
   parseCommitOptions,
   validateCommit,
@@ -824,8 +825,10 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
         };
         return { stdin };
       };
+    // A clean exit after a broken pipe only covers the part cspell read.
     assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE' })), {
-      valid: true,
+      valid: false,
+      reason: 'Spellcheck input was not fully read',
     });
     const failedExit = Object.assign(new Error('exit 1'), { code: 1 });
     const misspelled = await checkSpelling(
@@ -846,7 +849,8 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
     assert.deepStrictEqual(
       await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE', exitFirst: true })),
       {
-        valid: true,
+        valid: false,
+        reason: 'Spellcheck input was not fully read',
       },
     );
   });
@@ -1310,6 +1314,15 @@ test('git skill - parseCreateBranchArgs unit tests', async (t) => {
   await t.test('throws on unknown options and extra arguments', () => {
     assert.throws(() => parseCreateBranchArgs(['my-feature', '--from', 'main']), /Unknown option '--from'/);
     assert.throws(() => parseCreateBranchArgs(['my-feature', 'main', 'extra']), /Unexpected argument 'extra'/);
+  });
+
+  await t.test('throws when the base branch is given more than once', () => {
+    assert.throws(
+      () => parseCreateBranchArgs(['x', 'main', '--base', 'dev']),
+      /Base branch given more than once \('main' and 'dev'\)/,
+    );
+    assert.throws(() => parseCreateBranchArgs(['x', '-b=dev', '--base=main']), /Base branch given more than once/);
+    assert.throws(() => parseCreateBranchArgs(['x', '--base', 'dev', 'main']), /Unexpected argument 'main'/);
   });
 });
 
@@ -2056,6 +2069,7 @@ test('git skill - createCommit unit tests', async (t) => {
       '-z',
       '--no-renames',
       '--no-ext-diff',
+      '--no-relative',
       '--cached',
     ]);
   });
@@ -2682,13 +2696,13 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     // two chunks for the staged diff, then two for the unstaged diff of the same paths.
     assert.strictEqual(calls.diff.length, 4);
     for (const args of calls.diff.slice(0, 2)) {
-      assert.deepStrictEqual(args.slice(7, 9), ['--cached', '--']);
+      assert.deepStrictEqual(args.slice(7, 10), ['--no-relative', '--cached', '--']);
     }
     for (const args of calls.diff.slice(2)) {
-      assert.strictEqual(args[7], '--');
+      assert.deepStrictEqual(args.slice(7, 9), ['--no-relative', '--']);
     }
     assert.deepStrictEqual(
-      calls.diff.slice(0, 2).flatMap((a) => a.slice(9)),
+      calls.diff.slice(0, 2).flatMap((a) => a.slice(10)),
       files,
     );
   });
@@ -3051,4 +3065,23 @@ test('git skill - getCommitFiles unit tests', async (t) => {
     assert.deepStrictEqual(files, []);
     assert.strictEqual(capturedArgs[capturedArgs.length - 1], 'HEAD');
   });
+});
+
+test('git skill - listDiffPaths lists repository-wide paths from a subdirectory with diff.relative', async () => {
+  const { simpleGit } = await import('simple-git');
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-list-diff-')));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+    git('init', '-q');
+    await fs.mkdir(path.join(dir, 'sub'));
+    await fs.mkdir(path.join(dir, 'other'));
+    await fs.writeFile(path.join(dir, 'sub', 'a.txt'), 'a\n');
+    await fs.writeFile(path.join(dir, 'other', 'secret.env'), 'k\n');
+    git('add', '--', 'sub/a.txt', 'other/secret.env');
+    git('config', 'diff.relative', 'true');
+    const paths = await listDiffPaths(simpleGit(path.join(dir, 'sub')), ['--cached']);
+    assert.deepStrictEqual(paths.sort(), ['other/secret.env', 'sub/a.txt']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

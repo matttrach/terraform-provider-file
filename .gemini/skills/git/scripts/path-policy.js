@@ -42,11 +42,46 @@ function matchesExcluded(rel, excluded) {
 }
 
 /**
+ * Resolves symlinks in the parent directories of `abs` and in `repoRoot`, then returns the
+ * repository-relative path, or null when it is still outside. The last component is not
+ * resolved, so a symlink inside the repository is judged as itself, the way git treats it.
+ * Missing trailing directories are kept as written after the nearest existing ancestor.
+ * @param {string} repoRoot - Root of git repository
+ * @param {string} abs - Absolute path to check
+ * @returns {Promise<string|null>}
+ */
+async function canonicalRelative(repoRoot, abs) {
+  let realRoot;
+  try {
+    realRoot = await fs.realpath(repoRoot);
+  } catch {
+    return null;
+  }
+  const trailing = [path.basename(abs)];
+  let dir = path.dirname(abs);
+  for (;;) {
+    try {
+      const realDir = await fs.realpath(dir);
+      const rel = path.relative(realRoot, path.join(realDir, ...trailing)).replace(/\/+$/, '');
+      return isOutsideRoot(rel) ? null : rel;
+    } catch (err) {
+      const parent = path.dirname(dir);
+      if (err.code !== 'ENOENT' || parent === dir) {
+        return null;
+      }
+      trailing.unshift(path.basename(dir));
+      dir = parent;
+    }
+  }
+}
+
+/**
  * Returns the paths that the repository's .aiexclude policy blocks. The policy is evaluated
  * by git with one `git ls-files -o -c -i --directory --exclude-from=.aiexclude` call per
  * chunk of paths (bounded by count and argv bytes), never one process per path. Paths are
  * absolute or relative to `repoRoot`, are passed as literal pathspecs, and a directory is
- * blocked when it contains an excluded entry. A path outside the repository is an error.
+ * blocked when it contains an excluded entry. A path outside the repository (after resolving
+ * symlinked parent directories) is an error.
  * Returns an empty list when .aiexclude does not exist; any other failure throws (fail closed).
  * @param {Array<string>} paths
  * @param {string} repoRoot - Root of git repository
@@ -57,13 +92,18 @@ export async function findAIExcludedPaths(paths, repoRoot) {
     return [];
   }
   // Reject outside paths before looking for .aiexclude, so the error does not depend on the policy file.
-  const rels = paths.map((p) => {
-    const rel = path.relative(repoRoot, path.resolve(repoRoot, p)).replace(/\/+$/, '');
+  const rels = [];
+  for (const p of paths) {
+    let rel = path.relative(repoRoot, path.resolve(repoRoot, p)).replace(/\/+$/, '');
     if (isOutsideRoot(rel)) {
-      throw new Error(`Path '${p}' is outside the repository root.`);
+      // The same location may be spelled through a symlinked parent (e.g. /tmp vs /private/tmp).
+      rel = await canonicalRelative(repoRoot, path.resolve(repoRoot, p));
+      if (rel === null) {
+        throw new Error(`Path '${p}' is outside the repository root.`);
+      }
     }
-    return rel;
-  });
+    rels.push(rel);
+  }
 
   try {
     await fs.access(path.join(repoRoot, '.aiexclude'));

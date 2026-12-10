@@ -88,6 +88,13 @@ export async function createBranch({ git = simpleGit(), branchName, baseBranch }
 export function parseCreateBranchArgs(args = []) {
   let branchName = '';
   let baseBranch = undefined;
+  // A second base (positional or flag) is an error rather than silently replacing the first
+  const setBase = (value) => {
+    if (baseBranch !== undefined) {
+      throw new Error(`Base branch given more than once ('${baseBranch}' and '${value}').`);
+    }
+    baseBranch = value;
+  };
 
   let i = 0;
   while (i < args.length) {
@@ -96,18 +103,18 @@ export function parseCreateBranchArgs(args = []) {
       if (i + 1 >= args.length) {
         throw new Error(`Flag '${arg}' requires a value.`);
       }
-      baseBranch = args[i + 1];
+      setBase(args[i + 1]);
       i += 2;
     } else if (arg.startsWith('--base=')) {
-      baseBranch = arg.slice(7);
+      setBase(arg.slice(7));
       i++;
     } else if (arg.startsWith('-b=')) {
-      baseBranch = arg.slice(3);
+      setBase(arg.slice(3));
       i++;
     } else if (!branchName && !arg.startsWith('-')) {
       branchName = arg;
       i++;
-    } else if (!baseBranch && !arg.startsWith('-')) {
+    } else if (baseBranch === undefined && !arg.startsWith('-')) {
       baseBranch = arg;
       i++;
     } else if (arg.startsWith('-')) {

@@ -25,6 +25,8 @@ import {
   coerceFieldValue,
   describeGraphqlErrors,
   parseGraphqlArgs,
+  resolvePlaceholders,
+  usedPlaceholders,
   readQueryFile,
   runQuery,
   tokenizeGraphql,
@@ -1391,6 +1393,38 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.deepStrictEqual(coerceFieldValue('["OPEN","CLOSED"]'), ['OPEN', 'CLOSED']);
     assert.deepStrictEqual(coerceFieldValue('{"states":["OPEN"]}'), { states: ['OPEN'] });
     assert.throws(() => coerceFieldValue('[WIP] title', 'title'), /Invalid JSON for -F title.*-f title=/);
+  });
+
+  await t.test('gh placeholders in -F values are filled in from the repository', async () => {
+    assert.deepStrictEqual(usedPlaceholders(['owner={owner}', 'repo={repo}', 'b={branch}', 'x={owner}', 'y=a{repo}']), [
+      'owner',
+      'repo',
+      'branch',
+    ]);
+    assert.strictEqual(coerceFieldValue('{owner}', 'owner', { owner: 'rancher' }), 'rancher');
+    assert.throws(() => coerceFieldValue('{repo}', 'repo'), /No value for the \{repo\} placeholder in -F repo/);
+    // Other values starting with '{' are still JSON
+    assert.deepStrictEqual(coerceFieldValue('{"a":1}', 'x', { owner: 'o' }), { a: 1 });
+
+    const argv = ['-F', 'owner={owner}', '-F', 'repo={repo}', '-f', 'raw={owner}', '-f', 'query=query { x }'];
+    assert.deepStrictEqual(parseGraphqlArgs(argv), {
+      help: false,
+      needsPlaceholders: ['owner', 'repo'],
+      variables: {},
+    });
+    const parsed = parseGraphqlArgs(argv, { placeholders: { owner: 'rancher', repo: 'tf' } });
+    // -f values are raw strings, as with gh
+    assert.deepStrictEqual(parsed.variables, { owner: 'rancher', repo: 'tf', raw: '{owner}' });
+
+    const resolved = await resolvePlaceholders(['owner', 'repo'], { getRepo: async () => ({ owner: 'o', repo: 'r' }) });
+    assert.deepStrictEqual(resolved, { owner: 'o', repo: 'r' });
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      assert.deepStrictEqual([cmd, ...args], ['git', 'branch', '--show-current']);
+      return { stdout: 'feature\n' };
+    });
+    assert.deepStrictEqual(await resolvePlaceholders(['branch']), { branch: 'feature' });
+    mockMethod(t, sys, 'execFileAsync', async () => ({ stdout: '\n' }));
+    await assert.rejects(resolvePlaceholders(['branch']), /needs a checked-out branch/);
   });
 
   await t.test('buildVariables handles query, operationName, lists, and errors', () => {

@@ -208,7 +208,16 @@ export function buildSearchArgs(options) {
   }
   if (options.showMatches) {
     // Without --pickaxe-all, git prints only the files whose diff matched -S/-G.
-    args.push('-p', '--no-ext-diff', `--unified=${options.context ?? DEFAULT_MATCH_CONTEXT}`);
+    // Fixed a/ and b/ prefixes keep the header parseable under diff.noprefix or diff.mnemonicPrefix,
+    // and --no-textconv shows the committed text rather than a conversion driver's output.
+    args.push(
+      '-p',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+      `--unified=${options.context ?? DEFAULT_MATCH_CONTEXT}`,
+    );
   }
   if (options.allRefs) {
     args.push('--all');

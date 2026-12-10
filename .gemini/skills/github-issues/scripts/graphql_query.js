@@ -2,7 +2,7 @@
 import { access, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { getGhCliOctokit, isMainModule, parseScopeMessage, sys } from './auth.js';
+import { getGhCliOctokit, getRepoDetails, isMainModule, parseScopeMessage, sys } from './auth.js';
 
 const READ_ONLY_ERROR =
   'Only read-only queries are allowed; mutations and subscriptions are rejected. ' +
@@ -168,16 +168,70 @@ export function assertReadOnly(query) {
   }
 }
 
+/** A whole `-F` value that `gh api graphql` fills in from the current repository. */
+export const PLACEHOLDER_RE = /^\{(owner|repo|branch)\}$/;
+
+/**
+ * Lists the gh placeholders (`{owner}`, `{repo}`, `{branch}`) used as whole `-F` values.
+ * @param {string[]} [fields] - The `-F key=value` pairs
+ * @returns {string[]} Placeholder names, without duplicates
+ */
+export function usedPlaceholders(fields = []) {
+  const names = new Set();
+  for (const pair of fields) {
+    const match = PLACEHOLDER_RE.exec(pair.slice(pair.indexOf('=') + 1));
+    if (match) {
+      names.add(match[1]);
+    }
+  }
+  return [...names];
+}
+
+/**
+ * Finds the values for gh placeholders: owner and repo from the same repository detection the
+ * other scripts use (GH_REPO, then the upstream, directory, and origin remotes), and branch
+ * from the checked-out branch.
+ * @param {string[]} names - Placeholder names to resolve
+ * @param {{getRepo?: Function}} [deps] - Injected for tests
+ * @returns {Promise<Record<string, string>>}
+ */
+export async function resolvePlaceholders(names, { getRepo = getRepoDetails } = {}) {
+  const values = {};
+  if (names.includes('owner') || names.includes('repo')) {
+    const { owner, repo } = await getRepo();
+    values.owner = owner;
+    values.repo = repo;
+  }
+  if (names.includes('branch')) {
+    const { stdout } = await sys.execFileAsync('git', ['branch', '--show-current']);
+    values.branch = stdout.trim();
+    if (!values.branch) {
+      throw new Error('The {branch} placeholder needs a checked-out branch. Pass -F branch=<name> instead.');
+    }
+  }
+  return values;
+}
+
 /**
  * Converts a `-F key=value` value like `gh api graphql` does: true, false,
- * null, and integers become typed values. Values starting with `[` or `{` are
+ * null, and integers become typed values. A whole value of `{owner}`, `{repo}`,
+ * or `{branch}` is replaced from `placeholders`. Values starting with `[` or `{` are
  * parsed as JSON (for list and input-object variables). Everything else stays
  * a string.
  * @param {string} value
  * @param {string} [key] - Field name used in error messages
+ * @param {Record<string, string>} [placeholders] - Values for gh placeholders
  * @returns {unknown}
  */
-export function coerceFieldValue(value, key = 'field') {
+export function coerceFieldValue(value, key = 'field', placeholders = {}) {
+  const placeholder = PLACEHOLDER_RE.exec(value);
+  if (placeholder) {
+    const filled = placeholders[placeholder[1]];
+    if (filled === undefined) {
+      throw new Error(`No value for the {${placeholder[1]}} placeholder in -F ${key}.`);
+    }
+    return filled;
+  }
   if (value === 'true') {
     return true;
   }
@@ -222,10 +276,10 @@ function splitField(pair, flag) {
  * `query` and `operationName` keys set the query and operation name, as with
  * `gh api graphql`; `-F query=@file` reads the query from a file. A key ending
  * in `[]` collects repeated values into a list.
- * @param {{rawFields?: string[], fields?: string[]}} params
+ * @param {{rawFields?: string[], fields?: string[], placeholders?: Record<string, string>}} params
  * @returns {{query?: string, queryFile?: string, operationName?: string, variables: object}}
  */
-export function buildVariables({ rawFields = [], fields = [] }) {
+export function buildVariables({ rawFields = [], fields = [], placeholders = {} }) {
   const result = { variables: {} };
   const entries = [
     ...rawFields.map((pair) => ({ ...splitField(pair, '-f'), typed: false })),
@@ -250,7 +304,7 @@ export function buildVariables({ rawFields = [], fields = [] }) {
     if (typed && value.startsWith('@')) {
       throw new Error(`Reading -F ${key} from a file is only supported for the query (-F query=@file).`);
     }
-    const coerced = typed ? coerceFieldValue(value, key) : value;
+    const coerced = typed ? coerceFieldValue(value, key, placeholders) : value;
     if (key.endsWith('[]')) {
       const name = key.slice(0, -2);
       if (name in result.variables && !Array.isArray(result.variables[name])) {
@@ -268,11 +322,14 @@ export function buildVariables({ rawFields = [], fields = [] }) {
 }
 
 /**
- * Parses CLI arguments for graphql_query.js.
+ * Parses CLI arguments for graphql_query.js. When a `-F` value is a gh placeholder and
+ * `placeholders` is not given, it returns `{needsPlaceholders}` so the caller can resolve
+ * them (see resolvePlaceholders) and parse again.
  * @param {string[]} argv
- * @returns {{help: boolean, query?: string, queryFile?: string, operationName?: string, variables: object}}
+ * @param {{placeholders?: Record<string, string>}} [options]
+ * @returns {{help: boolean, needsPlaceholders?: string[], query?: string, queryFile?: string, operationName?: string, variables: object}}
  */
-export function parseGraphqlArgs(argv) {
+export function parseGraphqlArgs(argv, { placeholders } = {}) {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -292,7 +349,11 @@ export function parseGraphqlArgs(argv) {
     throw new Error(`Unexpected argument '${positionals[1]}'. Pass the query as a single quoted argument.`);
   }
 
-  const built = buildVariables({ rawFields: values['raw-field'], fields: values.field });
+  const needed = usedPlaceholders(values.field);
+  if (needed.length > 0 && !placeholders) {
+    return { help: false, needsPlaceholders: needed, variables: {} };
+  }
+  const built = buildVariables({ rawFields: values['raw-field'], fields: values.field, placeholders });
   const sources = [
     positionals[0] !== undefined,
     values['query-file'] !== undefined,
@@ -388,7 +449,8 @@ Options:
   -F, --field <key=value>      Add a typed variable (repeatable): true, false, null, and integers
                                are converted, values starting with [ or { are parsed as JSON,
                                anything else is a string; -F query=@file reads the query from a file
-                               Use key[]=value to build a list
+                               Use key[]=value to build a list. As with gh, a value of {owner},
+                               {repo}, or {branch} is filled in from the current repository
       --query-file <path>      Read the query from a file inside the repository (.aiexclude applies);
                                a relative path is resolved against the current directory
       --operation-name <name>  Operation to run when the document has several (also -f operationName=)
@@ -495,6 +557,10 @@ async function main() {
   let options;
   try {
     options = parseGraphqlArgs(process.argv.slice(2));
+    if (options.needsPlaceholders) {
+      const placeholders = await resolvePlaceholders(options.needsPlaceholders);
+      options = parseGraphqlArgs(process.argv.slice(2), { placeholders });
+    }
   } catch (err) {
     console.error(`❌ ${err.message}`);
     console.error('Run with --help for usage.');

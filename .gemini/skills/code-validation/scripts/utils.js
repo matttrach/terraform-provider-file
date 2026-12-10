@@ -74,7 +74,8 @@ export function isMainModule(metaUrl, argv1 = process.argv[1]) {
 
 /**
  * Reports whether the makefile in `cwd` defines `target`: `'exists'`, `'missing'` (no makefile or
- * no such rule), or `'no-make'` (the `make` executable is not installed).
+ * no such rule), or `'no-make'` (the `make` executable is not installed). Throws when `cwd` does
+ * not exist, since spawn reports that with the same ENOENT as a missing `make`.
  * Uses a dry run (`make -n`), which prints recipes instead of running them, except recipe lines
  * that reference `$(MAKE)` or start with `+`: make runs those even under `-n` (a recursive
  * `$(MAKE)` inherits `-n`).
@@ -91,6 +92,9 @@ export async function makeTargetStatus(target, { cwd, commandRunner = runCommand
   }
   const output = `${res.stderr || ''}\n${res.stdout || ''}`;
   if (/spawn \S*make ENOENT/.test(output)) {
+    if (cwd && !(await fileExists(cwd))) {
+      throw new Error(`Directory not found: ${cwd}`);
+    }
     return 'no-make';
   }
   return /No rule to make target|No targets specified and no makefile found|No such file or directory/.test(output)

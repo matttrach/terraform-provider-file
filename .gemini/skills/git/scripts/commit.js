@@ -55,15 +55,18 @@ const STDIN_SETTLE_TIMEOUT_MS = 2000;
 export function checkSpelling(text, repoRoot = process.cwd(), execFileFn = execFile) {
   return new Promise((resolve) => {
     let stdinError = null;
+    let stdinBroken = false;
     let stdinSettled = false;
     let onStdinSettled = null;
     const settleStdin = (err) => {
       if (stdinSettled) {
         return;
       }
-      // cspell can exit before reading all input; that broken pipe is expected and its exit status
-      // is reported instead. Any other write error fails the check.
-      if (err && err.code !== 'EPIPE') {
+      // cspell can exit before reading all input, e.g. after reporting a misspelling; that broken
+      // pipe is expected and its exit status is reported instead. Any other write error fails the check.
+      if (err && err.code === 'EPIPE') {
+        stdinBroken = true;
+      } else if (err) {
         stdinError = err;
       }
       stdinSettled = true;
@@ -75,7 +78,8 @@ export function checkSpelling(text, repoRoot = process.cwd(), execFileFn = execF
         return resolve({ valid: false, reason: `Spellcheck input could not be written: ${stdinError.message}` });
       }
       if (!err) {
-        return resolve({ valid: true });
+        // A clean exit only proves the part cspell read, so unread input fails the check.
+        return resolve(stdinBroken ? { valid: false, reason: 'Spellcheck input was not fully read' } : { valid: true });
       }
       const words = (stdout || '').trim();
       if (words) {
@@ -362,6 +366,8 @@ export async function listDiffPaths(git, baseArgs, files = null) {
     '-z',
     '--no-renames',
     '--no-ext-diff',
+    // diff.relative would hide changes outside the current directory from the policy checks.
+    '--no-relative',
     ...baseArgs,
   ];
   const outputs = [];

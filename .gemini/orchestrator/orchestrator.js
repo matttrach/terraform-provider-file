@@ -97,8 +97,9 @@ export async function getUntrackedSections(
   let previewBytes = 0;
   for (const file of files) {
     const fullPath = path.join(root, file);
+    let stat = null;
     try {
-      const stat = await fs.lstat(fullPath);
+      stat = await fs.lstat(fullPath);
       if (stat.isSymbolicLink()) {
         const target = `symlink -> ${await fs.readlink(fullPath)}`;
         const digest = crypto.createHash('sha256').update(target).digest('hex');
@@ -144,7 +145,10 @@ export async function getUntrackedSections(
       if (err.code === 'ENOENT') {
         continue;
       }
-      throw err;
+      // One unreadable file (for example EACCES) must not abort the review or commit. Size and
+      // mtime stand in for the content in the verification hash.
+      const meta = stat ? `; ${stat.size} bytes, mtime ${stat.mtimeMs}` : '';
+      sections.push(`=== New untracked file: ${file} (could not read: ${err.code || err.message}${meta}) ===`);
     }
   }
   return sections.join('\n\n');
@@ -442,6 +446,26 @@ function getReadline() {
     rl = readline.createInterface({ input, output });
   }
   return rl;
+}
+
+/**
+ * Formats the suggestions the implementer declined during the review loop, so they are shown
+ * before anything is committed. Returns an empty string when nothing was declined.
+ * @param {Array<{id: number, severity?: string, text?: string, reason?: string}>} [declined]
+ * @returns {string}
+ */
+export function formatDeclinedSuggestions(declined = []) {
+  if (!Array.isArray(declined) || declined.length === 0) {
+    return '';
+  }
+  const lines = declined.map(
+    (d) =>
+      `  - [${d.severity || 'unknown'}] ${d.text || `suggestion #${d.id}`}\n    Declined because: ${d.reason || '(no reason given)'}`,
+  );
+  const critical = declined.filter((d) => d.severity === 'critical').length;
+  const warning =
+    critical > 0 ? `\n⚠️ ${critical} declined suggestion(s) were rated critical. Check them before committing.` : '';
+  return `🚫 The implementer declined ${declined.length} suggestion(s) without changing the code:\n${lines.join('\n')}${warning}`;
 }
 
 export const USAGE = `
@@ -1190,6 +1214,10 @@ ${activePlanContent}
     }
 
     console.log(`\n🟢 Ralph Review Loop completed successfully (${loopResult.iterations} iteration(s)).`);
+    const declinedSummary = formatDeclinedSuggestions(loopResult.declined);
+    if (declinedSummary) {
+      console.log(`\n${declinedSummary}`);
+    }
 
     // For test use case, re-verify scope boundaries after review loop implementations
     if (selection === '4') {

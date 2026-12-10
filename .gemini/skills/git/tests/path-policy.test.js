@@ -52,6 +52,23 @@ test('git skill - path-policy', async (t) => {
     );
   });
 
+  await t.test('accepts repository paths spelled through a symlinked directory', async (st) => {
+    const alias = `${repo}-alias`;
+    await fs.symlink(repo, alias);
+    st.after(() => fs.rm(alias, { force: true }));
+    const viaAlias = path.join(alias, 'notes.env');
+    assert.deepStrictEqual(await findAIExcludedPaths([viaAlias, path.join(alias, 'ok.txt')], repo), [viaAlias]);
+    assert.deepStrictEqual(await findAIExcludedPaths([path.join(repo, 'notes.env')], alias), [
+      path.join(repo, 'notes.env'),
+    ]);
+    // Directories that do not exist yet are kept as written after the nearest existing ancestor.
+    assert.deepStrictEqual(await findAIExcludedPaths([path.join(alias, 'new', 'dir', 'x.txt')], repo), []);
+    await assert.rejects(
+      findAIExcludedPaths([path.join(alias, '..', 'elsewhere')], repo),
+      /outside the repository root/,
+    );
+  });
+
   await t.test('isOutsideRoot accepts names that only start with ..', () => {
     assert.strictEqual(isOutsideRoot('..cache/file'), false);
     assert.strictEqual(isOutsideRoot('..'), true);

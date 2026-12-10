@@ -162,7 +162,11 @@ export function formatPR(pr, { files } = {}) {
     lines.push(`Merged:    ${[by, commit].filter(Boolean).join(', ')}`);
   }
   lines.push(`Author:    ${s.author}`);
-  lines.push(`Branch:    ${s.head} -> ${s.base}`);
+  // Show the plain branch name (usable with the git scripts) and name a fork owner separately
+  const headOwner = s.head && s.head.includes(':') ? s.head.split(':')[0] : '';
+  const baseOwner = pr.base?.repo?.owner?.login || (pr.base?.label || '').split(':')[0] || '';
+  const fromFork = headOwner && headOwner.toLowerCase() !== baseOwner.toLowerCase() ? ` (from ${headOwner})` : '';
+  lines.push(`Branch:    ${s.headRef || s.head} -> ${s.base}${fromFork}`);
   lines.push(`URL:       ${s.url}`);
   if (s.labels.length > 0) {
     lines.push(`Labels:    ${s.labels.join(', ')}`);
@@ -295,7 +299,8 @@ Arguments:
                                a PR URL also selects its repository
 
 Options:
-  -R, --repo <owner/repo>      Target repository (overrides GH_REPO and git remote detection)
+  -R, --repo <owner/repo>      Target repository (overrides GH_REPO and git remote detection);
+                               needs an explicit PR number, URL, or branch
       --files                  Also list the changed files with per-file additions and deletions
       --json                   Output the PR summary (and files with --files) as JSON: number, title,
                                state, author, head/base, url, labels, reviewers, mergeable,
@@ -340,6 +345,14 @@ export async function runCli(args, deps = {}) {
   if (options.help) {
     printHelp();
     return { exitCode: 0 };
+  }
+
+  const target = options.target === undefined ? '' : String(options.target).trim();
+  if (options.repo && (!target || target === 'current' || target === 'HEAD')) {
+    error(
+      '❌ Error: The current branch does not apply to another repository. Pass a PR number, URL, or branch with -R/--repo.',
+    );
+    return { exitCode: 1 };
   }
 
   try {

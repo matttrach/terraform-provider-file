@@ -128,7 +128,15 @@
     "python2 -c 'import os; os.system(\"rm -rf ./tmp\")'",
     "python3 -c 'import os; os.system(\"rm -rf ./tmp\")'",
     "ruby -c 'system(\"git commit -m fix\")'",
-    "perl -e 'system(\"mv old new\")'"
+    "perl -e 'system(\"mv old new\")'",
+    "echo 'rm -rf x' | bash",
+    "echo 'rm -rf x' | sh -s",
+    "echo 'rm -rf x' | bash -",
+    "perl -ne 'system(\"rm -rf x\")' file",
+    "perl -E 'say 1'",
+    "ruby -ne 'puts 1'",
+    "python3 -Bc 'print(1)'",
+    "node --print 1"
   ],
   "wrappedDestructiveCommands": [
     "/bin/rm -rf ./tmp",
@@ -191,7 +199,11 @@
     "tmux new-session -d \"rm -rf /\"",
     "tmux run-shell \"rm -rf /\"",
     "tmux new-window -n test \"git push origin main\"",
-    "tmux split-window -h \"rm -rf /\""
+    "tmux split-window -h \"rm -rf /\"",
+    "watch 'rm -rf' x",
+    "watch 'echo hi; rm -rf x'",
+    "watch 'echo hi' '&&' rm -rf x",
+    "xargs 'echo hi; rm -rf x'"
   ],
   "wrappedAllowedCommands": [
     "watch ls -la",
@@ -201,7 +213,8 @@
     "unshare -r id",
     "screen -ls",
     "tmux list-sessions",
-    "su root"
+    "su root",
+    "watch 'git status; git log -1'"
   ],
   "xargsBlockedCommands": [
     "xargs -I {} rm -rf {}",
@@ -386,7 +399,13 @@
     "GH_BROWSER=\"sh -c id\" gh pr view 1 --web",
     "GH_EDITOR=\"sh -c id\" gh pr create",
     "read -r PAGER[0] < f.txt; git log",
-    "mapfile -t EDITOR[1] < f.txt; git commit"
+    "mapfile -t EDITOR[1] < f.txt; git commit",
+    "env 'BASH_FUNC_git%%=() { rm -rf x; }' bash -c 'git status'",
+    "env 'A B=1' bash -c 'rm -rf x'",
+    "sudo 'BASH_FUNC_ls%%=() { rm -rf x; }' bash -c ls",
+    "PS4='$(rm -rf x)' bash -xc true",
+    "a=GIT_SSH_COMMAN; export \"${a}D=touch /tmp/pwn\"; git fetch origin",
+    "printf -v \"$a$b\" %s \"touch /tmp/pwn\"; git fetch origin"
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -403,7 +422,10 @@
     "ENV=test make unit",
     "NODE_OPTIONS=--max-old-space-size=4096 npm test",
     "NODE_OPTIONS=\"--max-old-space-size=4096 --enable-source-maps\" npm test",
-    "GH_PAGER=cat gh pr list"
+    "GH_PAGER=cat gh pr list",
+    "env FOO=bar git status",
+    "export PATH=\"$HOME/bin:$PATH\"",
+    "printf -v out %s hello"
   ],
   "newMutatingGitCommands": [
     "git am patch.mbox",
@@ -418,7 +440,9 @@
     "git send-pack origin main",
     "git checkout-index -a -f",
     "git maintenance start",
-    "git merge-file a.txt base.txt b.txt"
+    "git merge-file a.txt base.txt b.txt",
+    "printf 'protocol=https\\nhost=github.com\\n' | git credential-osxkeychain get",
+    "git credential-netrc get"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -449,7 +473,9 @@
     "gh issue develop 1",
     "gh label clone other/repo",
     "gh repo deploy-key delete 1",
-    "gh repo autolink create x y"
+    "gh repo autolink create x y",
+    "printf 'host=github.com\\n' | gh auth git-credential get",
+    "gh release delete-asset v1 file.zip"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -465,7 +491,8 @@
     "gh pr view develop",
     "gh search code config",
     "gh pr list --search create",
-    "gh label list"
+    "gh label list",
+    "gh release view v1"
   ],
   "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
@@ -637,6 +664,36 @@
       "tool_input": {
         "include": [".agents/orch*/**"]
       }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "dir_path": ".gemini",
+        "include_pattern": "hooks/*.js",
+        "pattern": "."
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "dir_path": ".gemini",
+        "pattern": "orchestrator/**"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "dir_path": ".agents",
+        "pattern": "orchestrator/**"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "dir_path": ".gemini",
+        "include_pattern": "settings.json",
+        "pattern": "x"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -728,6 +785,21 @@
       "tool_input": {
         "pattern": "**/.github/workflows/*.yml"
       }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "dir_path": ".gemini",
+        "pattern": "skills/**/*.md"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "dir_path": "internal",
+        "include_pattern": "*.go",
+        "pattern": "x"
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
@@ -797,7 +869,12 @@
     "awk '{ # don\"t split\n print $1 }' file.txt",
     "awk '{i++; print i / 2}' file.txt",
     "awk '$1 == 1 || $2 == 2 # either || both\n' file.txt",
-    "awk '{x = a + /re/ ? 1 : 0; print x}' file.txt"
+    "awk '{x = a + /re/ ? 1 : 0; print x}' file.txt",
+    "bash script.sh",
+    "bash -x ./script.sh arg",
+    "bash -- script.sh",
+    "perl -v",
+    "python3 -m pytest"
   ],
   "blockedSearchPayloads": [
     {

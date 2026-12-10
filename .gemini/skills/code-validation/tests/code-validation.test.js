@@ -1486,24 +1486,36 @@ async function withTempRepo(files, fn) {
 test('code-validation skill - downstream layout support', async (t) => {
   await t.test('makeTargetExists distinguishes defined and missing targets', async () => {
     const { runner } = makeTargetRunner(['testacc']);
-    assert.strictEqual(await makeTargetExists('testacc', { cwd: '/x', commandRunner: runner }), true);
-    assert.strictEqual(await makeTargetExists('acc', { cwd: '/x', commandRunner: runner }), false);
+    assert.strictEqual(await makeTargetExists('testacc', { cwd: os.tmpdir(), commandRunner: runner }), true);
+    assert.strictEqual(await makeTargetExists('acc', { cwd: os.tmpdir(), commandRunner: runner }), false);
   });
 
   await t.test('makeTargetExists reports false when make is not installed', async () => {
     const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
-    assert.strictEqual(await makeTargetExists('lint-shellcheck', { cwd: '/x', commandRunner: missingMake }), false);
+    assert.strictEqual(
+      await makeTargetExists('lint-shellcheck', { cwd: os.tmpdir(), commandRunner: missingMake }),
+      false,
+    );
     // An unrelated make failure (e.g. a recipe error under -n) still means the target exists
     const recipeError = async () => ({ success: false, code: 2, stdout: '', stderr: 'make: *** [x] Error 1' });
-    assert.strictEqual(await makeTargetExists('lint-shellcheck', { cwd: '/x', commandRunner: recipeError }), true);
+    assert.strictEqual(
+      await makeTargetExists('lint-shellcheck', { cwd: os.tmpdir(), commandRunner: recipeError }),
+      true,
+    );
   });
 
   await t.test('makeTargetStatus tells a missing make apart from a missing target', async () => {
     const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
-    assert.strictEqual(await makeTargetStatus('unit', { cwd: '/x', commandRunner: missingMake }), 'no-make');
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: missingMake }), 'no-make');
     const { runner } = makeTargetRunner(['unit']);
-    assert.strictEqual(await makeTargetStatus('unit', { cwd: '/x', commandRunner: runner }), 'exists');
-    assert.strictEqual(await makeTargetStatus('test', { cwd: '/x', commandRunner: runner }), 'missing');
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: runner }), 'exists');
+    assert.strictEqual(await makeTargetStatus('test', { cwd: os.tmpdir(), commandRunner: runner }), 'missing');
+  });
+
+  await t.test('makeTargetStatus reports a missing directory instead of a missing make', async () => {
+    const missingDir = path.join(os.tmpdir(), `no-such-dir-${process.pid}-${Date.now()}`);
+    // The real spawn fails with ENOENT for the missing cwd, the same error as a missing make
+    await assert.rejects(makeTargetStatus('unit', { cwd: missingDir }), /Directory not found: .*no-such-dir-/);
   });
 
   await t.test('test all fails instead of passing when the makefile cannot run without make', async () => {

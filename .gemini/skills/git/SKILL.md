@@ -46,7 +46,7 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 
 ### 1. Check Workspace and Branch Status
 
-- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count (git 2.35 or later). It never takes the index lock, so it is safe to run while another git process is working. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
+- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, `git am`, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count (git 2.35 or later). It never takes the index lock, so it is safe to run while another git process is working. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
 
   ```bash
   node ./scripts/status.js [--json]
@@ -340,7 +340,7 @@ node ./scripts/search_commits.js -G 'func .*Schema\(' -- internal/
 node ./scripts/search_commits.js --author alice --since "1 month ago" --json
 ```
 
-Unknown options, missing values, an unknown ref, or an invalid regex exit non-zero with an error. Every user-supplied value is attached to its git flag or placed after `--`, so a pattern that starts with `-` is never treated as a git option.
+Unknown options, missing values, an unknown ref, or an invalid regex exit non-zero with an error. Patterns and other values are attached to their git flag, and paths are placed after `--`, so a value that starts with `-` is never treated as a git option. A branch name is checked instead: it may not start with `-` and must resolve to a commit.
 
 ## Implementation Notes
 

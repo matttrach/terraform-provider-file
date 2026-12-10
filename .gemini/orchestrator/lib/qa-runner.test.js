@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 
 import {
+  formatDeclinedSuggestions,
   getGitDiff,
   getUntrackedSections,
   isFileInReviewScope,
@@ -328,6 +329,20 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
   });
 });
 
+test('formatDeclinedSuggestions lists declines and flags critical ones', () => {
+  assert.strictEqual(formatDeclinedSuggestions([]), '');
+  assert.strictEqual(formatDeclinedSuggestions(undefined), '');
+  const out = formatDeclinedSuggestions([
+    { id: 1, severity: 'medium', text: 'Add a nil check', reason: 'The caller rejects nil.' },
+    { id: 2, severity: 'critical', text: 'Escape the query', reason: 'Input is a constant.' },
+  ]);
+  assert.match(out, /declined 2 suggestion\(s\)/);
+  assert.match(out, /- \[medium\] Add a nil check\n {4}Declined because: The caller rejects nil\./);
+  assert.match(out, /- \[critical\] Escape the query\n {4}Declined because: Input is a constant\./);
+  assert.match(out, /1 declined suggestion\(s\) were rated critical/);
+  assert.doesNotMatch(formatDeclinedSuggestions([{ id: 3, severity: 'minor', reason: 'x' }]), /rated critical/);
+});
+
 test('orchestrator review diff covers untracked files', async (t) => {
   const hash = (text) => crypto.createHash('sha256').update(stripDiffMetadata(text)).digest('hex');
 
@@ -351,6 +366,22 @@ test('orchestrator review diff covers untracked files', async (t) => {
       assert.doesNotMatch(out, /TOP-SECRET/);
       assert.doesNotMatch(out, /New untracked file: ignored\.txt|never shown/);
     } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('getUntrackedSections reports an unreadable file instead of failing', async () => {
+    const { dir } = await makeTempRepo('untracked-unreadable-');
+    const locked = path.join(dir, 'locked.txt');
+    try {
+      await fs.writeFile(locked, 'cannot read me\n');
+      await fs.writeFile(path.join(dir, 'ok.txt'), 'fine\n');
+      await fs.chmod(locked, 0o000);
+      const out = await getUntrackedSections(dir);
+      assert.match(out, /=== New untracked file: locked\.txt \(could not read: EACCES; 15 bytes, mtime [\d.]+\) ===/);
+      assert.match(out, /=== New untracked file: ok\.txt \(sha256 [0-9a-f]{64}\) ===\nfine/);
+    } finally {
+      await fs.chmod(locked, 0o644).catch(() => {});
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

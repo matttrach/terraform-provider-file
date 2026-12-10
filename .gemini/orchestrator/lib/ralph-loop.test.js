@@ -1608,7 +1608,7 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
 test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
   await t.test('shows suggestions declined in one iteration to the next reviewer', async () => {
     const reviewerPrompts = [];
-    await runReviewRalphLoop({
+    const result = await runReviewRalphLoop({
       stageFn: async () => {},
       maxIterations: 3,
       captureState: async () => ({
@@ -1639,6 +1639,11 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
       reviewerPrompts[1],
       /<declined_suggestions>[\s\S]*Add a nil check[\s\S]*Declined because: The caller already rejects nil\./,
     );
+    // The final result carries the declines so the orchestrator can show them before committing
+    assert.strictEqual(result.declined.length, 1);
+    assert.strictEqual(result.declined[0].severity, 'medium');
+    assert.match(result.declined[0].text, /Add a nil check/);
+    assert.strictEqual(result.declined[0].reason, 'The caller already rejects nil.');
   });
 
   await t.test('skips implementation and completes convergence when only minor suggestions exist', async () => {

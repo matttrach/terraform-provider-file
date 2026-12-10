@@ -13,11 +13,11 @@ import { isMainModule } from './is-main-module.js';
 
 /**
  * @typedef {object} InProgressOperation
- * @property {'rebase'|'merge'|'cherry-pick'|'revert'|'bisect'} type
+ * @property {'rebase'|'am'|'merge'|'cherry-pick'|'revert'|'bisect'} type
  * @property {string} [branch] Branch being rebased.
  * @property {string} [onto] Commit the branch is being rebased onto.
- * @property {number} [step] Current rebase step.
- * @property {number} [total] Total rebase steps.
+ * @property {number} [step] Current rebase step or am patch.
+ * @property {number} [total] Total rebase steps or am patches.
  */
 
 /**
@@ -152,7 +152,7 @@ async function readTrimmed(file) {
 }
 
 /**
- * Detects a rebase, merge, cherry-pick, revert, or bisect that has stopped and is waiting.
+ * Detects a rebase, am, merge, cherry-pick, revert, or bisect that has stopped and is waiting.
  * @param {object} [params]
  * @param {import('simple-git').SimpleGit} [params.git]
  * @returns {Promise<Array<InProgressOperation>>}
@@ -167,11 +167,11 @@ export async function getInProgressOperations({ git = simpleGit() } = {}) {
     }
     // rebase-apply without head-name is an interrupted `git am`, not a rebase.
     const headName = await readTrimmed(path.join(dir, 'head-name'));
-    if (!headName) {
+    if (!headName && dirName === 'rebase-merge') {
       continue;
     }
-    const op = { type: 'rebase', branch: headName.replace(/^refs\/heads\//, '') };
-    const onto = await readTrimmed(path.join(dir, 'onto'));
+    const op = headName ? { type: 'rebase', branch: headName.replace(/^refs\/heads\//, '') } : { type: 'am' };
+    const onto = headName ? await readTrimmed(path.join(dir, 'onto')) : '';
     if (onto) {
       op.onto = onto;
     }
@@ -231,6 +231,10 @@ export function describeOperation(op) {
     const progress = op.step ? ` (step ${op.step}/${op.total})` : '';
     const onto = op.onto ? ` onto ${op.onto.slice(0, 12)}` : '';
     return `rebase of '${op.branch}'${onto}${progress}. Resolve, stage, then run rebase.js --continue (or --abort).`;
+  }
+  if (op.type === 'am') {
+    const progress = op.step ? ` (patch ${op.step}/${op.total})` : '';
+    return `am${progress}. Finish it (git am --continue or --skip) or abort it (git am --abort) before starting other history changes.`;
   }
   return `${op.type}. Finish or abort it before starting other history changes.`;
 }

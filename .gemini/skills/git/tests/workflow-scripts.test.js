@@ -199,6 +199,30 @@ test('git skill - status.js', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  await t.test('getStatus reports a stopped git am, which also uses rebase-apply', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      const patch = path.join(dir, '..', `${path.basename(dir)}.patch`);
+      await fs.writeFile(patch, runGit(dir, 'format-patch', '-1', '--stdout'));
+      try {
+        runGit(dir, 'switch', '-q', 'feature');
+        assert.throws(() => runGit(dir, 'am', patch), /patch failed|could not apply|does not apply/i);
+        const status = await getStatus({ git: simpleGit(dir) });
+        assert.deepStrictEqual(status.inProgress, [{ type: 'am', step: 1, total: 1 }]);
+        assert.match(formatStatus(status), /In progress: am \(patch 1\/1\)\. .*git am --abort/);
+      } finally {
+        await fs.rm(patch, { force: true });
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test('git skill - fetch.js', async (t) => {
@@ -629,7 +653,7 @@ test('git skill - rebase.js', async (t) => {
       runGit(dir, 'add', 'g.txt');
       await assert.rejects(
         continueRebase({ cwd: sub, skip: true }),
-        /--skip would discard staged changes to files the stopped commit does not touch: \.\.\/g\.txt/,
+        /--skip would discard staged changes to files the stopped commit does not touch: \.\.\/g\.txt[\s\S]*rebase\.js --abort, which is always safe/,
       );
       assert.strictEqual(await fs.readFile(path.join(dir, 'g.txt'), 'utf8'), 'local edit\n');
       await abortRebase({ cwd: dir });
@@ -735,6 +759,76 @@ test('git skill - rebase.js', async (t) => {
       await abortRebase({ cwd: dir });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('turns off a user rebase.updateRefs so other local branches never move', async () => {
+    const dir = await makeDivergedRepo({ conflict: false });
+    try {
+      // 'keep' points at a commit inside the rebased range, which updateRefs would rewrite
+      await commitFile(dir, 'h.txt', 'h\n', 'second feature change');
+      runGit(dir, 'branch', 'keep', 'HEAD~1');
+      const keepBefore = runGit(dir, 'rev-parse', 'keep').trim();
+      runGit(dir, 'config', 'rebase.updateRefs', 'true');
+      const result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(result.ahead, 2);
+      assert.strictEqual(runGit(dir, 'rev-parse', 'keep').trim(), keepBefore);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('an untracked file in the way of a pick gets move-it advice, then --continue works', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      // The design commit adds n.txt and a later commit removes it, so n.txt can be untracked at HEAD
+      await commitFile(dir, 'n.txt', 'tracked\n', 'feat: add design notes');
+      runGit(dir, 'rm', '-q', 'n.txt');
+      runGit(dir, 'commit', '-q', '--no-gpg-sign', '-m', 'remove notes');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'g.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+      await fs.writeFile(path.join(dir, 'n.txt'), 'local untracked\n');
+
+      let result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      assert.strictEqual(result.status, 'conflict');
+      const text = formatRebaseResult(result);
+      assert.match(text, /Untracked files are in the way[\s\S]*move or remove them, then run rebase\.js --continue/);
+      assert.doesNotMatch(text, /Signing the commit failed|--no-gpg-sign/);
+
+      await fs.rm(path.join(dir, 'n.txt'));
+      result = await continueRebase({ cwd: dir });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1', 'HEAD~1').trim(), 'feat: add design notes');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('formatRebaseResult does not read "sign" inside a commit subject as a signing failure', () => {
+    const rebase = { branch: 'feature', step: 1, total: 2 };
+    const out = formatRebaseResult({
+      status: 'conflict',
+      conflicts: [],
+      unstaged: [],
+      rebase,
+      output: 'error: could not apply abc1234... feat: add signup page',
+    });
+    assert.doesNotMatch(out, /Signing the commit failed/);
+    assert.match(out, /No conflicted files remain/);
+    for (const output of [
+      'error: cannot run gpg: No such file',
+      "error: Couldn't load public key /k.pub",
+      'error: Load key "/k": invalid format',
+    ]) {
+      assert.match(
+        formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase, output }),
+        /Signing the commit failed/,
+        output,
+      );
     }
   });
 

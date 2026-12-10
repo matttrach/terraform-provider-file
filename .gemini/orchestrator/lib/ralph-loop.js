@@ -2238,7 +2238,8 @@ export const DEFAULT_REVIEWER_INSTRUCTIONS =
  * @param {string} [options.flashModel='gemini-3.8-flash'] - Flash model for implementing suggestions
  * @param {string} [options.flashLiteModel='gemini-3.1-flash-lite'] - Flash-Lite model for tallying counts
  * @param {Object} [options.models] - Models dictionary containing { pro, flash, flash_lite }
- * @returns {Promise<{success: boolean, completed: boolean, iterations: number, reason: string, finalState: Object, validationResult: Object, history: Array<Object>}>}
+ * @returns {Promise<{success: boolean, completed: boolean, iterations: number, reason: string, finalState: Object, validationResult: Object, history: Array<Object>, declined: Array<{id: number, severity: string, text: string, reason: string}>}>}
+ *   `declined` lists every suggestion the implementer declined, so callers can show them.
  */
 export async function runReviewRalphLoop(options = {}) {
   const {
@@ -2443,7 +2444,7 @@ export async function runReviewRalphLoop(options = {}) {
 
   const requireInitialDiff = options.requireInitialDiff !== undefined ? options.requireInitialDiff : true;
 
-  return runRalphLoop({
+  const loopResult = await runRalphLoop({
     iterationRunner: reviewIterationRunner,
     validator,
     repoRoot,
@@ -2456,4 +2457,6 @@ export async function runReviewRalphLoop(options = {}) {
     ...restOptions,
     requireInitialDiff,
   });
+  // Declines are otherwise only visible in one iteration's log, so return them for the summary
+  return { ...loopResult, declined: [...declinedSoFar] };
 }

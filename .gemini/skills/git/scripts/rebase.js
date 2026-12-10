@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
-import { fetchRemote } from './fetch.js';
+import { fetchRemote, nonInteractiveEnv } from './fetch.js';
 import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName } from './push.js';
 import { getDefaultBranches, isProtectedBranch } from './rename-branch.js';
@@ -15,16 +15,18 @@ const execFileAsync = promisify(execFile);
 /**
  * Runs a history-changing git command without ever opening an editor. `git rebase --continue`
  * otherwise waits for an editor to confirm the commit message, which hangs an agent.
- * simple-git refuses to set an editor, so this goes through execFile.
+ * simple-git refuses to set an editor, so this goes through execFile. SSH runs in batch mode
+ * (as in fetch.js), so a hook or LFS download that needs a password fails instead of waiting.
  * @param {string} cwd
  * @param {Array<string>} args
  * @returns {Promise<{ok: boolean, output: string}>}
  */
 async function runNonInteractive(cwd, args) {
   try {
+    const baseEnv = await nonInteractiveEnv(simpleGit(cwd));
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
-      env: { ...process.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' },
+      env: { ...baseEnv, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' },
       maxBuffer: 16 * 1024 * 1024,
     });
     return { ok: true, output: `${stdout}${stderr}`.trim() };
@@ -236,8 +238,12 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
     throw new Error(`Unknown branch or ref '${onto}'. Run fetch.js first if it is a remote branch.`);
   }
 
-  // Rewritten commits are new commits, so sign them the same way commit.js does
+  // Rewritten commits are new commits, so sign them the same way commit.js does. A user's
+  // rebase.updateRefs=true would also move other local branches (possibly a protected one)
+  // that point into the rebased commits, so it is turned off; older git ignores the setting.
   const run = await runNonInteractive(cwd, [
+    '-c',
+    'rebase.updateRefs=false',
     'rebase',
     '--no-autostash',
     gpgSign ? '--gpg-sign' : '--no-gpg-sign',
@@ -281,7 +287,7 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
     const stagedElsewhere = await toCwdRelative(git, cwd, await getStagedFilesOutsideStoppedCommit(git));
     if (stagedElsewhere.length > 0) {
       throw new Error(
-        `--skip would discard staged changes to files the stopped commit does not touch: ${stagedElsewhere.join(', ')}. Commit them after the rebase, or unstage and revert them first.`,
+        `--skip would discard staged changes to files the stopped commit does not touch: ${stagedElsewhere.join(', ')}. Commit them after the rebase, or unstage and revert them first. (If upstream renamed the files the commit edits, git stages the edits under the new names; run rebase.js --abort, which is always safe, and rebase again.)`,
       );
     }
   }
@@ -357,7 +363,15 @@ export function formatRebaseResult(result) {
       }
       lines.push('Next: stage them with stage-files.js if they belong to this commit, or revert them,');
       lines.push('then run rebase.js --continue. Do not use --skip: it would discard these changes.');
-    } else if (/gpg failed|failed to sign|error: .*sign/i.test(result.output || '')) {
+    } else if (/untracked working tree files would be overwritten/i.test(result.output || '')) {
+      // git puts the pick back on the todo list, so --continue retries it once the files are gone
+      lines.push('Untracked files are in the way of this commit (listed in the git output below).');
+      lines.push('Next: move or remove them, then run rebase.js --continue. To give up, run rebase.js --abort.');
+    } else if (
+      /gpg failed to sign|failed to sign the data|error: (?:cannot run gpg|couldn't load public key|load key)/i.test(
+        result.output || '',
+      )
+    ) {
       // --continue keeps the signing choice, so it would fail the same way again
       lines.push('Signing the commit failed. Fix commit signing and run rebase.js --continue,');
       lines.push('or run rebase.js --abort and start again with --no-gpg-sign.');

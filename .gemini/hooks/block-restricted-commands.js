@@ -191,6 +191,16 @@ function denyMarker() {
  */
 const ASSIGNMENT_WORD = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?(\+?)=([\s\S]*)$/;
 
+/**
+ * Returns true for a word that `env` or `sudo` would take as an assignment but that is not a
+ * plain `NAME=value` shell assignment: a name that is not an identifier (`A B=1`) or an
+ * exported bash function (`BASH_FUNC_git%%=() { ...; }`), which bash imports and runs in
+ * place of the command of that name.
+ */
+function isOpaqueWrapperAssignment(word) {
+  return word.startsWith('BASH_FUNC_') || (word.indexOf('=') > 0 && !ASSIGNMENT_WORD.test(word));
+}
+
 /** Returns true for a variable whose value is executed as a command. */
 function isExecEnvName(name) {
   return EXEC_ENV_VARS.has(name) || name.startsWith('GIT_CONFIG_');
@@ -234,6 +244,10 @@ function isUnsafeAssignmentWord(token) {
  * after `read`/`printf -v` filled it, `declare -n ref=GIT_SSH_COMMAND`, `read EDITOR`,
  * `printf -v PAGER ...`, `let GIT_CONFIG_COUNT=1`.
  */
+function isExecEnvOrBuiltName(name) {
+  return name.includes('$') || isExecEnvName(name);
+}
+
 function setsExecEnvVariable(baseName, args) {
   if (!VAR_SETTING_BUILTINS.has(baseName)) {
     return false;
@@ -242,10 +256,10 @@ function setsExecEnvVariable(baseName, args) {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (arg === '-v') {
-        return isExecEnvName((args[i + 1] ?? '').replace(/\[.*$/, ''));
+        return isExecEnvOrBuiltName((args[i + 1] ?? '').replace(/\[.*$/, ''));
       }
       if (/^-v./.test(arg)) {
-        return isExecEnvName(arg.slice(2).replace(/\[.*$/, ''));
+        return isExecEnvOrBuiltName(arg.slice(2).replace(/\[.*$/, ''));
       }
       if (arg === '--' || !arg.startsWith('-')) {
         return false;
@@ -259,6 +273,10 @@ function setsExecEnvVariable(baseName, args) {
     }
     // `read PAGER[0]` sets PAGER too, so strip an array subscript first
     const name = arg.replace(/\[.*$/, '');
+    // A name built from an expansion (`export "${a}D=..."`) is only known when bash runs it.
+    if (!arg.startsWith('-') && arg.split('=')[0].includes('$')) {
+      return true;
+    }
     return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && isExecEnvName(name);
   });
 }
@@ -279,6 +297,19 @@ function isUnsafeGitConfigPair(pair) {
   }
   return !(GIT_PAGER_CONFIG_KEY.test(key) && SAFE_PAGER_VALUE.test(value));
 }
+
+/** Shells that run a -c string, a script operand, or else commands read from stdin. */
+const SHELL_BASE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'fish', 'ksh']);
+
+/** Short-option clusters that contain an interpreter's eval option, per interpreter. */
+const NON_SHELL_EVAL_CLUSTER = new Map([
+  ['perl', /^-[A-Za-z]*[eE]/],
+  ['ruby', /^-[A-Za-z]*e/],
+  ['node', /^-[A-Za-z]*[ep]/],
+  ['python', /^-[A-Za-z]*c/],
+  ['python2', /^-[A-Za-z]*c/],
+  ['python3', /^-[A-Za-z]*c/],
+]);
 
 // Matches a POSIX function definition such as `f() { ...; }`. The tokenizer drops the
 // parentheses and braces, so the body would otherwise be misread as arguments to `f`.
@@ -699,6 +730,7 @@ function extractExecutables(tokens, depth = 0) {
       });
 
       idx++;
+      const wrapperArgsStart = idx;
       /**
        * Indicates whether a command payload was successfully found and unwrapped
        * from within the current wrapper's arguments. When true, the parser can safely
@@ -708,6 +740,10 @@ function extractExecutables(tokens, depth = 0) {
       let payloadFoundInWrapper = false;
       while (idx < tokens.length) {
         const flag = tokens[idx];
+        if ((baseName === 'env' || baseName === 'sudo') && !flag.startsWith('-') && isOpaqueWrapperAssignment(flag)) {
+          executables.push(denyMarker());
+          return executables;
+        }
         if (ASSIGNMENT_WORD.test(flag)) {
           if (isUnsafeAssignmentWord(flag)) {
             executables.push(denyMarker());
@@ -745,7 +781,13 @@ function extractExecutables(tokens, depth = 0) {
         const isSuCommand = baseName === 'su' && (flag === '--command' || flag.startsWith('--command='));
         const isNonShellEval =
           isNonShellInterpreter &&
-          (flag.startsWith('-c') || flag.startsWith('-e') || flag.startsWith('--eval') || flag.startsWith('-p'));
+          (flag.startsWith('-c') ||
+            flag.startsWith('-e') ||
+            flag.startsWith('--eval') ||
+            flag.startsWith('--print') ||
+            flag.startsWith('-p') ||
+            // Short-option clusters that end in the eval option: `perl -ne`, `perl -E`, `python3 -Bc`.
+            (!flag.startsWith('--') && NON_SHELL_EVAL_CLUSTER.get(baseName)?.test(flag)));
         const isEnvSplit = baseName === 'env' && (flag.startsWith('-S') || flag.startsWith('--split-string'));
         if (Boolean(shellClusterMatch) || isNonShellEval || isEnvSplit || isSuCommand) {
           const isAttached = shellClusterMatch
@@ -913,13 +955,26 @@ function extractExecutables(tokens, depth = 0) {
       if (payloadFoundInWrapper) {
         return executables;
       }
+      // `echo 'rm -rf x' | bash` or `bash -s`: the shell reads its commands from stdin, which
+      // cannot be analysed. A script operand (`bash script.sh`) is analysed as the executable.
+      if (
+        SHELL_BASE_NAMES.has(baseName) &&
+        (idx >= tokens.length || tokens.slice(wrapperArgsStart, idx).some((t) => /^-[A-Za-z]*s/.test(t) || t === '-'))
+      ) {
+        executables.push(denyMarker());
+        return executables;
+      }
       continue; // Continue unwrapping outer shell wrapper
     }
 
     if (/\s/.test(token)) {
-      const subTokens = tokenize(token);
-      if (subTokens.length > 0) {
-        executables.push(...extractExecutables(subTokens, depth + 1));
+      // Wrappers that run their arguments through a shell (`watch 'a; rm -rf x'`) join them with
+      // spaces, so this word and the ones after it are parsed as shell statements.
+      const payloadStmts = splitStatements([token, ...tokens.slice(idx + 1)].join(' '));
+      if (payloadStmts.length > 0) {
+        for (const stmt of payloadStmts) {
+          executables.push(...parseStatement(stmt, depth + 1));
+        }
         break;
       }
     }
@@ -1220,7 +1275,12 @@ function isStatementMutatingGit(statement) {
         if (firstNonFlag && MUTATING_REMOTE_SUBCOMMANDS.has(firstNonFlag.toLowerCase())) {
           return true;
         }
-      } else if (subCmd.includes('$') || MUTATING_GIT_SUBCOMMANDS.has(subCmd)) {
+      } else if (
+        subCmd.includes('$') ||
+        MUTATING_GIT_SUBCOMMANDS.has(subCmd) ||
+        // Every credential helper (credential-osxkeychain, credential-netrc, ...) can print a token.
+        subCmd.startsWith('credential')
+      ) {
         return true;
       }
 
@@ -1542,6 +1602,13 @@ function evaluateRules(tool_name, tool_input) {
     globTargets.push(...tool_input.paths.filter((entry) => typeof entry === 'string'));
   } else if (typeof tool_input?.paths === 'string') {
     globTargets.push(tool_input.paths);
+  }
+  // A pattern is matched inside dir_path, so `.gemini` + `hooks/*.js` is checked as `.gemini/hooks/*.js`.
+  for (const base of [tool_input?.dir_path, tool_input?.path]) {
+    if (typeof base === 'string' && base) {
+      const relativeTargets = globTargets.filter((pattern) => !pattern.startsWith('/'));
+      globTargets.push(...relativeTargets.map((pattern) => path.posix.join(base.replace(/\\/g, '/'), pattern)));
+    }
   }
   for (const pattern of globTargets) {
     const canonicalPattern = path.posix.normalize(pattern.replace(/\\/g, '/').toLowerCase());

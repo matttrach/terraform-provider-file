@@ -2903,6 +2903,37 @@ test('github-pr skill - createPR unit tests', async (t) => {
     assert.strictEqual(capturedPayload.draft, false);
   });
 
+  await t.test('uses a fork tracking remote for the head owner when origin is the base repository', async () => {
+    // gh repo fork layout: origin is the base repository and the branch tracks the fork remote
+    const config = { 'branch.feat.remote': 'myfork' };
+    const urls = { origin: 'https://github.com/rancher/repo.git', myfork: 'git@github.com:me/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args[0] === 'config') {
+        if (config[args[2]] === undefined) {
+          throw new Error('unset');
+        }
+        return { stdout: `${config[args[2]]}\n` };
+      }
+      if (cmd === 'git' && args[0] === 'remote' && args[1] === 'get-url' && urls[args.at(-1)]) {
+        return { stdout: `${urls[args.at(-1)]}\n` };
+      }
+      throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+    });
+    let head = null;
+    const octokit = {
+      rest: {
+        pulls: {
+          create: async (payload) => {
+            head = payload.head;
+            return { data: { number: 1, title: payload.title, html_url: 'u', draft: false, base: {}, head: {} } };
+          },
+        },
+      },
+    };
+    await createPR({ octokit, owner: 'rancher', repo: 'repo', title: 'feat: x', head: 'feat' });
+    assert.strictEqual(head, 'me:feat');
+  });
+
   await t.test('preserves head when already scoped with a colon', async () => {
     let capturedPayload = null;
     const mockOctokit = {
@@ -3653,7 +3684,7 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
     });
     assert.match(out, /=== Pull Request #42: Add widgets ===/);
     assert.match(out, /State: {5}OPEN/);
-    assert.match(out, /Branch: {4}alice:feature -> main/);
+    assert.match(out, /Branch: {4}feature -> main \(from alice\)\n/);
     assert.match(out, /Labels: {4}bug, docs/);
     assert.match(out, /Reviewers: carol, team:core \(requested\)/);
     assert.match(out, /Mergeable: yes \[clean\]/);
@@ -3793,6 +3824,41 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
     assert.strictEqual(open.mergeCommitSha, null, 'open PRs expose a test merge commit, not a real one');
     assert.strictEqual(open.mergedBy, null);
     assert.doesNotMatch(formatPR(basePR), /Merged:/);
+  });
+
+  await t.test('formatPR shows the plain head branch and names a fork owner only for forks', () => {
+    const sameRepo = {
+      ...basePR,
+      head: { label: 'o:feature', ref: 'feature' },
+      base: { ref: 'main', label: 'o:main' },
+    };
+    assert.match(formatPR(sameRepo), /Branch: {4}feature -> main\n/);
+    const viaRepoOwner = { ...basePR, base: { ref: 'main', repo: { owner: { login: 'ALICE' } } } };
+    assert.match(formatPR(viaRepoOwner), /Branch: {4}feature -> main\n/);
+    assert.match(formatPR(basePR), /Branch: {4}feature -> main \(from alice\)/);
+  });
+
+  await t.test('runCli rejects -R without an explicit PR target', async () => {
+    const errors = [];
+    const deps = {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => {
+        throw new Error('should not reach the API');
+      },
+      log: () => {},
+      error: (m) => errors.push(m),
+    };
+    for (const args of [
+      ['-R', 'x/y'],
+      ['--repo=x/y', 'current'],
+      ['HEAD', '-R', 'x/y'],
+    ]) {
+      assert.strictEqual((await runCli(args, deps)).exitCode, 1, args.join(' '));
+    }
+    assert.strictEqual(errors.length, 3);
+    for (const e of errors) {
+      assert.match(e, /Pass a PR number, URL, or branch with -R/);
+    }
   });
 
   await t.test('runCli uses --repo and the repository of a PR URL without workspace detection', async () => {

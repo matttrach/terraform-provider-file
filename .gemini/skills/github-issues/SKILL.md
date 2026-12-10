@@ -122,7 +122,7 @@ Projects are always read with the `gh` CLI login: the scripts run `gh auth token
 
 ### 5. Read-only GraphQL Queries
 
-When no script above covers the data you need, run the query with `graphql_query.js` instead of `gh api graphql`. Its `-f`/`-F` flags work like `gh api graphql` for plain values and `key[]=value` lists, so most commands carry over as they are. Nested `key[sub]=value` fields are not supported; pass the object as JSON instead (`-F input='{"first":5}'`):
+When no script above covers the data you need, run the query with `graphql_query.js` instead of `gh api graphql`. Its `-f`/`-F` flags work like `gh api graphql` for plain values, `key[]=value` lists, and the `{owner}`, `{repo}`, and `{branch}` placeholders in `-F` values, so most commands carry over as they are. Nested `key[sub]=value` fields are not supported; pass the object as JSON instead (`-F input='{"first":5}'`):
 
 | Instead of                                          | Use                                                      |
 | --------------------------------------------------- | -------------------------------------------------------- |

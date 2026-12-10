@@ -573,6 +573,24 @@ test('git skill - search_commits --show-matches', async (t) => {
     }
   });
 
+  await t.test('real repository: file names and lines survive diff.noprefix and a textconv driver', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, '.gitattributes', '*.txt diff=broken\n', 'chore: attributes');
+      await commitFile(dir, 'f.txt', 'a needle\n', 'feat: needle');
+      runGit(dir, 'config', 'diff.noprefix', 'true');
+      // A failing textconv driver would make git log -p exit non-zero.
+      runGit(dir, 'config', 'diff.broken.textconv', 'false');
+      const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'needle', showMatches: true, context: 0 });
+      assert.deepStrictEqual(
+        commits.map((c) => [c.subject, c.matches.map((m) => [m.file, m.groups.flat().map((l) => l.text)])]),
+        [['feat: needle', [['f.txt', ['a needle']]]]],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('real repository: matches after a blank context line survive diff.suppressBlankEmpty', async () => {
     const dir = await makeRepo();
     try {
