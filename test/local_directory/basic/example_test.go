@@ -10,6 +10,7 @@ import (
 	util "github.com/rancher/terraform-provider-file/test"
 )
 
+// product-map: file_local_directory create
 func TestLocalDirectoryExample(t *testing.T) {
 	t.Parallel()
 

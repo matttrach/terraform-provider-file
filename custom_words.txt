@@ -101,6 +101,7 @@ pkgs
 planmodifier
 popd
 providerserver
+productmap
 PRRT
 pushd
 quotepath

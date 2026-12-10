@@ -16,6 +16,8 @@ This project uses **Go (1.26+)** and **Terratest**. Tests are classified by size
 
 The [`test-size` rulecheck rule](../tools/rulecheck/README.md) enforces the taxonomy: untagged tests may not import `os/exec`, `net`, `net/http` or terratest, or call filesystem functions such as `os.WriteFile` and `t.TempDir()`. Every test under `test/` must also declare a tier tag. Medium tests count toward the `no-untested-code` coverage rule, which runs `go test -tags=medium`.
 
+The [product map](../product-map/MATRIX.md) records which lifecycle permutations (create, targeted apply, taint, drift, import, targeted and full destroy, and each attribute's update or replace) and which user workflows the tests cover. When a test exercises one, it says so with a `// product-map: <subject> <permutation>...` comment above the step. `make productmap-check` fails when a permutation or workflow has no such test. See [tools/productmap/README.md](../tools/productmap/README.md).
+
 ---
 
 ## 2. Local Testing & Dev Overrides

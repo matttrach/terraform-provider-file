@@ -1,0 +1,71 @@
+{
+  "provider": "registry.terraform.io/rancher/file",
+  "resources": {
+    "file_local": {
+      "attributes": {
+        "contents": ["required", "sensitive"],
+        "directory": ["optional", "computed"],
+        "hmac_secret_key": ["optional", "computed", "sensitive"],
+        "id": ["optional", "computed"],
+        "name": ["required"],
+        "permissions": ["optional", "computed"],
+        "protected": ["optional", "computed"]
+      }
+    },
+    "file_local_directory": {
+      "attributes": {
+        "created": ["computed"],
+        "id": ["computed"],
+        "path": ["required"],
+        "permissions": ["optional", "computed"]
+      }
+    },
+    "file_local_snapshot": {
+      "attributes": {
+        "compress": ["optional", "computed"],
+        "directory": ["optional", "computed"],
+        "id": ["computed"],
+        "name": ["required"],
+        "snapshot": ["computed", "sensitive"],
+        "update_trigger": ["required"]
+      }
+    }
+  },
+  "dataSources": {
+    "file_local": {
+      "attributes": {
+        "contents": ["computed", "sensitive"],
+        "directory": ["optional", "computed"],
+        "hmac_secret_key": ["optional", "computed", "sensitive"],
+        "id": ["computed"],
+        "name": ["required"],
+        "permissions": ["computed"]
+      }
+    },
+    "file_local_directory": {
+      "attributes": {
+        "files": ["computed", "nested"],
+        "files.is_directory": ["computed"],
+        "files.last_modified": ["computed"],
+        "files.name": ["computed"],
+        "files.permissions": ["computed"],
+        "files.size": ["computed"],
+        "id": ["computed"],
+        "path": ["required"],
+        "permissions": ["computed"]
+      }
+    },
+    "file_local_snapshot": {
+      "attributes": {
+        "contents": ["required", "sensitive"],
+        "data": ["computed", "sensitive"],
+        "decompress": ["optional", "computed"],
+        "id": ["computed"]
+      }
+    }
+  },
+  "ephemeralResources": {},
+  "listResources": {},
+  "actions": {},
+  "functions": {}
+}

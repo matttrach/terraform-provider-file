@@ -11,6 +11,7 @@ import (
 	util "github.com/rancher/terraform-provider-file/test"
 )
 
+// product-map: workflow.local-directory-basic
 func TestLocalDirectoryBasic(t *testing.T) {
 	t.Parallel()
 

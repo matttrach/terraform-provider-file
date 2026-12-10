@@ -119,6 +119,8 @@ run_rule_checks() {
   ensure_node_dependencies
   echo "==> Running static rule checks..."
   make rulecheck
+  echo "==> Checking the product map..."
+  make productmap-check
 }
 
 run_all_tests() {
@@ -142,7 +144,7 @@ Modes:
   acc-relay         Run AWS Test Relay acceptance tests
   workflow-scripts  Run workflow script unit tests
   agent-scripts     Run agent script unit tests
-  rulecheck         Run static rule checks (tools/rulecheck) against the baseline
+  rulecheck         Run static rule checks (tools/rulecheck) against the baseline, then the product map check
   all               Run all compile, unit, and script tests
 
 Default mode is 'unit'.

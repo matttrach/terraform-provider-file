@@ -68,6 +68,7 @@ func TestLifecycleDirectory(t *testing.T) {
 	all := []string{"file_local_directory.a", "file_local_directory.nested", "file_local_directory.listed", "file_local.inside", "data.file_local_directory.listed"}
 
 	ws.Steps(
+		// product-map: file_local_directory targeted-apply
 		lifecycle.Step{Name: "targeted apply creates only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, nested, listed))
 			w.Apply("-target=file_local_directory.a")
@@ -75,6 +76,8 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireDir("a", 0o700)
 			w.RequireAbsent("x", "listed")
 		}},
+		// product-map: file_local_directory create
+		// product-map: data.file_local_directory read
 		lifecycle.Step{Name: "full apply creates the rest", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Apply()
 			w.RequireState(all...)
@@ -87,15 +90,18 @@ func TestLifecycleDirectory(t *testing.T) {
 				t.Errorf("data source files = %q, want %q", got, "inside.txt")
 			}
 		}},
+		// product-map: file_local_directory replan
 		lifecycle.Step{Name: "re-plan is empty", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_directory forced-replace
 		lifecycle.Step{Name: "replace recreates the directory", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RequireAction(t, w.Plan("-replace=file_local_directory.a"), "file_local_directory.a", lifecycle.ActionReplace)
 			w.Apply("-replace=file_local_directory.a")
 			w.RequireDir("a", 0o700)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_directory update:permissions
 		lifecycle.Step{Name: "permissions change updates in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			a.permissions = "0755"
 			w.Config(config(a, nested, listed))
@@ -104,6 +110,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireDir("a", 0o755)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_directory replace:path
 		lifecycle.Step{Name: "path change replaces the directory and removes what it created", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			nested.path = "q/r"
 			w.Config(config(a, nested, listed))
@@ -113,6 +120,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireDir("q/r", 0o750)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_directory drift
 		lifecycle.Step{Name: "permissions drift is restored", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Chmod("a", 0o700)
 			lifecycle.RequireAction(t, w.Plan(), "file_local_directory.a", lifecycle.ActionUpdate)
@@ -120,6 +128,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireDir("a", 0o755)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_directory drift
 		lifecycle.Step{Name: "deleted directory drift is recreated", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Remove("a")
 			lifecycle.RequireAction(t, w.Plan(), "file_local_directory.a", lifecycle.ActionCreate)
@@ -127,12 +136,14 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireDir("a", 0o755)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_directory targeted-destroy
 		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Destroy("-target=file_local_directory.nested")
 			w.RequireState("file_local_directory.a", "file_local_directory.listed", "file_local.inside", "data.file_local_directory.listed")
 			w.RequireAbsent("q")
 			w.RequireDir("a", 0o755)
 		}},
+		// product-map: file_local_directory import known-defect
 		lifecycle.Step{Name: "cli import adopts an existing directory", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("q") })
 			w.Mkdir("q/r", 0o750)
@@ -141,6 +152,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireNoChanges()
 			w.Destroy("-target=file_local_directory.nested")
 		}},
+		// product-map: file_local_directory import known-defect
 		lifecycle.Step{Name: "import block adopts an existing directory", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("q") })
 			w.Mkdir("q/r", 0o750)
@@ -163,6 +175,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireDir("existing", 0o700)
 			w.Remove("existing")
 		}},
+		// product-map: file_local_directory destroy
 		lifecycle.Step{Name: "full destroy removes everything", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, nested, listed))
 			w.Destroy()

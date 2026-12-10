@@ -11,10 +11,11 @@ import (
 
 const importDefect = "file_local_snapshot ImportState passes only the id through and Read is a no-op, so the imported resource has no directory and the next plan replaces it; import ID format pending maintainer decision"
 
-// settings are the knobs the lifecycle steps turn.
+// settings are the knobs the lifecycle steps turn. plainDir is an HCL
+// expression.
 type settings struct {
-	source, plainTrigger, compressedTrigger, plainName string
-	plainCompress                                      bool
+	source, plainTrigger, compressedTrigger, plainName, plainDir string
+	plainCompress                                                bool
 }
 
 // config manages two source files, an uncompressed and a compressed
@@ -34,7 +35,7 @@ resource "file_local" "other" {
 }
 
 resource "file_local_snapshot" "plain" {
-  directory      = local.dir
+  directory      = %[6]s
   name           = %[3]q
   update_trigger = %[2]q
   compress       = %[4]t
@@ -68,7 +69,7 @@ output "compressed" {
   value     = data.file_local_snapshot.compressed.data
   sensitive = true
 }
-`, s.source, s.plainTrigger, s.plainName, s.plainCompress, s.compressedTrigger)
+`, s.source, s.plainTrigger, s.plainName, s.plainCompress, s.compressedTrigger, s.plainDir)
 }
 
 func requireSnapshots(t *testing.T, w *lifecycle.Workspace, plain, compressed string) {
@@ -92,26 +93,31 @@ func TestLifecycleSnapshot(t *testing.T) {
 	t.Parallel()
 	ws := lifecycle.New(t)
 
-	s := settings{source: "version one", plainTrigger: "t1", compressedTrigger: "t1", plainName: "source.txt"}
+	s := settings{source: "version one", plainTrigger: "t1", compressedTrigger: "t1", plainName: "source.txt", plainDir: "local.dir"}
 	all := []string{
 		"file_local.source", "file_local.other", "file_local_snapshot.plain", "file_local_snapshot.compressed",
 		"data.file_local_snapshot.plain", "data.file_local_snapshot.compressed",
 	}
 
 	ws.Steps(
+		// product-map: file_local_snapshot targeted-apply
 		lifecycle.Step{Name: "targeted apply creates the target and its dependencies", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(s))
 			w.Apply("-target=file_local_snapshot.plain")
 			w.RequireState("file_local.source", "file_local.other", "file_local_snapshot.plain")
 		}},
+		// product-map: file_local_snapshot create
+		// product-map: data.file_local_snapshot read
 		lifecycle.Step{Name: "full apply creates the rest", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Apply()
 			w.RequireState(all...)
 			requireSnapshots(t, w, "version one", "version one")
 		}},
+		// product-map: file_local_snapshot replan
 		lifecycle.Step{Name: "re-plan is empty", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot drift
 		lifecycle.Step{Name: "source change keeps the snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s.source = "version two"
 			w.Config(config(s))
@@ -124,6 +130,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "version one", "version one")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot update:update_trigger
 		lifecycle.Step{Name: "trigger change refreshes the snapshot in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s.plainTrigger = "t2"
 			w.Config(config(s))
@@ -134,6 +141,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "version two", "version one")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot update:update_trigger
 		lifecycle.Step{Name: "trigger change refreshes a compressed snapshot in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s.compressedTrigger = "t2"
 			w.Config(config(s))
@@ -144,6 +152,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "version two", "version two")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot forced-replace
 		lifecycle.Step{Name: "replace takes a fresh snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s.source = "version three"
 			w.Config(config(s))
@@ -153,6 +162,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "version three", "version two")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot replace:compress
 		lifecycle.Step{Name: "compress change replaces the snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s.plainCompress = true
 			w.Config(config(s))
@@ -161,6 +171,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "version three", "version two")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot replace:name
 		lifecycle.Step{Name: "name change replaces the snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s.plainName = "other.txt"
 			w.Config(config(s))
@@ -169,6 +180,19 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "other", "version two")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot replace:directory
+		lifecycle.Step{Name: "directory change replaces the snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			w.Mkdir("sub", 0o755)
+			w.WriteFile("sub/other.txt", "other in sub", 0o600)
+			s.plainDir = `"${local.dir}/sub"`
+			w.Config(config(s))
+			lifecycle.RequireAction(t, w.Plan(), "file_local_snapshot.plain", lifecycle.ActionReplace)
+			w.Apply()
+			requireSnapshots(t, w, "other in sub", "version two")
+			w.RequireAbsent("sub/encoded_other.txt", "sub/compressed_other.txt")
+			w.RequireNoChanges()
+		}},
+		// product-map: file_local_snapshot drift
 		lifecycle.Step{Name: "deleting the source keeps the snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Remove("source.txt")
 			plan := w.Plan()
@@ -176,9 +200,10 @@ func TestLifecycleSnapshot(t *testing.T) {
 			lifecycle.RequireAction(t, plan, "file_local_snapshot.compressed", lifecycle.ActionNoOp)
 			w.Apply()
 			w.RequireFile("source.txt", "version three", 0o600)
-			requireSnapshots(t, w, "other", "version two")
+			requireSnapshots(t, w, "other in sub", "version two")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot targeted-destroy
 		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Destroy("-target=file_local_snapshot.compressed")
 			// Terraform keeps a dependent data source's last result in state after a targeted destroy.
@@ -188,6 +213,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 		// The CLI import command cannot be used here: it evaluates the data
 		// source that reads the not-yet-imported snapshot and fails before
 		// reaching the provider. An import block defers that read.
+		// product-map: file_local_snapshot import known-defect
 		lifecycle.Step{Name: "import block adopts an existing snapshot", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(s) + `
 import {
@@ -197,9 +223,10 @@ import {
 `)
 			lifecycle.RequireAction(t, w.Plan(), "file_local_snapshot.compressed", lifecycle.ActionNoOp)
 			w.Apply()
-			requireSnapshots(t, w, "other", "version three")
+			requireSnapshots(t, w, "other in sub", "version three")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local_snapshot destroy
 		lifecycle.Step{Name: "full destroy removes everything", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(s))
 			w.Destroy()
@@ -216,7 +243,7 @@ const concurrentDefect = "file_local_snapshot Update stages compressed_<name> an
 func TestLifecycleSnapshotConcurrentRefresh(t *testing.T) {
 	t.Parallel()
 	ws := lifecycle.New(t)
-	s := settings{source: "version one", plainTrigger: "t1", compressedTrigger: "t1", plainName: "source.txt"}
+	s := settings{source: "version one", plainTrigger: "t1", compressedTrigger: "t1", plainName: "source.txt", plainDir: "local.dir"}
 
 	ws.Steps(
 		lifecycle.Step{Name: "apply", Run: func(t *testing.T, w *lifecycle.Workspace) {
@@ -225,6 +252,7 @@ func TestLifecycleSnapshotConcurrentRefresh(t *testing.T) {
 			requireSnapshots(t, w, "version one", "version one")
 		}},
 		// The collision is a race, so several rounds make it reproduce reliably.
+		// product-map: file_local_snapshot update:update_trigger known-defect
 		lifecycle.Step{Name: "refreshing both snapshots at once", KnownDefect: concurrentDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s := s
 			for round := 2; round <= 6; round++ {

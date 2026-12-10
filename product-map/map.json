@@ -1,0 +1,113 @@
+{
+  "provider": { "source": "rancher/file", "directory": "bin" },
+  "surface": "surface.json",
+  "matrix": "MATRIX.md",
+  "tests": { "include": ["test/**/*_test.go"], "exclude": ["test/data/**"] },
+  "resources": {
+    "file_local": {
+      "description": "Writes a file to the local filesystem and keeps its contents, location and mode in step with the configuration. A protected file must carry an id that matches the HMAC of its contents.",
+      "attributes": {
+        "contents": "update",
+        "directory": "update",
+        "hmac_secret_key": "replace",
+        "id": "update",
+        "name": "update",
+        "permissions": "update",
+        "protected": "replace"
+      }
+    },
+    "file_local_directory": {
+      "description": "Creates a directory and any missing parents, and on destroy removes only the directories it created.",
+      "attributes": {
+        "created": "computed",
+        "id": "computed",
+        "path": "replace",
+        "permissions": "update"
+      }
+    },
+    "file_local_snapshot": {
+      "description": "Captures a file's contents into state, optionally compressed, and refreshes the capture only when update_trigger changes.",
+      "attributes": {
+        "compress": "replace",
+        "directory": "replace",
+        "id": "computed",
+        "name": "replace",
+        "snapshot": "computed",
+        "update_trigger": "update"
+      }
+    }
+  },
+  "dataSources": {
+    "file_local": {
+      "description": "Reads a local file's contents and mode.",
+      "attributes": {
+        "contents": "output",
+        "directory": "input",
+        "hmac_secret_key": "input",
+        "id": "output",
+        "name": "input",
+        "permissions": "output"
+      }
+    },
+    "file_local_directory": {
+      "description": "Lists a directory's files and reports its mode.",
+      "attributes": {
+        "files": "output",
+        "files.is_directory": "output",
+        "files.last_modified": "output",
+        "files.name": "output",
+        "files.permissions": "output",
+        "files.size": "output",
+        "id": "output",
+        "path": "input",
+        "permissions": "output"
+      }
+    },
+    "file_local_snapshot": {
+      "description": "Decodes, and optionally decompresses, a snapshot taken by the file_local_snapshot resource.",
+      "attributes": {
+        "contents": "input",
+        "data": "output",
+        "decompress": "input",
+        "id": "output"
+      }
+    }
+  },
+  "workflows": {
+    "local-basic": {
+      "description": "Write a file with only the required arguments and read it back (examples/use-cases/local_basic).",
+      "tier": "medium",
+      "uses": ["file_local", "data.file_local"]
+    },
+    "local-protected": {
+      "description": "Manage a protected file whose id is the HMAC of its contents, with the key in configuration or in TF_FILE_HMAC_SECRET_KEY, and read it back (examples/use-cases/local_protected).",
+      "tier": "medium",
+      "uses": ["file_local", "data.file_local"]
+    },
+    "local-directory-basic": {
+      "description": "Create a directory tree and list it (examples/use-cases/local_directory_basic).",
+      "tier": "medium",
+      "uses": ["file_local_directory", "data.file_local_directory"]
+    },
+    "local-directory-advanced": {
+      "description": "Create a directory, fill it with files, record its listing in a file and snapshot that record (examples/use-cases/local_directory_advanced).",
+      "tier": "medium",
+      "uses": ["file_local_directory", "file_local", "data.file_local_directory", "file_local_snapshot"]
+    },
+    "local-snapshot-basic": {
+      "description": "Snapshot a file that changes on every apply and refresh the snapshot only on demand (examples/use-cases/local_snapshot_basic).",
+      "tier": "medium",
+      "uses": ["file_local", "file_local_snapshot"]
+    },
+    "local-snapshot-compressed": {
+      "description": "Keep a compressed snapshot and decompress it through the data source (examples/use-cases/local_snapshot_compressed).",
+      "tier": "medium",
+      "uses": ["file_local", "file_local_snapshot", "data.file_local_snapshot"]
+    },
+    "local-snapshot-multiple": {
+      "description": "Keep several snapshots of the same file side by side (examples/use-cases/local_snapshot_multiple).",
+      "tier": "medium",
+      "uses": ["file_local", "file_local_snapshot"]
+    }
+  }
+}

@@ -73,6 +73,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 	p := fileLocal{label: "protected", dir: "local.dir", name: "protected.txt", contents: "secret", extra: protectedExtra("key-one", "secret")}
 
 	ws.Steps(
+		// product-map: file_local targeted-apply
 		lifecycle.Step{Name: "targeted apply creates only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, b, p))
 			w.Apply("-target=file_local.a")
@@ -80,6 +81,8 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("a.txt", "alpha", 0o600)
 			w.RequireAbsent("b.txt", "protected.txt")
 		}},
+		// product-map: file_local create
+		// product-map: data.file_local read
 		lifecycle.Step{Name: "full apply creates the rest", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Apply()
 			w.RequireState("file_local.a", "file_local.b", "file_local.protected", "data.file_local.a")
@@ -90,15 +93,18 @@ func TestLifecycleFileLocal(t *testing.T) {
 				t.Errorf("data source contents = %q, want %q", got, "alpha")
 			}
 		}},
+		// product-map: file_local replan
 		lifecycle.Step{Name: "re-plan is empty", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local forced-replace
 		lifecycle.Step{Name: "replace recreates the file", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RequireAction(t, w.Plan("-replace=file_local.b"), "file_local.b", lifecycle.ActionReplace)
 			w.Apply("-replace=file_local.b")
 			w.RequireFile("b.txt", "bravo", 0o640)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local update:contents
 		lifecycle.Step{Name: "contents change updates in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			a.contents = "alpha two"
 			w.Config(config(a, b, p))
@@ -110,6 +116,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			}
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local update:name
 		lifecycle.Step{Name: "rename moves the file in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			a.name = "a-renamed.txt"
 			w.Config(config(a, b, p))
@@ -119,6 +126,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local update:directory
 		lifecycle.Step{Name: "directory change moves the file in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Mkdir("sub", 0o755)
 			b.dir = `"${local.dir}/sub"`
@@ -129,6 +137,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("sub/b.txt", "bravo", 0o640)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local update:permissions known-defect
 		lifecycle.Step{Name: "permissions change updates in place", KnownDefect: modeDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			// Work on a copy so a failure here does not leak into later steps.
 			b := b
@@ -149,6 +158,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("protected.txt", "secret", 0o600)
 			w.Config(config(a, b, p))
 		}},
+		// product-map: file_local update:id
 		lifecycle.Step{Name: "protected contents change with a matching id updates in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			p.contents = "secret two"
 			p.extra = protectedExtra("key-one", "secret two")
@@ -158,6 +168,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("protected.txt", "secret two", 0o600)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local replace:hmac_secret_key
 		lifecycle.Step{Name: "hmac key rotation replaces the file", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			p.extra = protectedExtra("key-two", p.contents)
 			w.Config(config(a, b, p))
@@ -166,6 +177,16 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("protected.txt", "secret two", 0o600)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local replace:protected
+		lifecycle.Step{Name: "unprotecting a protected file replaces it", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			p.extra = ""
+			w.Config(config(a, b, p))
+			lifecycle.RequireAction(t, w.Plan(), "file_local.protected", lifecycle.ActionReplace)
+			w.Apply()
+			w.RequireFile("protected.txt", "secret two", 0o600)
+			w.RequireNoChanges()
+		}},
+		// product-map: file_local drift
 		lifecycle.Step{Name: "edited contents drift is restored", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.WriteFile("a-renamed.txt", "tampered", 0o600)
 			lifecycle.RequireAction(t, w.Plan(), "file_local.a", lifecycle.ActionUpdate)
@@ -173,6 +194,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local drift
 		lifecycle.Step{Name: "deleted file drift is recreated", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Remove("a-renamed.txt")
 			lifecycle.RequireAction(t, w.Plan(), "file_local.a", lifecycle.ActionCreate)
@@ -180,6 +202,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local drift known-defect
 		lifecycle.Step{Name: "permissions drift is restored", KnownDefect: modeDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Chmod("a-renamed.txt", 0o600) })
 			w.Chmod("a-renamed.txt", 0o644)
@@ -188,12 +211,14 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local targeted-destroy
 		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Destroy("-target=file_local.b")
 			w.RequireState("file_local.a", "file_local.protected", "data.file_local.a")
 			w.RequireAbsent("sub/b.txt")
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 		}},
+		// product-map: file_local import known-defect
 		lifecycle.Step{Name: "cli import adopts an existing file", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("sub/b.txt") })
 			w.WriteFile("sub/b.txt", b.contents, 0o640)
@@ -202,6 +227,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireNoChanges()
 			w.Destroy("-target=file_local.b")
 		}},
+		// product-map: file_local import known-defect
 		lifecycle.Step{Name: "import block adopts an existing file", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("sub/b.txt") })
 			w.WriteFile("sub/b.txt", b.contents, 0o640)
@@ -211,6 +237,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireState("file_local.a", "file_local.b", "file_local.protected", "data.file_local.a")
 			w.RequireNoChanges()
 		}},
+		// product-map: file_local destroy
 		lifecycle.Step{Name: "full destroy removes everything", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, b, p))
 			w.Destroy()

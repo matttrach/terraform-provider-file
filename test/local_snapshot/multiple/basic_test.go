@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// product-map: workflow.local-snapshot-multiple
 func TestSnapshotMultipleBasic(t *testing.T) {
 	t.Parallel()
 

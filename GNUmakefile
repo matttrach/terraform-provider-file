@@ -101,4 +101,14 @@ rulecheck-baseline:
 rulecheck-selftest:
 	node --test "tools/rulecheck/tests/**/*.test.js"
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest
+# Regenerates the product map's surface (from the built provider's schema) and coverage matrix.
+productmap: build
+	node tools/productmap/cli.js surface
+	node tools/productmap/cli.js matrix
+
+# Fails if the committed surface or matrix is stale, or the map has findings (tools/productmap/README.md).
+productmap-check: build
+	node tools/productmap/cli.js surface --check
+	node tools/productmap/cli.js check
+
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check

@@ -10,6 +10,7 @@ import (
 	util "github.com/rancher/terraform-provider-file/test"
 )
 
+// product-map: workflow.local-protected
 func TestProtectedProtects(t *testing.T) {
 	t.Parallel()
 	id := util.GetID()
