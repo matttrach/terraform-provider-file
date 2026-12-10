@@ -1104,6 +1104,9 @@ function tokenize(statement) {
         tokens.push(STDIN_REDIRECT);
         continue;
       }
+      // \s is wider than bash's word separators (space, tab, newline): it also splits on \r, \v, \f,
+      // and NBSP. normalizeShellSource has already applied bash's rules, so the extra splits only
+      // produce more words to check, which fails safe.
       if (/\s/.test(char) || char === '(' || char === ')' || char === '>' || char === '{' || char === '}') {
         if (current) {
           tokens.push(current);
@@ -1824,9 +1827,14 @@ function isStatementMutatingGit(statement) {
 
       if (subCmd === 'config') {
         const subArgs = args.slice(subCmdIdx + 1);
-        const isQuery = subArgs.some(
-          (a) => a === '-l' || a === '--list' || a === '--get' || a === '--get-all' || a === '--get-regexp',
-        );
+        // `git config get` and `git config list` are the git 2.46+ spellings of --get and --list.
+        // Older git reads `get`/`list` as a key without a section and fails without writing.
+        const isQuery =
+          subArgs[0] === 'get' ||
+          subArgs[0] === 'list' ||
+          subArgs.some(
+            (a) => a === '-l' || a === '--list' || a === '--get' || a === '--get-all' || a === '--get-regexp',
+          );
         if (!isQuery) {
           return true;
         }
@@ -1841,7 +1849,7 @@ function isStatementMutatingGit(statement) {
         }
       } else if (
         subCmd.includes('$') ||
-        MUTATING_GIT_SUBCOMMANDS.has(subCmd) ||
+        (MUTATING_GIT_SUBCOMMANDS.has(subCmd) && !isReadOnlyGitForm(subCmd, subCmdArgs)) ||
         // Every credential helper (credential-osxkeychain, credential-netrc, ...) can print a token.
         subCmd.startsWith('credential')
       ) {
@@ -1930,7 +1938,8 @@ function isStatementMutatingGit(statement) {
         ) {
           return true;
         }
-        const isList = subArgs.some((a) => a === '-l' || a === '--list');
+        // These filters put `git tag` in list mode, where every positional is a pattern, not a new tag.
+        const isList = subArgs.some((a) => a === '-l' || a === '--list' || TAG_LIST_FILTERS.has(a.split('=')[0]));
         if (!isList && subArgs.some((a) => !a.startsWith('-'))) {
           return true;
         }
@@ -1938,6 +1947,22 @@ function isStatementMutatingGit(statement) {
     }
   }
   return false;
+}
+
+const TAG_LIST_FILTERS = new Set(['--contains', '--no-contains', '--merged', '--no-merged', '--points-at']);
+
+/**
+ * Reports whether a mutating git subcommand is used only in a read-only form.
+ * The sub-verb must be the first argument: `git stash -p list` is a push that stashes `list`.
+ * @param {string} subCmd - The git subcommand
+ * @param {Array<string>} subArgs - The arguments after the subcommand
+ * @returns {boolean} True for `git stash list|show` and `git worktree list`
+ */
+function isReadOnlyGitForm(subCmd, subArgs) {
+  if (subCmd === 'stash') {
+    return subArgs[0] === 'list' || subArgs[0] === 'show';
+  }
+  return subCmd === 'worktree' && subArgs[0] === 'list';
 }
 
 function isPathBlacklisted(target) {

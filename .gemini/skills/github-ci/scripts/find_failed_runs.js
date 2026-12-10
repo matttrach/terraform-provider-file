@@ -10,6 +10,7 @@ import {
   requireRunStatus,
   resolveWorkflow,
   summarizeRun,
+  viewRunHint,
 } from './utils.js';
 
 /**
@@ -255,7 +256,7 @@ async function main() {
       console.log(`   Conclusion: ${r.conclusion} | Event: ${r.event} | Triggered: ${r.created_at}`);
       console.log(`   URL: ${r.html_url}`);
     }
-    console.log(`\nDetails: node view_run.js <run_id>  (add --failed --log, or --grep <pattern> -C 3)`);
+    console.log(viewRunHint(owner, repo, '--failed --log, or --grep <pattern> -C 3'));
   } catch (err) {
     console.error(`❌ Error finding failed workflow runs: ${err.message}`);
     process.exit(1);

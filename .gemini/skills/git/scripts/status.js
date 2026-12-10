@@ -208,7 +208,7 @@ export async function getInProgressOperations({ git = simpleGit() } = {}) {
       .map((line) => line.trim())
       .find((line) => line && !line.startsWith('#'));
     if (next) {
-      ops.push({ type: /^(revert|r)\s/.test(next) ? 'revert' : 'cherry-pick' });
+      ops.push({ type: /^revert\s/.test(next) ? 'revert' : 'cherry-pick' });
     }
   }
   return ops;

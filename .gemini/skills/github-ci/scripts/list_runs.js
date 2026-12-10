@@ -7,6 +7,7 @@ import {
   RUN_API_CONCLUSIONS,
   RUN_LIFECYCLE_STATUSES,
   summarizeRun,
+  viewRunHint,
 } from './utils.js';
 import { parseRunArgs, resolveBranchTarget } from './find_failed_runs.js';
 
@@ -150,7 +151,7 @@ async function main() {
       console.log(`${symbol} [${r.id}] ${r.name} - ${state} (${r.head_branch})`);
       console.log(`   Event: ${r.event} | Triggered: ${r.created_at} | URL: ${r.html_url}`);
     }
-    console.log(`\nDetails: node view_run.js <run_id>  (add --log, --failed, or --grep <pattern> -C 3)`);
+    console.log(viewRunHint(owner, repo, '--log, --failed, or --grep <pattern> -C 3'));
   } catch (err) {
     console.error(`❌ Error listing workflow runs: ${err.message}`);
     process.exit(1);

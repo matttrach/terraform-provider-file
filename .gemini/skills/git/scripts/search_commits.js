@@ -479,7 +479,7 @@ export async function searchCommitsWithMeta({ git = simpleGit(), ...options } = 
   if (options.branch) {
     // No --quiet: simple-git only rejects a failed command when it writes to stderr.
     try {
-      await git.raw(['rev-parse', '--verify', '--end-of-options', `${options.branch}^{commit}`]);
+      await git.raw(['rev-parse', '--verify', `${options.branch}^{commit}`]);
     } catch {
       throw new Error(`Unknown branch or ref '${options.branch}'.`);
     }

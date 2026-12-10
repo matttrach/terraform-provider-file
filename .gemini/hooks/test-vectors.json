@@ -457,7 +457,21 @@
     "git subtree push --prefix=dist origin gh-pages",
     "git subtree split -P lib",
     "git rerere forget path/to/file",
-    "git rerere clear"
+    "git rerere clear",
+    "git stash",
+    "git stash -p list",
+    "git stash push -m list",
+    "git stash drop",
+    "git stash pop",
+    "git stash clear",
+    "git worktree add list",
+    "git worktree remove ../wt",
+    "git worktree prune",
+    "git tag --sort=refname v2",
+    "git tag -m msg v2",
+    "git config user.name x",
+    "git config set user.name x",
+    "git config --unset user.name"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -468,7 +482,17 @@
     "git sparse-checkout list",
     "git log --oneline -5",
     "git rerere status",
-    "git rerere diff"
+    "git rerere diff",
+    "git stash list",
+    "git stash show -p stash@{0}",
+    "git worktree list --porcelain",
+    "git tag --contains HEAD",
+    "git tag --points-at HEAD",
+    "git tag --merged=main v1.*",
+    "git tag --no-contains HEAD",
+    "git config get user.name",
+    "git config list",
+    "git config --get user.name"
   ],
   "ghBlockedCommands": [
     "gh secret list",

@@ -107,7 +107,8 @@ Renames a local branch. With one argument the current branch is renamed. Use it 
 
 Guardrails:
   - Never overwrites an existing branch (no 'git branch -M').
-  - main, master, and the default branch of any remote cannot be renamed or used as the new name.
+  - Protected branches cannot be renamed or used as the new name: main, master, any branch whose
+    last segment is main or master (fix/main), and the default branch of any remote.
   - Names are checked with 'git check-ref-format --branch'; refspecs are rejected.
 
 The branch keeps its upstream setting, and the branch on the remote keeps its old name.

@@ -266,6 +266,10 @@ test('git skill - status.js', async (t) => {
 
       await fs.writeFile(path.join(dir, '.git', 'sequencer', 'todo'), '# comment\nrevert 0123abc msg\n');
       assert.deepStrictEqual((await getStatus({ git: simpleGit(dir) })).inProgress, [{ type: 'revert' }]);
+
+      // `r` is the short form of reword, not revert
+      await fs.writeFile(path.join(dir, '.git', 'sequencer', 'todo'), 'r 0123abc msg\n');
+      assert.deepStrictEqual((await getStatus({ git: simpleGit(dir) })).inProgress, [{ type: 'cherry-pick' }]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -1290,4 +1294,20 @@ test('git skill - rebase.js', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('git skill - protected-branch wording', async () => {
+  // push, amend, rename, and rebase share one policy, so their help and SKILL.md should describe all of it
+  const skillDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const rule = /any branch whose\s+last\s+segment is `?main`? or `?master`?/;
+  for (const script of ['push.js', 'rename-branch.js', 'rebase.js']) {
+    const source = await fs.readFile(path.join(skillDir, 'scripts', script), 'utf8');
+    assert.match(source, rule, `${script} help should describe the full protected-branch rule`);
+  }
+  const skill = await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+  for (const heading of ['**Rename Branch', '**Rebase (']) {
+    const start = skill.indexOf(heading);
+    assert.ok(start >= 0, heading);
+    assert.match(skill.slice(start, skill.indexOf('```', start)), rule, `${heading} should describe the full rule`);
+  }
 });

@@ -1446,6 +1446,9 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.strictEqual(queryOnly.needsPlaceholders, undefined);
     assert.strictEqual(queryOnly.query, 'query { x } # {repo}');
     assert.strictEqual(queryOnly.operationName, 'Q{branch}');
+    // A malformed pair gets the key=value error, not a repository lookup for its placeholder
+    assert.deepStrictEqual(usedPlaceholders(['owner{repo}', '={owner}']), []);
+    assert.throws(() => parseGraphqlArgs(['-F', 'owner{repo}', 'query { x }']), /Expected key=value/);
     const filled = { owner: 'rancher', repo: 'tf' };
     assert.strictEqual(coerceFieldValue('repo:{owner}/{repo} is:open', 'q', filled), 'repo:rancher/tf is:open');
     assert.strictEqual(coerceFieldValue('{owner}/{repo}', 'x', filled), 'rancher/tf');
@@ -1652,6 +1655,38 @@ test('readQueryFile applies the repository and .aiexclude policy', async (t) => 
 
   fs.rmSync(path.join(repo, '.aiexclude'));
   assert.strictEqual(await readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), 'hidden');
+});
+
+test('readQueryFile refuses a FIFO and an oversized file before reading them', async (t) => {
+  const os = await import('node:os');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gql-kind-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'repo');
+  fs.mkdirSync(repo);
+  execFileSync('git', ['init', '-q', repo]);
+  execFileSync('mkfifo', [path.join(repo, 'pipe.graphql')]);
+  let settled = false;
+  // Settle into a value right away so an early rejection is never reported as unhandled
+  const outcome = readQueryFile('pipe.graphql', { root: repo, cwd: repo }).then(
+    (text) => ({ text }),
+    (error) => ({ error }),
+  );
+  outcome.then(() => {
+    settled = true;
+  });
+  // Without the check the read blocks on the FIFO; writing to it then unblocks the read so the
+  // assertion below fails instead of hanging the test run.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  if (!settled) {
+    fs.writeFileSync(path.join(repo, 'pipe.graphql'), '{ viewer { login } }');
+  }
+  const { error, text } = await outcome;
+  assert.strictEqual(text, undefined, 'the FIFO was read');
+  assert.match(error.message, /is not a regular file/);
+
+  fs.writeFileSync(path.join(repo, 'big.graphql'), `{ viewer { login } }${' '.repeat(100)}`);
+  await assert.rejects(readQueryFile('big.graphql', { root: repo, cwd: repo, maxBytes: 50 }), /more than the 50 bytes/);
+  assert.match(await readQueryFile('big.graphql', { root: repo, cwd: repo, maxBytes: 500 }), /viewer/);
 });
 
 test('readQueryFile also applies the .aiexclude of an enclosing skill repository', async (t) => {

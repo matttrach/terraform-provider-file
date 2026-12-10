@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { setImmediate } from 'node:timers';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
@@ -1747,8 +1748,17 @@ test('git skill - getCommitLog unit tests', async (t) => {
     };
     assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'release/v1.2' }), { branch: 'release/v1.2' });
     assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'main.go' }), { file: 'main.go' });
-    assert.deepStrictEqual(seen[0], ['rev-parse', '--verify', '--end-of-options', 'release/v1.2^{commit}']);
+    assert.deepStrictEqual(seen[0], ['rev-parse', '--verify', 'release/v1.2^{commit}']);
     assert.deepStrictEqual(seen[1], ['--literal-pathspecs', 'ls-files', '-z', '--', 'release/v1.2']);
+  });
+
+  await t.test('SKILL.md documents the same get_commit_log.js usage as its help text', async () => {
+    const skillDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    const skill = await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+    const script = await fs.readFile(path.join(skillDir, 'scripts', 'get_commit_log.js'), 'utf8');
+    const usage = script.match(/Usage: get_commit_log\.js ([^\n`]+)/)[1].trim();
+    assert.ok(usage.includes('[-- file]'), usage);
+    assert.ok(skill.includes(`node ./scripts/get_commit_log.js ${usage}`), `SKILL.md should show: ${usage}`);
   });
 
   await t.test('resolveRefOrPath refuses a value that is both a commit and a tracked path', async () => {
@@ -2585,6 +2595,17 @@ test('git skill - validatePushTarget guardrails', async (t) => {
         remotesList: dotRemotes,
       });
     });
+  });
+
+  await t.test('refuses a remote default branch that is not main or master', () => {
+    const remotesList = [{ name: 'origin', refs: { push: 'git@github.com:alice/provider.git' } }];
+    assert.throws(
+      () => validatePushTarget({ remote: 'origin', branch: 'develop', remotesList, defaultBranches: ['develop'] }),
+      /protected branch 'develop'/,
+    );
+    assert.doesNotThrow(() =>
+      validatePushTarget({ remote: 'origin', branch: 'develop', remotesList, defaultBranches: ['trunk'] }),
+    );
   });
 });
 

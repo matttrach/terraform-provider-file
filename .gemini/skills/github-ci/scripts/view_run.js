@@ -475,10 +475,11 @@ export function toJsonResult(result) {
 /**
  * Formats a viewRun result as human-readable text.
  * @param {{run: object, jobs: Array<object>, totalJobs: number, logs?: Array<object>}} result
- * @param {{grep?: string, limit?: number}} [options]
+ * @param {{grep?: string, limit?: number, repoSpec?: string}} [options] - repoSpec: 'owner/repo'
+ *   named in the download hint so the copied command targets the same repository
  * @returns {string}
  */
-export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT } = {}) {
+export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT, repoSpec } = {}) {
   const { run, jobs, totalJobs, logs } = result;
   const out = [];
   const attempt = run.run_attempt ? ` (attempt ${run.run_attempt})` : '';
@@ -548,7 +549,7 @@ export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT } = {}) 
     out.push(
       '',
       `Output capped at ${limit} lines per job. Raise -n, narrow with --job/--failed/--grep, or run`,
-      'download_logs.js <run_id> and search the printed directory with search_logs.js <dir> <pattern>.',
+      `download_logs.js ${result.run?.id ?? '<run_id>'}${repoSpec ? ` -R ${repoSpec}` : ''} and search the printed directory with search_logs.js <dir> <pattern>.`,
     );
   }
   return out.join('\n');
@@ -638,7 +639,7 @@ async function main() {
     if (opts.json) {
       console.log(JSON.stringify(toJsonResult(result), null, 2));
     } else {
-      console.log(formatViewRun(result, { grep: opts.grep, limit: opts.limit }));
+      console.log(formatViewRun(result, { grep: opts.grep, limit: opts.limit, repoSpec: `${owner}/${repo}` }));
     }
   } catch (err) {
     console.error(`❌ Error viewing workflow run ${target.runId} in ${owner}/${repo}: ${err.message}`);

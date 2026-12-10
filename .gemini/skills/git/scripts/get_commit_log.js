@@ -192,7 +192,7 @@ export async function resolveRefOrPath({ git = simpleGit(), value }) {
     let isCommit = false;
     try {
       // No --quiet: simple-git only rejects a failed command when it writes to stderr.
-      await git.raw(['rev-parse', '--verify', '--end-of-options', `${value}^{commit}`]);
+      await git.raw(['rev-parse', '--verify', `${value}^{commit}`]);
       isCommit = true;
     } catch {
       // Not a commit-ish, so treat it as a path.

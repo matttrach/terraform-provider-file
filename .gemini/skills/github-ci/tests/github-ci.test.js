@@ -19,7 +19,7 @@ import { findFailedRuns, parseRunArgs } from '../scripts/find_failed_runs.js';
 import { getFailedLog, parseFailedLogArgs } from '../scripts/get_failed_log.js';
 import { listRuns } from '../scripts/list_runs.js';
 import { parseSearchArgs, searchLogs } from '../scripts/search_logs.js';
-import { isFailedJob, parsePositiveInt, parseRunId } from '../scripts/utils.js';
+import { isFailedJob, parsePositiveInt, parseRunId, viewRunHint } from '../scripts/utils.js';
 
 /**
  * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
@@ -1411,6 +1411,16 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.deepStrictEqual(mkdirCalls, [], 'the shared default path must not be created with mkdir');
   });
 
+  await t.test('downloadLogs still reports "no logs" when removing its empty directory fails', async (tc) => {
+    mockMethod(tc, fsp.default, 'mkdtemp', async (prefix) => `${prefix}xyz789`);
+    mockMethod(tc, fsp.default, 'rm', async () => {
+      throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    });
+    const octokit = { paginate: async () => [], rest: { actions: { listJobsForWorkflowRun: () => {} } } };
+    const result = await downloadLogs({ octokit, owner: 'o', repo: 'r', runId: 78 });
+    assert.deepStrictEqual(result, { outputDir: null, jobsCount: 0, skippedJobIds: [] });
+  });
+
   await t.test('downloadLogs removes the temp directory it created when the download fails', async (tc) => {
     const failing = {
       paginate: async () => [{ id: 1, name: 'job', conclusion: 'failure' }],
@@ -2250,6 +2260,9 @@ test('github-ci skill - view_run', async (t) => {
     assert.doesNotMatch(text, /grep\.js|read-lines\.js/);
     assert.match(text, /download_logs\.js/);
     assert.strictEqual(toJsonResult(result).logs[0].omitted, 3);
+    // The download hint names the run and, when given, the repository it came from
+    assert.match(formatViewRun(result, { limit: 2, repoSpec: 'other/repo' }), /download_logs\.js \d+ -R other\/repo /);
+    assert.doesNotMatch(text, / -R /);
   });
 
   await t.test('viewRun marks unavailable logs', async () => {
@@ -2345,6 +2358,40 @@ test('every script entrypoint runs through async main().catch', async () => {
     assert.match(src, /isMainModule\(import\.meta\.url\)\) \{\s*main\(\)\.catch\(/, `${name} calls main().catch()`);
   }
   assert.ok(checked.includes('view_run.js') && checked.includes('download_logs.js'), checked.join(', '));
+});
+
+test('run listing hints name the repository so copied commands target it', async () => {
+  assert.strictEqual(
+    viewRunHint('rancher', 'terraform-provider-rancher2', '--log'),
+    '\nDetails: node view_run.js <run_id> -R rancher/terraform-provider-rancher2  (add --log)',
+  );
+  const fsp = await import('node:fs/promises');
+  for (const name of ['list_runs.js', 'find_failed_runs.js']) {
+    const src = await fsp.readFile(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
+    assert.match(src, /console\.log\(viewRunHint\(owner, repo, /, name);
+    assert.doesNotMatch(src, /Details: node view_run\.js/, name);
+  }
+});
+
+test('parseDownloadArgs takes -R/--repo for runs in another repository', () => {
+  assert.deepStrictEqual(parseDownloadArgs(['5', '-R', 'o/r']), {
+    runId: 5,
+    outputDir: null,
+    failedOnly: false,
+    repo: 'o/r',
+  });
+  assert.strictEqual(parseDownloadArgs(['--repo=o/r', '5']).repo, 'o/r');
+  assert.strictEqual(parseDownloadArgs(['-R=o/r']).repo, 'o/r');
+  assert.throws(() => parseDownloadArgs(['5', '-R', 'bad']), /Invalid --repo 'bad'/);
+  assert.throws(() => parseDownloadArgs(['5', '-R']), /Missing value for -R/);
+});
+
+test('download_logs.js main resolves the repository from -R', async () => {
+  // main needs a token and the network, so check that it hands the parsed -R value to getRepoDetails
+  const fsp = await import('node:fs/promises');
+  const src = await fsp.readFile(new URL('../scripts/download_logs.js', import.meta.url), 'utf8');
+  assert.match(src, /await getRepoDetails\(parsedArgs\.repo\)/);
+  assert.doesNotMatch(src, /getRepoDetails\(\)/);
 });
 
 test('earlier tests leave no mocks installed', () => {

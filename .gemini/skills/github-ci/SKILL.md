@@ -129,6 +129,7 @@ If `run_id` is omitted or set to `current`, it automatically targets the most re
 ```bash
 node ./scripts/download_logs.js [run_id] [/path/to/directory] [--failed-only]
 node ./scripts/download_logs.js -r <run_id> -o <directory> [--failed-only]
+node ./scripts/download_logs.js <run_id> -R <owner/repo>   # a run in another repository
 ```
 
 A positional argument that starts with a digit is read as a run ID, so `123abc` is an error rather than an output directory. Use `-o` or a path containing `/` (e.g. `./2024-logs`) for such directory names. Job file names are capped at 100 characters.

@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { getCurrentBranch, getOctokit, getRepoDetails } from './auth.js';
+import { getCurrentBranch, getOctokit, getRepoDetails, parseRepoSpec } from './auth.js';
 import { findFailedRuns } from './find_failed_runs.js';
 import {
   fetchJobLog,
@@ -90,7 +90,8 @@ export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outp
 
     if (createdDir && savedCount === 0) {
       // Nothing was saved, so do not leave an empty temp directory behind
-      await fs.rm(createdDir, { recursive: true, force: true });
+      // A cleanup failure must not turn "no logs" into an error
+      await fs.rm(createdDir, { recursive: true, force: true }).catch(() => {});
       return { outputDir: null, jobsCount: 0, skippedJobIds: skipped };
     }
     return { outputDir, jobsCount: savedCount, skippedJobIds: skipped };
@@ -138,6 +139,7 @@ export function parseDownloadArgs(args = []) {
   let flagRunId = null;
   let outputDir = null;
   let failedOnly = false;
+  let repo;
 
   const positional = [];
   for (let i = 0; i < args.length; i++) {
@@ -153,6 +155,10 @@ export function parseDownloadArgs(args = []) {
     } else if (arg.startsWith('-r=') || arg.startsWith('--run=') || arg.startsWith('--run-id=')) {
       const eq = arg.indexOf('=');
       flagRunId = requirePositiveInt(arg.slice(0, eq), arg.slice(eq + 1), { allowHash: true });
+    } else if (arg === '-R' || arg === '--repo') {
+      repo = requireOptionValue(args, i++);
+    } else if (arg.startsWith('-R=') || arg.startsWith('--repo=')) {
+      repo = requireEqualsValue(arg);
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option: ${arg}`);
     } else if (arg) {
@@ -184,15 +190,18 @@ export function parseDownloadArgs(args = []) {
     runId = flagRunId;
   }
 
-  return { runId, outputDir, failedOnly };
+  if (repo !== undefined && !parseRepoSpec(repo)) {
+    throw new Error(`Invalid --repo '${repo}' (expected 'owner/repo')`);
+  }
+  return repo === undefined ? { runId, outputDir, failedOnly } : { runId, outputDir, failedOnly, repo };
 }
 
 /**
  * Prints help and usage information.
  */
 export function printHelp() {
-  console.log(`Usage: download_logs.js [run_id] [output_dir] [--failed-only]
-   or: download_logs.js [-r run_id] [-o output_dir] [-f]
+  console.log(`Usage: download_logs.js [run_id] [output_dir] [--failed-only] [-R owner/repo]
+   or: download_logs.js [-r run_id] [-o output_dir] [-f] [-R owner/repo]
 
 Arguments:
   run_id                       Workflow run ID (default: latest failed run on current branch)
@@ -204,6 +213,7 @@ Options:
   -r, --run, --run-id <id>     Workflow run ID to download
   -o, --output <dir>           Output directory path for saved logs
   -f, --failed-only            Download logs only for failed, timed out, cancelled, or in-progress jobs
+  -R, --repo <owner/repo>      Target repository (overrides GH_REPO and git remote detection)
   -h, --help                   Show this help message
 
 Environment Variables:
@@ -228,7 +238,7 @@ async function main() {
   const { runId: parsedRunId, outputDir, failedOnly } = parsedArgs;
   let runId = parsedRunId;
 
-  const { owner, repo } = await getRepoDetails();
+  const { owner, repo } = await getRepoDetails(parsedArgs.repo);
   const octokit = await getOctokit();
 
   if (!runId) {

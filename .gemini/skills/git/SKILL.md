@@ -115,7 +115,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```
 
 - **Rename Branch (replaces `git branch -m`)**:
-  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename `main`, `master`, or the default branch of any remote (`origin/HEAD`, `upstream/HEAD`, ...), and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u`, or `push.js -u -b <new-name>` when the renamed branch is not checked out (the old remote branch is left in place):
+  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename a protected branch or to use a protected name (`main`, `master`, any branch whose last segment is `main` or `master` such as `fix/main`, and the default branch of any remote: `origin/HEAD`, `upstream/HEAD`, ...), and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u`, or `push.js -u -b <new-name>` when the renamed branch is not checked out (the old remote branch is left in place):
 
   ```bash
   node ./scripts/rename-branch.js [old-name] <new-name>
@@ -130,7 +130,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```
 
 - **Rebase (replaces `git rebase`)**:
-  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on `main`, `master`, the default branch of any remote, or a detached HEAD, with uncommitted changes to tracked files, or while another rebase, merge, cherry-pick, or revert is in progress. `-i` is not supported:
+  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on a detached HEAD or a protected branch (`main`, `master`, any branch whose last segment is `main` or `master` such as `fix/main`, and the default branch of any remote), with uncommitted changes to tracked files, or while another rebase, merge, cherry-pick, or revert is in progress. `-i` is not supported:
 
   ```bash
   node ./scripts/rebase.js origin/main --fetch
@@ -281,8 +281,12 @@ node ./scripts/push.js --dry-run
 - **View Recent Commits**: View a concise, color-stripped oneline commit history on the current branch or scoped to a specific file or branch:
 
   ```bash
-  node ./scripts/get_commit_log.js [-n limit] [-f file] [-b branch]
+  node ./scripts/get_commit_log.js [limit] [-n limit] [-f file] [-b branch] [file_or_branch] [-- file]
   ```
+
+  - A single positional value is treated as a branch if it names a commit, otherwise as a file. Put the file after `--` to skip that check.
+  - A value that is both a commit and a tracked path is an error; use `-b` or `--` to say which one you mean.
+  - `-b` accepts a branch, tag, or commit SHA.
 
 - **Retrieve Deleted/Historical File Contents**: Retrieve contents of a deleted or historical file from Git history at the latest commit or a specific revision/commit SHA:
 

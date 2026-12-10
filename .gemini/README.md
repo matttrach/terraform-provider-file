@@ -59,7 +59,7 @@ Optional targets (`test.js` falls back automatically when they are missing; see 
 ### C2: Tooling & Environment Contract
 
 - `.dev/flake.nix` & `.dev/flake.lock`: Must supply `nodejs_24`, `gemini-cli`, `gh`, `git`, `make`, and repository-specific toolchains.
-- Node.js 22.5 or newer: The `block-restricted-commands` hook checks file-tool globs with `path.matchesGlob`, which older Node versions lack. On an older Node the hook fails closed and denies every glob it cannot check.
+- Node.js 22.5 or newer: The `block-restricted-commands` hook checks file-tool globs with `path.matchesGlob`, which older Node versions lack. On an older Node the hook fails closed and denies every wildcard glob (`*`, `?`) it cannot check; literal paths are still checked normally.
 - `.envrc`: Must delegate to `.dev/envrc.sh`. The dev shell exports `GEMINI_SYSTEM_MD=.gemini/system.md`, set in `.dev/variables.sh`. Without the dev shell, export `GEMINI_SYSTEM_MD=.gemini/system.md` yourself before starting Gemini CLI, or the project system prompt is not loaded. A `.gemini/.env` file is optional, local only, and gitignored.
 - Personal Authentication: Place personal Gemini authentication variables in `~/.config/gemini/default` or `.dev/rc.local.sh`, which are automatically sourced by `.dev/rc.sh`.
 

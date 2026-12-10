@@ -429,3 +429,15 @@ Options:
 if (isMainModule(import.meta.url)) {
   printHelp();
 }
+
+/**
+ * Builds the "next step" hint printed after a run listing. It always names the repository, so a
+ * copied command keeps working when the listing came from -R or GH_REPO rather than the remote.
+ * @param {string} owner
+ * @param {string} repo
+ * @param {string} extras - Options worth adding, e.g. '--log, --failed, or --grep <pattern> -C 3'
+ * @returns {string}
+ */
+export function viewRunHint(owner, repo, extras) {
+  return `\nDetails: node view_run.js <run_id> -R ${owner}/${repo}  (add ${extras})`;
+}

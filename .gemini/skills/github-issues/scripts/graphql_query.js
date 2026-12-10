@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { access, readFile, realpath } from 'node:fs/promises';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -191,8 +191,10 @@ export const PLACEHOLDER_RE = /\{(owner|repo|branch)\}/g;
 export function usedPlaceholders(fields = []) {
   const names = new Set();
   for (const pair of fields) {
-    const key = pair.slice(0, Math.max(pair.indexOf('='), 0));
-    if (key === 'query' || key === 'operationName') {
+    const eq = pair.indexOf('=');
+    const key = pair.slice(0, Math.max(eq, 0));
+    // A pair without a key is left for buildVariables to reject with the key=value error
+    if (eq <= 0 || key === 'query' || key === 'operationName') {
       continue;
     }
     for (const match of pair.slice(pair.indexOf('=') + 1).matchAll(PLACEHOLDER_RE)) {
@@ -536,6 +538,9 @@ export async function getSkillRepoRoot() {
   }
 }
 
+/** Largest query file readQueryFile accepts. */
+export const MAX_QUERY_FILE_BYTES = 1024 * 1024;
+
 /**
  * Reads a query file after applying the repository's file policy: the file (with symlinks
  * resolved) must be inside the repository, and neither the path as given nor its resolved
@@ -543,12 +548,16 @@ export async function getSkillRepoRoot() {
  * the other skills refuse to show. When the file is also inside the skill's own repository
  * (for example from a nested repository), that repository's .aiexclude applies as well.
  * @param {string} file - Path as given on the command line (relative to the working directory)
- * @param {{root?: string, cwd?: string, policyRoots?: string[]}} [options] - root: repository
- *   root (default: git toplevel); policyRoots: other repositories whose .aiexclude applies when
- *   they contain the file (default: the skill's repository, or none when root is given)
+ * @param {{root?: string, cwd?: string, policyRoots?: string[], maxBytes?: number}} [options] - root:
+ *   repository root (default: git toplevel); policyRoots: other repositories whose .aiexclude
+ *   applies when they contain the file (default: the skill's repository, or none when root is
+ *   given); maxBytes: largest file accepted (default: MAX_QUERY_FILE_BYTES)
  * @returns {Promise<string>}
  */
-export async function readQueryFile(file, { root, cwd = process.cwd(), policyRoots } = {}) {
+export async function readQueryFile(
+  file,
+  { root, cwd = process.cwd(), policyRoots, maxBytes = MAX_QUERY_FILE_BYTES } = {},
+) {
   const repoRoot = root || (await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd })).stdout.trim();
   const givenPath = path.resolve(cwd, file);
   let realFile;
@@ -569,6 +578,14 @@ export async function readQueryFile(file, { root, cwd = process.cwd(), policyRoo
     }
     checked.add(realRoot);
     await assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, file });
+  }
+  // A FIFO or device would block or stream forever, and no GraphQL document needs megabytes
+  const info = await stat(realFile);
+  if (!info.isFile()) {
+    throw new Error(`Query file '${file}' is not a regular file.`);
+  }
+  if (info.size > maxBytes) {
+    throw new Error(`Query file '${file}' is ${info.size} bytes, more than the ${maxBytes} bytes allowed for a query.`);
   }
   return readFile(realFile, 'utf8');
 }

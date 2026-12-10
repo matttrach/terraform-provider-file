@@ -602,7 +602,8 @@ Options:
   -h, --help      Show this help message
 
 Guardrails:
-  - Refuses to start on main, master, the default branch of any remote, or a detached HEAD.
+  - Refuses to start on a detached HEAD or a protected branch: main, master, any branch whose last
+    segment is main or master (fix/main), and the default branch of any remote.
   - Refuses to start with uncommitted changes to tracked files or another operation in progress.
   - Interactive rebase (-i) is not supported.
 
