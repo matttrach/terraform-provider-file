@@ -242,7 +242,8 @@ export function coerceFieldValue(value, key = 'field', placeholders = {}) {
     return null;
   }
   if (/^-?\d+$/.test(value)) {
-    return Number(value);
+    // Like gh api -F, keep integers exact: one beyond Number's safe range stays a string
+    return Number.isSafeInteger(Number(value)) ? Number(value) : value;
   }
   if (/^[[{]/.test(value)) {
     try {

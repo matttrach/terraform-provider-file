@@ -93,6 +93,11 @@ export function parseCreateBranchArgs(args = []) {
     if (baseBranch !== undefined) {
       throw new Error(`Base branch given more than once ('${baseBranch}' and '${value}').`);
     }
+    // An empty base would silently fall back to the default branch, and a dash value would
+    // reach git fetch as an option
+    if (!value || value.startsWith('-')) {
+      throw new Error(`Invalid base branch '${value}'.`);
+    }
     baseBranch = value;
   };
 

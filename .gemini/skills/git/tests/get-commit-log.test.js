@@ -62,6 +62,12 @@ test('git skill - getCommitLog against a real repository', async (t) => {
     await assert.rejects(getCommitLog({ git, branch: 'no-such-branch' }));
   });
 
+  await t.test('reports a branch name that is only a path as an unknown ref', async () => {
+    // Without the ref check git reads these as paths and fails with an unrelated option-order error.
+    await assert.rejects(getCommitLog({ git, branch: 'docs' }), /Unknown branch or ref 'docs'/);
+    await assert.rejects(getCommitLog({ git, branch: 'a.txt' }), /Unknown branch or ref 'a\.txt'/);
+  });
+
   await t.test('the CLI fails on a positional that is neither a commit nor a path with history', async () => {
     const run = (...args) => execFileAsync('node', [SCRIPT, ...args], { cwd: dir });
     await assert.rejects(run('feature/no-such-brnach'), (err) => {

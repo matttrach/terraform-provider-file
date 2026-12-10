@@ -343,7 +343,11 @@
     "for f do rm -rf x; done",
     "select f do rm -rf x; done",
     "for ((i=0;i<1;i++)) do rm -rf x; done",
-    "for ((i=0;i<3;i++)); do echo $i; done"
+    "for ((i=0;i<3;i++)); do echo $i; done",
+    "for f in .env .env.local; do echo \"== $f\"; cat \"$f\"; done",
+    "for f in ~/.ssh/id_rsa; do cat $f; done",
+    "for f in .gemini/hooks/*.js; do cat $f; done",
+    "select f in .env; do cat $f; done"
   ],
   "reservedWordAllowedCommands": [
     "if [ -f x ]; then echo yes; fi",
@@ -351,7 +355,8 @@
     "while read -r l; do echo \"$l\"; done < file.txt",
     "time go test ./...",
     "for f do echo $f; done",
-    "echo \"((not arithmetic))\""
+    "echo \"((not arithmetic))\"",
+    "for f in src/*.go README.md; do wc -l $f; done"
   ],
   "newWrapperBlockedCommands": [
     "unlink file",
@@ -442,7 +447,12 @@
     "git maintenance start",
     "git merge-file a.txt base.txt b.txt",
     "printf 'protocol=https\\nhost=github.com\\n' | git credential-osxkeychain get",
-    "git credential-netrc get"
+    "git credential-netrc get",
+    "git stage file.txt",
+    "git subtree push --prefix=dist origin gh-pages",
+    "git subtree split -P lib",
+    "git rerere forget path/to/file",
+    "git rerere clear"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -451,7 +461,9 @@
     "git replace -l",
     "git submodule status",
     "git sparse-checkout list",
-    "git log --oneline -5"
+    "git log --oneline -5",
+    "git rerere status",
+    "git rerere diff"
   ],
   "ghBlockedCommands": [
     "gh secret list",
@@ -901,5 +913,37 @@
         "include_pattern": ".env"
       }
     }
+  ],
+  "stdinInterpreterBlockedCommands": [
+    "echo 'require(\"child_process\").execSync(\"git push -f\")' | node",
+    "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'push', '-f'])\nEOF",
+    "cat script.pl | perl",
+    "cat script.rb | ruby -w",
+    "node - < payload.js",
+    "python3 -u"
+  ],
+  "stdinInterpreterAllowedCommands": [
+    "node --test",
+    "node --test --test-reporter=tap",
+    "node --version",
+    "python3 -V",
+    "python3 -m pytest",
+    "cat data.json | python3 -mjson.tool",
+    "node script.js",
+    "python3 tools/report.py -",
+    "perl -v"
+  ],
+  "shellPathIndirectionBlockedCommands": [
+    "cat .env*",
+    "head -n 1 .e[n]v",
+    "f=.env; cat \"$f\"",
+    "K=~/.ssh/id_rsa cat $K"
+  ],
+  "shellPathIndirectionAllowedCommands": [
+    "grep -E '.*error' build.log",
+    "grep '[^a-z]' notes.txt",
+    "ls *.go",
+    "FOO=bar make test",
+    "OUT=build/report.txt make report"
   ]
 }

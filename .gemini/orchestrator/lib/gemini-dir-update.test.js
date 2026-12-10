@@ -300,7 +300,13 @@ test('gemini-dir-update unit tests', async (t) => {
         assert.ok(skipped.includes(rel), `${rel} should be reported as kept`);
         assert.strictEqual(await pathExists(path.join(targetDir, rel)), true);
       }
-      assert.ok(logs.some((m) => m.includes('Skipping possibly user-owned path: agent-scripts')));
+      // Root-level paths can never be proven owned, so they get one summary note per sync rather
+      // than a per-path warning that would repeat on every sync.
+      assert.ok(!logs.some((m) => m.includes('Skipping possibly user-owned path: agent-scripts')));
+      const legacyNotes = logs.filter((m) => m.includes('Kept legacy paths'));
+      assert.strictEqual(legacyNotes.length, 1);
+      assert.match(legacyNotes[0], /\.boilerplate-sync\.json, agent-scripts, docs\/development, compile-docs\.js/);
+      assert.match(legacyNotes[0], /run-in-nix\.sh\./);
       // compile-docs.js was kept, so the test script that runs it must not be rewritten
       assert.ok(!cleaned.includes('package.json:scripts.test'));
       assert.ok(logs.some((m) => m.includes('Keeping compile-docs.js in root package.json test script')));

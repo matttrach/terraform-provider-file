@@ -108,7 +108,7 @@ export async function searchLogs({ logsDir, pattern = DEFAULT_PATTERN, limit = 1
  * Limits must be positive integers, options require a value, and unknown flags
  * or extra positional arguments are rejected.
  * @param {Array<string>} [args]
- * @returns {{logsDir?: string, pattern?: string, limit: number}}
+ * @returns {{logsDir?: string, pattern?: string, limit: number, help?: boolean}}
  */
 export function parseSearchArgs(args = []) {
   let limit = 100;
@@ -121,6 +121,9 @@ export function parseSearchArgs(args = []) {
       positional.push(a);
     } else if (a === '--') {
       endOfOptions = true;
+    } else if (a === '-h' || a === '--help') {
+      // Checked here, not with args.includes(), so '-h' after '--' stays a pattern
+      return { help: true, limit };
     } else if (a === '-n' || a === '--limit') {
       limit = requirePositiveInt(a, requireOptionValue(args, i++));
     } else if (a.startsWith('-n=') || a.startsWith('--limit=')) {
@@ -160,16 +163,16 @@ Options:
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.includes('-h') || args.includes('--help')) {
-    printHelp();
-    process.exit(0);
-  }
   let parsedArgs;
   try {
     parsedArgs = parseSearchArgs(args);
   } catch (err) {
     console.error(`❌ ${err.message}`);
     process.exit(1);
+  }
+  if (parsedArgs.help) {
+    printHelp();
+    process.exit(0);
   }
   const { logsDir, pattern: customPattern, limit } = parsedArgs;
 

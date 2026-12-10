@@ -356,9 +356,10 @@ export function stripCompileDocsScript(scriptText) {
  * An obsolete path is deleted only when the previous sync's manifest proves the platform owns it:
  * the path, or every file under it, is recorded there (and a directory must contain at least one
  * recorded file). Anything else may be user-owned and is kept with a warning. The manifest records
- * only files inside `.gemini/`, so obsolete paths at the target root (outside `.gemini/`) are in
- * practice always kept and reported for manual removal, as are all obsolete paths when there is no
- * usable manifest (first install or a pre-manifest sync).
+ * only files inside `.gemini/`, so obsolete paths at the target root (outside `.gemini/`) can never
+ * be proven owned: they are always kept and listed together in one note per sync instead of one
+ * warning each. All obsolete `.gemini/` paths are kept with a warning when there is no usable
+ * manifest (first install or a pre-manifest sync).
  * @param {string} targetRoot
  * @param {object} [options]
  * @param {boolean} [options.dryRun=false]
@@ -379,10 +380,18 @@ export async function cleanObsoleteFiles(
   const previous =
     managed === undefined ? await readPlatformManifest(path.join(targetRoot, '.gemini'), { log }) : managed;
   const owned = manifestRootPaths(previous);
+  // Root-level legacy paths that exist; the manifest cannot vouch for them (see above).
+  const legacyRootPaths = [];
 
   for (const relPath of OBSOLETE_TARGET_ARTIFACTS) {
     const fullPath = path.join(targetRoot, relPath);
     if (!(await lstatOrNull(fullPath))) {
+      continue;
+    }
+    if (!relPath.startsWith('.gemini/')) {
+      skipped.push(relPath);
+      keptHere.add(relPath);
+      legacyRootPaths.push(relPath);
       continue;
     }
     const unmanaged = await listUnmanagedFiles(fullPath, relPath, owned);
@@ -404,6 +413,12 @@ export async function cleanObsoleteFiles(
     log(
       `⚠️ [Clean] Skipping possibly user-owned path: ${relPath} (${reason}). ` +
         'If it is a leftover platform file, remove it by hand.',
+    );
+  }
+  if (legacyRootPaths.length > 0) {
+    log(
+      `ℹ️ [Clean] Kept legacy paths that older platform versions created outside .gemini/: ${legacyRootPaths.join(', ')}. ` +
+        'They may be your own files, so they are never removed automatically; delete any you no longer use.',
     );
   }
 

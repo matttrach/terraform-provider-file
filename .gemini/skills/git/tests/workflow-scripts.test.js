@@ -234,6 +234,8 @@ test('git skill - fetch.js', async (t) => {
     assert.strictEqual(parsed.prune, true);
     assert.throws(() => parseFetchArgs(['origin', 'main:main']), /refspecs/);
     assert.throws(() => parseFetchArgs(['origin', '+main']), /refspecs/);
+    // `tag <name>` is a fetch keyword that writes a local tag ref
+    assert.throws(() => parseFetchArgs(['origin', 'tag', 'v1.2.3']), /'tag' is a git fetch keyword/);
     assert.throws(() => parseFetchArgs(['--all', 'origin']), /--all/);
     assert.throws(() => parseFetchArgs(['--depth=1']), /Unknown option/);
     assert.throws(() => parseFetchArgs(['-x']), /Unknown option/);
@@ -532,6 +534,30 @@ test('git skill - rebase.js', async (t) => {
         /Rebase complete onto 'side' \(1 commit\(s\) on top\)[\s\S]*push\.js -f/,
       );
       assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1', 'HEAD~1').trim(), 'side change');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** Installs a pre-rebase hook with the given shell body. */
+  async function addPreRebaseHook(dir, body) {
+    const hooks = path.join(dir, '.git', 'hooks');
+    await fs.mkdir(hooks, { recursive: true });
+    await fs.writeFile(path.join(hooks, 'pre-rebase'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    runGit(dir, 'config', 'core.hooksPath', hooks);
+  }
+
+  await t.test('stops a rebase step that stalls and says how to recover', { timeout: 30_000 }, async () => {
+    const dir = await makeDivergedRepo({ conflict: false });
+    try {
+      // The hook keeps git's output pipes open after git is stopped; the run must not wait for it
+      await addPreRebaseHook(dir, 'exec sleep 15');
+      const started = Date.now();
+      const result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir, timeoutMs: 500 });
+      assert.ok(Date.now() - started < 10_000, 'the timed-out run waited for the hook');
+      assert.strictEqual(result.status, 'failed');
+      assert.match(result.output, /git rebase .*timed out after 1s and was stopped\. Run rebase\.js --status/);
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'feature change');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

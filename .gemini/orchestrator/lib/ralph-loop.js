@@ -1846,6 +1846,9 @@ export async function runRalphLoop(options = {}) {
     if (!isCompleted && consecutiveNoProgress >= noProgressLimit) {
       if (sessionError) {
         completionReason = `Agent session failed with error for ${consecutiveNoProgress} consecutive iteration(s): ${sessionError.message}`;
+      } else if (validationResult.success) {
+        // Reached only when implementation was requested but the agent changed nothing.
+        completionReason = `No progress made for ${consecutiveNoProgress} consecutive iterations: implementation was requested, but no repository changes were made.`;
       } else {
         completionReason = `No progress made for ${consecutiveNoProgress} consecutive iterations while validation failed.`;
       }

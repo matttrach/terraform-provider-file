@@ -42,7 +42,23 @@ export async function getCommitLog({ git = simpleGit(), limit = 5, file, branch 
   // (`<from>...HEAD`), which lists the commits that differ between the refs, not the ref's history.
   // simple-git reads a leading array as custom args and a trailing object as options. The typings
   // list only `log(options)`, so tests/get-commit-log.test.js checks this call against real git.
-  const customArgs = branch ? [branch] : [];
+  // simple-git adds no `--` without a file, so git reads a branch name that is not a ref but names
+  // a path (`-b docs`) as a path and fails with an unrelated option-order error. Resolving the ref
+  // first reports it as unknown, and passing the commit avoids git's "both revision and filename"
+  // error when a branch and a path share a name.
+  let customArgs = [];
+  if (branch) {
+    let commit;
+    try {
+      commit = (await git.raw(['rev-parse', '--verify', '--quiet', `${branch}^{commit}`])).trim();
+    } catch {
+      commit = '';
+    }
+    if (!commit) {
+      throw new Error(`Unknown branch or ref '${branch}'.`);
+    }
+    customArgs = [commit];
+  }
   try {
     const log = await git.log(customArgs, options);
     return log.all.map((c) => ({

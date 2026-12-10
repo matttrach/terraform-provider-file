@@ -4,6 +4,9 @@
   "description": "Portable Gemini agent platform, orchestrator, skills, and hooks.",
   "type": "module",
   "private": true,
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "test": "cd .. && node --test \".gemini/orchestrator/lib/**/*.test.js\" \".gemini/hooks/**/*.test.js\" \".gemini/skills/**/tests/**/*.test.js\"",
     "setup": "node orchestrator/install-sdk.js",

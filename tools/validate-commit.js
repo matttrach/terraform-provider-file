@@ -87,6 +87,8 @@ const STDIN_SETTLE_TIMEOUT_MS = 2000;
 
 /**
  * Executes cspell on the provided commit message text.
+ * .gemini/skills/git/scripts/commit.js has the same stdin handling (skills stay self-contained,
+ * so it is not shared); keep the two in step.
  * @param {string} message
  * @param {string} [repoRoot=REPO_ROOT]
  * @param {Function} [execFileFn] - Injectable execFile (tests)

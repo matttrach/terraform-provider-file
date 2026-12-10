@@ -1309,6 +1309,11 @@ test('git skill - parseCreateBranchArgs unit tests', async (t) => {
   await t.test('throws when --base or -b is provided as a trailing flag without a value', () => {
     assert.throws(() => parseCreateBranchArgs(['my-feature', '--base']), /Flag '--base' requires a value\./);
     assert.throws(() => parseCreateBranchArgs(['my-feature', '-b']), /Flag '-b' requires a value\./);
+    // An empty base must not fall back to the default branch, and a dash base is not a fetch option
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '--base=']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-b', '']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-b', '--all']), /Invalid base branch '--all'/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-b=-x']), /Invalid base branch '-x'/);
   });
 
   await t.test('throws on unknown options and extra arguments', () => {
@@ -1568,12 +1573,30 @@ test('git skill - getCommitLog unit tests', async (t) => {
 
   await t.test('rethrows other git failures instead of reporting an empty history', async () => {
     const mockGit = {
+      raw: async () => 'a'.repeat(40) + '\n',
       log: async () => {
-        throw new Error("fatal: ambiguous argument 'nope': unknown revision or path not in the working tree.");
+        throw new Error('fatal: bad object');
       },
     };
-    await assert.rejects(getCommitLog({ git: mockGit, branch: 'nope' }), /ambiguous argument 'nope'/);
+    await assert.rejects(getCommitLog({ git: mockGit, branch: 'nope' }), /bad object/);
     await assert.rejects(getCommitLog({ git: mockGit, branch: '--output=x' }), /Invalid branch or ref/);
+  });
+
+  await t.test('reports an unknown branch before running git log', async () => {
+    let logCalled = false;
+    const mockGit = {
+      raw: async () => {
+        throw new Error('fatal: Needed a single revision');
+      },
+      log: async () => {
+        logCalled = true;
+        return { all: [] };
+      },
+    };
+    await assert.rejects(getCommitLog({ git: mockGit, branch: 'nope' }), /Unknown branch or ref 'nope'/);
+    const emptyGit = { raw: async () => '', log: mockGit.log };
+    await assert.rejects(getCommitLog({ git: emptyGit, branch: 'docs' }), /Unknown branch or ref 'docs'/);
+    assert.strictEqual(logCalled, false);
   });
 
   await t.test('parseCommitLogArgs supports positional, -n, and --limit flags', () => {
@@ -1588,7 +1611,13 @@ test('git skill - getCommitLog unit tests', async (t) => {
   await t.test('passes the branch as a revision, not as a symmetric range', async () => {
     let capturedArgs = null;
     let capturedOpts = null;
+    let capturedRaw = null;
+    const sha = 'b'.repeat(40);
     const mockGit = {
+      raw: async (args) => {
+        capturedRaw = args;
+        return `${sha}\n`;
+      },
       log: async (args, opts) => {
         capturedArgs = args;
         capturedOpts = opts;
@@ -1597,7 +1626,8 @@ test('git skill - getCommitLog unit tests', async (t) => {
     };
 
     await getCommitLog({ git: mockGit, limit: 3, file: 'main.go', branch: 'feat' });
-    assert.deepStrictEqual(capturedArgs, ['feat']);
+    assert.deepStrictEqual(capturedRaw, ['rev-parse', '--verify', '--quiet', 'feat^{commit}']);
+    assert.deepStrictEqual(capturedArgs, [sha]);
     assert.strictEqual(capturedOpts.maxCount, 3);
     assert.strictEqual(capturedOpts.file, 'main.go');
     assert.strictEqual(capturedOpts.from, undefined);

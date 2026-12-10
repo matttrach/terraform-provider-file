@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
+import { Buffer } from 'node:buffer';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { fetchRemote, nonInteractiveEnv } from './fetch.js';
 import { isMainModule } from './is-main-module.js';
@@ -10,29 +10,76 @@ import { assertPlainBranchName } from './push.js';
 import { getDefaultBranches, isProtectedBranch } from './rename-branch.js';
 import { getInProgressOperations } from './status.js';
 
-const execFileAsync = promisify(execFile);
+/** Longest a rebase step may run before it is stopped (a stalled signing prompt, hook, or LFS download). */
+export const REBASE_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Most output kept from one git command, so a runaway command cannot exhaust memory. */
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 /**
  * Runs a history-changing git command without ever opening an editor. `git rebase --continue`
  * otherwise waits for an editor to confirm the commit message, which hangs an agent.
- * simple-git refuses to set an editor, so this goes through execFile. SSH runs in batch mode
+ * simple-git refuses to set an editor, so this spawns git directly. SSH runs in batch mode
  * (as in fetch.js), so a hook or LFS download that needs a password fails instead of waiting.
+ * stdin is /dev/null, so a hook that reads it gets end of input. A step that still stalls (a
+ * signing prompt, a stuck hook or download) is stopped after timeoutMs without waiting for
+ * any process it started; the rebase can then be inspected with --status or undone with --abort.
  * @param {string} cwd
  * @param {Array<string>} args
+ * @param {number} [timeoutMs]
  * @returns {Promise<{ok: boolean, output: string}>}
  */
-async function runNonInteractive(cwd, args) {
-  try {
-    const baseEnv = await nonInteractiveEnv(simpleGit(cwd));
-    const { stdout, stderr } = await execFileAsync('git', args, {
+async function runNonInteractive(cwd, args, timeoutMs = REBASE_TIMEOUT_MS) {
+  const baseEnv = await nonInteractiveEnv(simpleGit(cwd));
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    let timedOut = false;
+    let settled = false;
+    const child = spawn('git', args, {
       cwd,
       env: { ...baseEnv, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' },
-      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return { ok: true, output: `${stdout}${stderr}`.trim() };
-  } catch (err) {
-    return { ok: false, output: `${err.stdout || ''}${err.stderr || ''}`.trim() || String(err.message) };
-  }
+    const collect = (chunk) => {
+      if (size < MAX_OUTPUT_BYTES) {
+        chunks.push(chunk);
+        size += chunk.length;
+      }
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      // A git that ignores SIGTERM is killed outright, so the run still settles.
+      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    }, timeoutMs);
+    const finish = (ok, prefix = '') => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      const output = Buffer.concat(chunks).toString('utf8').trim();
+      resolve({ ok, output: prefix && output ? `${prefix}\n${output}` : prefix || output });
+    };
+    child.on('error', (err) => finish(false, String(err.message)));
+    // A process git started (a hook, gpg) may keep the output pipes open after git is
+    // stopped, so a timed-out run settles on exit instead of waiting for the pipes to close.
+    child.on('exit', () => {
+      if (timedOut) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        const command = args.filter((a, i) => a !== '-c' && args[i - 1] !== '-c').join(' ');
+        finish(
+          false,
+          `git ${command} timed out after ${Math.round(timeoutMs / 1000)}s and was stopped. Run rebase.js --status to see where it is, or rebase.js --abort to undo it.`,
+        );
+      }
+    });
+    child.on('close', (code) => finish(code === 0));
+  });
 }
 
 /**
@@ -165,9 +212,10 @@ async function summarize(git, cwd, run, onto) {
  * @param {boolean} [params.gpgSign=true] Sign the rewritten commits, like commit.js. git remembers the
  *   choice for --continue and --skip.
  * @param {string} [params.cwd]
+ * @param {number} [params.timeoutMs] How long the rebase may run before it is stopped (default 10 minutes).
  * @returns {Promise<RebaseResult>}
  */
-export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = process.cwd() } = {}) {
+export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = process.cwd(), timeoutMs } = {}) {
   if (!onto) {
     throw new Error('Pass the branch or ref to rebase onto, e.g. rebase.js origin/main --fetch.');
   }
@@ -241,14 +289,11 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
   // Rewritten commits are new commits, so sign them the same way commit.js does. A user's
   // rebase.updateRefs=true would also move other local branches (possibly a protected one)
   // that point into the rebased commits, so it is turned off; older git ignores the setting.
-  const run = await runNonInteractive(cwd, [
-    '-c',
-    'rebase.updateRefs=false',
-    'rebase',
-    '--no-autostash',
-    gpgSign ? '--gpg-sign' : '--no-gpg-sign',
-    onto,
-  ]);
+  const run = await runNonInteractive(
+    cwd,
+    ['-c', 'rebase.updateRefs=false', 'rebase', '--no-autostash', gpgSign ? '--gpg-sign' : '--no-gpg-sign', onto],
+    timeoutMs,
+  );
   return { ...(await summarize(git, cwd, run, onto)), branch, onto };
 }
 

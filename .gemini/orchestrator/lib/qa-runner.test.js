@@ -16,6 +16,7 @@ import {
   parseOrchestratorArgs,
   stageAndCommit,
   stageReviewedFiles,
+  untrackedFingerprint,
 } from '../orchestrator.js';
 import { stripDiffMetadata } from './git-release.js';
 import { DEFAULT_FIXER_COMMAND, DEFAULT_QA_COMMANDS, runQAPipeline, shellQuote } from './qa-runner.js';
@@ -357,14 +358,20 @@ test('orchestrator review diff covers untracked files', async (t) => {
       await fs.writeFile(path.join(dir, 'blob.bin'), Buffer.from([0, 1, 2, 3]));
 
       const out = await getUntrackedSections(dir);
-      assert.match(out, /=== New untracked file: new\.txt \(sha256 [0-9a-f]{64}\) ===\nhello/);
-      assert.match(out, /=== New untracked file: blob\.bin \(binary, 4 bytes; sha256 [0-9a-f]{64}\) ===/);
+      assert.match(out, /=== New untracked file: new\.txt \(fingerprint [0-9a-f]{64}\) ===\nhello/);
+      assert.match(out, /=== New untracked file: blob\.bin \(binary, 4 bytes; fingerprint [0-9a-f]{64}\) ===/);
       assert.match(
         out,
-        /=== New untracked file: secret\.txt \(content withheld by \.aiexclude; sha256 [0-9a-f]{64}\) ===/,
+        /=== New untracked file: secret\.txt \(content withheld by \.aiexclude; fingerprint [0-9a-f]{64}\) ===/,
       );
       assert.doesNotMatch(out, /TOP-SECRET/);
       assert.doesNotMatch(out, /New untracked file: ignored\.txt|never shown/);
+      // The withheld file's fingerprint is keyed, so it is not the plain SHA-256 of its content
+      // (which would confirm a guessed secret), but it is stable within the process.
+      const shown = out.match(/secret\.txt \(content withheld by \.aiexclude; fingerprint ([0-9a-f]{64})\)/)[1];
+      assert.notStrictEqual(shown, crypto.createHash('sha256').update('TOP-SECRET\n').digest('hex'));
+      assert.strictEqual(shown, untrackedFingerprint('TOP-SECRET\n'));
+      assert.strictEqual(await getUntrackedSections(dir), out);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -379,7 +386,7 @@ test('orchestrator review diff covers untracked files', async (t) => {
       await fs.chmod(locked, 0o000);
       const out = await getUntrackedSections(dir);
       assert.match(out, /=== New untracked file: locked\.txt \(could not read: EACCES; 15 bytes, mtime [\d.]+\) ===/);
-      assert.match(out, /=== New untracked file: ok\.txt \(sha256 [0-9a-f]{64}\) ===\nfine/);
+      assert.match(out, /=== New untracked file: ok\.txt \(fingerprint [0-9a-f]{64}\) ===\nfine/);
     } finally {
       await fs.chmod(locked, 0o644).catch(() => {});
       await fs.rm(dir, { recursive: true, force: true });
@@ -404,10 +411,13 @@ test('orchestrator review diff covers untracked files', async (t) => {
       const limits = { maxFileBytes: 32, maxTotalBytes: 8 };
 
       const out = await getUntrackedSections(dir, limits);
-      assert.match(out, /=== New untracked file: a\.txt \(sha256 [0-9a-f]{64}\) ===\naaaa/);
-      assert.match(out, /=== New untracked file: b\.txt \(preview budget used, 5 bytes; sha256 [0-9a-f]{64}\) ===/);
+      assert.match(out, /=== New untracked file: a\.txt \(fingerprint [0-9a-f]{64}\) ===\naaaa/);
+      assert.match(
+        out,
+        /=== New untracked file: b\.txt \(preview budget used, 5 bytes; fingerprint [0-9a-f]{64}\) ===/,
+      );
       assert.doesNotMatch(out, /bbbb/);
-      assert.match(out, /=== New untracked file: big\.txt \(large, 64 bytes; sha256 [0-9a-f]{64}\) ===/);
+      assert.match(out, /=== New untracked file: big\.txt \(large, 64 bytes; fingerprint [0-9a-f]{64}\) ===/);
       assert.doesNotMatch(out, /xxxx/);
 
       // The streamed hash of a large file still changes with its content.
@@ -434,7 +444,7 @@ test('orchestrator review diff covers untracked files', async (t) => {
 
       await fs.writeFile(path.join(dir, 'added.txt'), 'first\n');
       const withNew = await getGitDiff(dir);
-      assert.match(withNew, /=== New untracked file: added\.txt \(sha256 [0-9a-f]{64}\) ===\nfirst/);
+      assert.match(withNew, /=== New untracked file: added\.txt \(fingerprint [0-9a-f]{64}\) ===\nfirst/);
       assert.notStrictEqual(hash(withNew), hash(base));
 
       await fs.writeFile(path.join(dir, 'added.txt'), 'second\n');
@@ -459,7 +469,7 @@ test('orchestrator review diff covers untracked files', async (t) => {
       // A symlink's header carries the digest of its target as well
       await fs.symlink('target-a', path.join(dir, 'link'));
       const linkA = await getGitDiff(dir);
-      assert.match(linkA, /=== New untracked file: link \(sha256 [0-9a-f]{64}\) ===\nsymlink -> target-a/);
+      assert.match(linkA, /=== New untracked file: link \(fingerprint [0-9a-f]{64}\) ===\nsymlink -> target-a/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

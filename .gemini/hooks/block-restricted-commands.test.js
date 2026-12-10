@@ -570,6 +570,16 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     await expectShellDecisions(vectors.commandRunnerAllowedCommands, 'allow');
   });
 
+  await t.test('blocks interpreter code read from stdin, like -c/-e', async () => {
+    await expectShellDecisions(vectors.stdinInterpreterBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.stdinInterpreterAllowedCommands, 'allow');
+  });
+
+  await t.test('blocks protected paths named through shell globs and variables', async () => {
+    await expectShellDecisions(vectors.shellPathIndirectionBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.shellPathIndirectionAllowedCommands, 'allow');
+  });
+
   await t.test('blocks grep_search over gitignored files (no_ignore)', async () => {
     for (const payload of vectors.blockedSearchPayloads) {
       const res = await runHook(payload);

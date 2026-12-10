@@ -819,6 +819,9 @@ test('runRalphLoop core lifecycle and control flow', async (t) => {
       assert.ok(
         result.reason.toLowerCase().includes('circuit breaker') || result.reason.toLowerCase().includes('no progress'),
       );
+      // Validation passed, so the halt reason must not claim that it failed
+      assert.doesNotMatch(result.reason, /validation failed/);
+      assert.match(result.reason, /implementation was requested, but no repository changes were made/);
     },
   );
 

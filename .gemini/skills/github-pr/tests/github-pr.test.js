@@ -497,7 +497,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       }
       if (cmd === 'gh') {
         ghCalled = true;
-        return { stdout: JSON.stringify({ number: 1, headRepositoryOwner: { login: 'a' } }) };
+        return { stdout: JSON.stringify({ number: 1, state: 'OPEN', headRepositoryOwner: { login: 'a' } }) };
       }
       return { stdout: '' };
     });
@@ -518,7 +518,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(ghCalled, false);
   });
 
-  await t.test('scopes the gh fallback to the requested repository and branch', async () => {
+  await t.test('scopes the gh fallback to the requested repository and fork head', async () => {
     let ghArgs = null;
     mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
@@ -526,7 +526,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       }
       if (cmd === 'gh') {
         ghArgs = args;
-        return { stdout: JSON.stringify({ number: 42, headRepositoryOwner: { login: 'me' } }) };
+        return { stdout: JSON.stringify({ number: 42, state: 'OPEN', headRepositoryOwner: { login: 'me' } }) };
       }
       return { stdout: '' };
     });
@@ -538,15 +538,43 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     };
     const num = await getCurrentPRNumber(mockOctokit, { owner: 'other', repo: 'project', headOwner: 'me' });
     assert.strictEqual(num, 42);
+    // gh matches a fork PR by its head label, owner:branch.
     assert.deepStrictEqual(ghArgs, [
       'pr',
       'view',
-      'feature/x',
+      'me:feature/x',
       '--repo',
       'other/project',
       '--json',
-      'number,headRepositoryOwner',
+      'number,state,headRepositoryOwner',
     ]);
+    // A branch in the target repository itself is passed bare.
+    // (The mocked gh PR has a different head owner, so the API error is rethrown.)
+    await assert.rejects(
+      getCurrentPRNumber(mockOctokit, { owner: 'Other', repo: 'project', headOwner: 'other' }),
+      /Bad credentials/,
+    );
+    assert.strictEqual(ghArgs[2], 'feature/x');
+  });
+
+  await t.test('ignores a closed or merged PR from the gh fallback', async () => {
+    let state = 'MERGED';
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: JSON.stringify({ number: 9, state, headRepositoryOwner: { login: 'me' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
+    const details = { owner: 'org', repo: 'repo', headOwner: 'me' };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, details), null);
+    state = 'CLOSED';
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, details), null);
+    state = 'OPEN';
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, details), 9);
   });
 
   await t.test('ignores a gh fallback PR from a different head owner', async () => {
@@ -555,7 +583,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
         return { stdout: 'feature/x\n' };
       }
       if (cmd === 'gh') {
-        return { stdout: JSON.stringify({ number: 7, headRepositoryOwner: { login: 'SomeoneElse' } }) };
+        return { stdout: JSON.stringify({ number: 7, state: 'OPEN', headRepositoryOwner: { login: 'SomeoneElse' } }) };
       }
       return { stdout: '' };
     });
@@ -567,7 +595,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
         return { stdout: 'feature/x\n' };
       }
       if (cmd === 'gh') {
-        return { stdout: JSON.stringify({ number: 8, headRepositoryOwner: { login: 'ME' } }) };
+        return { stdout: JSON.stringify({ number: 8, state: 'OPEN', headRepositoryOwner: { login: 'ME' } }) };
       }
       return { stdout: '' };
     });

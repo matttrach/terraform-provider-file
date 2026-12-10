@@ -47,6 +47,8 @@ const STDIN_SETTLE_TIMEOUT_MS = 2000;
 
 /**
  * Runs cspell check on text asynchronously.
+ * tools/validate-commit.js has the same stdin handling (skills stay self-contained, so it is
+ * not shared); keep the two in step.
  * @param {string} text - Text to check
  * @param {string} [repoRoot] - Repository root directory
  * @param {Function} [execFileFn] - Injectable execFile (tests)

@@ -301,6 +301,15 @@ function isUnsafeGitConfigPair(pair) {
 /** Shells that run a -c string, a script operand, or else commands read from stdin. */
 const SHELL_BASE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'fish', 'ksh']);
 
+/** Interpreters whose code cannot be analysed, whether it comes from -c/-e or from stdin. */
+const NON_SHELL_INTERPRETERS = new Set(['node', 'python', 'python2', 'python3', 'ruby', 'perl']);
+
+/**
+ * Interpreter flags that run something other than stdin (`node --test`, `python3 -m pytest`)
+ * or only print information, so an interpreter given one of them and no operand is allowed.
+ */
+const INTERPRETER_NO_STDIN_FLAGS = new Set(['--test', '--run', '-m', '-v', '-V', '--version', '-h', '--help']);
+
 /** Short-option clusters that contain an interpreter's eval option, per interpreter. */
 const NON_SHELL_EVAL_CLUSTER = new Map([
   ['perl', /^-[A-Za-z]*[eE]/],
@@ -686,7 +695,7 @@ function extractExecutables(tokens, depth = 0) {
     // Skip environment variable assignments like FOO=bar, unless the variable's value
     // would be executed as a command (e.g. GIT_SSH_COMMAND='...').
     if (ASSIGNMENT_WORD.test(token)) {
-      if (isUnsafeAssignmentWord(token)) {
+      if (isUnsafeAssignmentWord(token) || assignsProtectedPath(token)) {
         executables.push(denyMarker());
         return executables;
       }
@@ -699,10 +708,16 @@ function extractExecutables(tokens, depth = 0) {
       idx++;
       continue;
     }
-    // A loop header (`for f in a b`) only lists words; nothing in it is executed. A body
+    // A loop header (`for f in a b`) only lists words; nothing in it is executed, but the
+    // words are still path-checked, so `for f in .env; do cat "$f"; done` is denied. A body
     // on the same statement (`for f do rm x`) starts after `do` and is analysed as usual.
     if (LOOP_HEADER_WORDS.has(token)) {
       const doIdx = tokens.indexOf('do', idx + 1);
+      executables.push({
+        executable: token,
+        baseName: token,
+        args: tokens.slice(idx + 1, doIdx === -1 ? undefined : doIdx),
+      });
       if (doIdx === -1) {
         return executables;
       }
@@ -963,6 +978,19 @@ function extractExecutables(tokens, depth = 0) {
       ) {
         executables.push(denyMarker());
         return executables;
+      }
+      // `echo '...' | node` or `python3 - <<EOF` runs code from stdin, like `node -e`. Flags
+      // that run something else (`node --test`) or only print information are allowed.
+      if (NON_SHELL_INTERPRETERS.has(baseName)) {
+        const interpreterFlags = tokens.slice(wrapperArgsStart, idx);
+        if (
+          interpreterFlags.includes('-') ||
+          (idx >= tokens.length &&
+            !interpreterFlags.some((t) => INTERPRETER_NO_STDIN_FLAGS.has(t.split('=')[0]) || /^-m./.test(t)))
+        ) {
+          executables.push(denyMarker());
+          return executables;
+        }
       }
       continue; // Continue unwrapping outer shell wrapper
     }
@@ -1474,6 +1502,41 @@ export function globTargetsProtectedPath(pattern) {
   }
 }
 
+/**
+ * Returns true when a shell word with glob characters names a protected path once its
+ * wildcards are removed, so `cat .env*` is checked as `.env`. Unlike the file-tool check
+ * this does not match the glob against sample paths, because a shell word may be a regex
+ * (`grep '.*' file`), and a word too large to expand is left to the literal check.
+ * @param {string} word - A lowercased, normalized shell word
+ * @returns {boolean}
+ */
+export function shellGlobNamesProtectedPath(word) {
+  if (!/[*?[]/.test(word)) {
+    return false;
+  }
+  const candidates = expandGlobCandidates(word) || [];
+  return candidates.some((candidate) => {
+    const normalized = path.posix.normalize(candidate);
+    const stripped = normalized.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
+    return isPathBlacklisted(normalized) || isPathBlacklisted(stripped);
+  });
+}
+
+/**
+ * Returns true when an assignment word such as `f=.env` stores a protected path, which a
+ * later `cat "$f"` would read without the path ever appearing as an argument.
+ * @param {string} word - An assignment word (NAME=value)
+ * @returns {boolean}
+ */
+export function assignsProtectedPath(word) {
+  const value = word.slice(word.indexOf('=') + 1).replace(/^["']|["']$/g, '');
+  if (!value) {
+    return false;
+  }
+  const canonical = path.posix.normalize(value.replace(/\\/g, '/').toLowerCase());
+  return isPathBlacklisted(canonical) || shellGlobNamesProtectedPath(canonical);
+}
+
 /** Most literal candidates one glob may expand to before the hook gives up and denies. */
 const MAX_GLOB_CANDIDATES = 256;
 
@@ -1681,7 +1744,7 @@ function evaluateRules(tool_name, tool_input) {
           continue;
         }
         const canonicalArg = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
-        if (isPathBlacklisted(canonicalArg)) {
+        if (isPathBlacklisted(canonicalArg) || shellGlobNamesProtectedPath(canonicalArg)) {
           return 'deny';
         }
       }

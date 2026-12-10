@@ -29,6 +29,10 @@ export function validateFetchOptions({ remote, branches = [], all = false }) {
   }
   for (const branch of branches) {
     assertPlainBranchName(branch);
+    // git fetch reads `tag <name>` as refs/tags/<name>:refs/tags/<name>, which writes a local tag
+    if (branch === 'tag') {
+      throw new Error("'tag' is a git fetch keyword, not a branch name; fetch tags with a plain fetch of the remote.");
+    }
   }
 }
 
@@ -114,6 +118,7 @@ export async function nonInteractiveEnv(git) {
  * @param {Array<string>} [params.branches] Branches to fetch (default: all branches of the remote).
  * @param {boolean} [params.all] Fetch every configured remote.
  * @param {boolean} [params.prune] Delete remote-tracking branches that no longer exist on the remote.
+ *   With branches listed, git only prunes within those branches.
  * @param {number} [params.timeoutMs] Give up on a fetch that runs longer than this (default 2 minutes).
  * @returns {Promise<{remotes: Array<string>, changes: Array<RefChange>, missing: Array<string>}>}
  *   `missing` lists requested refs that git fetched without creating a remote-tracking branch.
@@ -276,6 +281,7 @@ Arguments:
 Options:
       --all       Fetch every configured remote
   -p, --prune     Delete remote-tracking branches that no longer exist on the remote
+                  (with branches listed, only those branches are pruned)
       --json      Output the result as JSON
   -h, --help      Show this help message
 

@@ -984,6 +984,16 @@ test('github-ci skill - parseRunArgs and parseDownloadArgs CLI parsing unit test
       limit: 50,
     });
   });
+
+  await t.test('parseSearchArgs treats -h after -- as a pattern, not a help request', () => {
+    assert.strictEqual(parseSearchArgs(['-h']).help, true);
+    assert.strictEqual(parseSearchArgs(['/tmp/logs', '--help']).help, true);
+    assert.deepStrictEqual(parseSearchArgs(['--', '/tmp/logs', '-h']), {
+      logsDir: '/tmp/logs',
+      pattern: '-h',
+      limit: 100,
+    });
+  });
 });
 
 test('github-ci skill - restored failure-handling regressions', async (t) => {
@@ -1220,6 +1230,33 @@ test('github-ci skill - every script prints --help, including through the .agent
       });
     }
   }
+
+  await t.test('a pattern value of -h is not read as a help request', async () => {
+    const os = await import('node:os');
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'ci-help-pattern-'));
+    t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+    await fsp.writeFile(path.join(dir, 'job.txt'), 'step one\nrun -h here\n');
+    const searchOut = execFileSync(process.execPath, [path.join(scriptsDir, 'search_logs.js'), '--', dir, '-h'], {
+      encoding: 'utf8',
+    });
+    assert.doesNotMatch(searchOut, /Usage:/);
+    assert.match(searchOut, /run -h here/);
+    // An invalid run ID fails parsing before any network call, so help must not short-circuit it
+    const viewRun = (() => {
+      try {
+        execFileSync(process.execPath, [path.join(scriptsDir, 'view_run.js'), 'abc', '--grep', '-h'], {
+          encoding: 'utf8',
+          stdio: 'pipe',
+        });
+        return { status: 0, out: '' };
+      } catch (err) {
+        return { status: err.status, out: `${err.stdout}${err.stderr}` };
+      }
+    })();
+    assert.strictEqual(viewRun.status, 1);
+    assert.doesNotMatch(viewRun.out, /Usage:/);
+    assert.match(viewRun.out, /Invalid run ID or URL: 'abc'/);
+  });
 });
 
 test('github-ci skill - audit fixes (failure pattern, download flags, strict parsing)', async (t) => {
@@ -1716,6 +1753,12 @@ test('github-ci skill - view_run', async (t) => {
     assert.strictEqual(defaults.timestamps, true);
     assert.strictEqual(defaults.context, 0);
     assert.strictEqual(parseViewRunArgs(['https://github.com/o/r/actions/runs/5']).log, false);
+    // -h as a --grep value is a pattern; -h as an option is a help request
+    const grepH = parseViewRunArgs(['123', '--grep', '-h']);
+    assert.strictEqual(grepH.grep, '-h');
+    assert.strictEqual(grepH.help, undefined);
+    assert.strictEqual(parseViewRunArgs(['-h']).help, true);
+    assert.strictEqual(parseViewRunArgs(['123', '--help']).help, true);
 
     assert.throws(() => parseViewRunArgs([]), /Missing run ID or URL/);
     assert.throws(() => parseViewRunArgs(['abc']), /Invalid run ID or URL: 'abc'/);

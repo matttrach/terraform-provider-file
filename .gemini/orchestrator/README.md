@@ -16,7 +16,7 @@ Our development lifecycle is steered programmatically by `orchestrator.js`:
 4. **Phase 4: Final User Review & Commit**: The orchestrator shows the unified git diff to the developer in the terminal, asks for confirmation, and creates a signed commit.
 
 > [!WARNING]
-> Phase 4 stages untracked files, so the reviewed diff includes them. The full text of each untracked file that is not gitignored (up to 256 KiB per file and 1 MiB in total) is printed and sent to the model to write the commit message. Files matched by `.aiexclude`, binary files and files over the budget appear only as their size and SHA-256. Keep secrets such as `.env` files out of the model's view by adding them to `.gitignore` or `.aiexclude` before running the orchestrator.
+> Phase 4 stages untracked files, so the reviewed diff includes them. The full text of each untracked file that is not gitignored (up to 256 KiB per file and 1 MiB in total) is printed and sent to the model to write the commit message. Files matched by `.aiexclude`, binary files and files over the budget appear only as their size and a keyed fingerprint (an HMAC with a random per-run key, so it cannot confirm a guess of the content). Keep secrets such as `.env` files out of the model's view by adding them to `.gitignore` or `.aiexclude` before running the orchestrator.
 
 ---
 

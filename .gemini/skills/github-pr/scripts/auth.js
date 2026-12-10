@@ -314,7 +314,9 @@ export async function getHeadOwner(branch, { targetOwner = '' } = {}) {
  * otherwise a branch-name match is only accepted when it is unambiguous. When several
  * open PRs match, a warning is printed and null is returned without guessing.
  * Falls back to `gh pr view <branch> --repo <owner>/<repo>` when the API finds nothing
- * or fails; a fallback result from a different head owner is ignored. If the API lookup
+ * or fails. gh matches a fork PR by `<headOwner>:<branch>`, so that form is passed when the
+ * head owner differs from the target; a fallback result that is not open or comes from a
+ * different head owner is ignored. If the API lookup
  * failed and the fallback also fails, the API error is thrown so auth problems are not
  * reported as "no PR".
  * @param {import('octokit').Octokit} [octokitInstance]
@@ -392,18 +394,21 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
     apiError = err;
   }
 
-  const ghArgs = ['pr', 'view', branch];
+  // gh compares the selector with the PR's head label, which is `owner:branch` for a fork PR.
+  const forkHead = headOwner && target && headOwner.toLowerCase() !== target.owner.toLowerCase();
+  const ghArgs = ['pr', 'view', forkHead ? `${headOwner}:${branch}` : branch];
   if (target) {
     // Scope the lookup to the requested repository instead of the working directory's repo
     ghArgs.push('--repo', `${target.owner}/${target.repo}`);
   }
-  ghArgs.push('--json', 'number,headRepositoryOwner');
+  ghArgs.push('--json', 'number,state,headRepositoryOwner');
   try {
     const { stdout } = await sys.execFileAsync('gh', ghArgs);
     const data = JSON.parse(stdout);
     const prOwner = data?.headRepositoryOwner?.login;
     const ownerMatches = !headOwner || !prOwner || prOwner.toLowerCase() === headOwner.toLowerCase();
-    if (Number.isInteger(data?.number) && ownerMatches) {
+    // gh also returns closed and merged PRs; only an open PR is the current one, as in the API lookup.
+    if (Number.isInteger(data?.number) && data.state === 'OPEN' && ownerMatches) {
       return data.number;
     }
   } catch {

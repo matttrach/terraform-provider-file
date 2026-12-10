@@ -51,13 +51,27 @@ export async function getGitDiff(targetRepoRoot) {
 const MAX_UNTRACKED_PREVIEW_BYTES = 256 * 1024;
 const MAX_UNTRACKED_TOTAL_PREVIEW_BYTES = 1024 * 1024;
 
+// Untracked-file digests are keyed with a per-process random key. A plain SHA-256 of a file
+// withheld by .aiexclude would let anyone who sees the prompt confirm a guess of its content
+// offline. The review and commit checks run in one process, so the digests stay comparable.
+const FINGERPRINT_KEY = crypto.randomBytes(32);
+
 /**
- * Streams a file into SHA-256 so a large file is never held in memory.
+ * Returns the keyed digest (HMAC-SHA-256 with a per-process key) of a string or buffer.
+ * @param {string | Buffer} data
+ * @returns {string} Hex digest
+ */
+export function untrackedFingerprint(data) {
+  return crypto.createHmac('sha256', FINGERPRINT_KEY).update(data).digest('hex');
+}
+
+/**
+ * Streams a file into the keyed digest so a large file is never held in memory.
  * @param {string} fullPath
  * @returns {Promise<string>} Hex digest
  */
-async function sha256File(fullPath) {
-  const hash = crypto.createHash('sha256');
+async function fingerprintFile(fullPath) {
+  const hash = crypto.createHmac('sha256', FINGERPRINT_KEY);
   for await (const chunk of createReadStream(fullPath)) {
     hash.update(chunk);
   }
@@ -68,10 +82,11 @@ async function sha256File(fullPath) {
  * Describes untracked, non-ignored files as `=== New untracked file: <path> ===` sections.
  * `git diff HEAD` omits these files, but Phase 4 stages them, so they must be part of the
  * reviewed snapshot. Text files are shown in full until `maxTotalBytes` of previews have been
- * printed, with their SHA-256 in the header. Binary files, files over `maxFileBytes` (256 KiB), files past the total budget, and
- * files blocked by .aiexclude are shown as their size and SHA-256 only, so any change still
- * alters the verification hash without printing the content. Hashes are streamed, and only
- * files under the per-file limit are read into memory.
+ * printed, with their fingerprint in the header. Binary files, files over `maxFileBytes` (256 KiB), files past the total budget, and
+ * files blocked by .aiexclude are shown as their size and fingerprint only, so any change still
+ * alters the verification hash without printing the content. A fingerprint is a keyed digest
+ * (see `untrackedFingerprint`), so it cannot be compared with a hash of guessed content.
+ * Digests are streamed, and only files under the per-file limit are read into memory.
  * @param {string} root - Repository root
  * @param {{git?: import('simple-git').SimpleGit, maxFileBytes?: number, maxTotalBytes?: number}} [options]
  * @returns {Promise<string>} The sections joined by blank lines, or '' when there are none
@@ -102,11 +117,11 @@ export async function getUntrackedSections(
       stat = await fs.lstat(fullPath);
       if (stat.isSymbolicLink()) {
         const target = `symlink -> ${await fs.readlink(fullPath)}`;
-        const digest = crypto.createHash('sha256').update(target).digest('hex');
+        const digest = untrackedFingerprint(target);
         sections.push(
           excluded.has(file)
-            ? `=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${digest}) ===`
-            : `=== New untracked file: ${file} (sha256 ${digest}) ===\n${target}`,
+            ? `=== New untracked file: ${file} (content withheld by .aiexclude; fingerprint ${digest}) ===`
+            : `=== New untracked file: ${file} (fingerprint ${digest}) ===\n${target}`,
         );
         continue;
       }
@@ -117,29 +132,31 @@ export async function getUntrackedSections(
       }
       if (excluded.has(file)) {
         sections.push(
-          `=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${await sha256File(fullPath)}) ===`,
+          `=== New untracked file: ${file} (content withheld by .aiexclude; fingerprint ${await fingerprintFile(fullPath)}) ===`,
         );
         continue;
       }
       if (stat.size > maxFileBytes) {
         sections.push(
-          `=== New untracked file: ${file} (large, ${stat.size} bytes; sha256 ${await sha256File(fullPath)}) ===`,
+          `=== New untracked file: ${file} (large, ${stat.size} bytes; fingerprint ${await fingerprintFile(fullPath)}) ===`,
         );
         continue;
       }
       const content = await fs.readFile(fullPath);
-      const digest = crypto.createHash('sha256').update(content).digest('hex');
+      const digest = untrackedFingerprint(content);
       if (content.includes(0)) {
-        sections.push(`=== New untracked file: ${file} (binary, ${content.length} bytes; sha256 ${digest}) ===`);
+        sections.push(`=== New untracked file: ${file} (binary, ${content.length} bytes; fingerprint ${digest}) ===`);
       } else if (previewBytes + content.length > maxTotalBytes) {
         sections.push(
-          `=== New untracked file: ${file} (preview budget used, ${content.length} bytes; sha256 ${digest}) ===`,
+          `=== New untracked file: ${file} (preview budget used, ${content.length} bytes; fingerprint ${digest}) ===`,
         );
       } else {
         previewBytes += content.length;
         // The digest covers what the shown text cannot: trailing whitespace, line endings,
         // invalid UTF-8, and lines the verification hash strips as diff metadata.
-        sections.push(`=== New untracked file: ${file} (sha256 ${digest}) ===\n${content.toString('utf8').trimEnd()}`);
+        sections.push(
+          `=== New untracked file: ${file} (fingerprint ${digest}) ===\n${content.toString('utf8').trimEnd()}`,
+        );
       }
     } catch (err) {
       if (err.code === 'ENOENT') {

@@ -217,7 +217,7 @@ function requireNonNegativeInt(flag, value) {
  * @param {Array<string>} [args]
  * @returns {{runRef: string, repo?: string, job?: string, failed: boolean, log: boolean, grep?: string,
  *   ignoreCase: boolean, fixedStrings: boolean, context: number, limit: number, json: boolean,
- *   timestamps: boolean}}
+ *   timestamps: boolean, help?: boolean}}
  */
 export function parseViewRunArgs(args = []) {
   const opts = {
@@ -238,7 +238,10 @@ export function parseViewRunArgs(args = []) {
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '-R' || a === '--repo') {
+    if (a === '-h' || a === '--help') {
+      // Checked here, not with args.includes(), so '--grep -h' stays a pattern
+      return { ...opts, help: true };
+    } else if (a === '-R' || a === '--repo') {
       opts.repo = requireOptionValue(args, i++);
     } else if (a.startsWith('-R=') || a.startsWith('--repo=')) {
       opts.repo = requireEqualsValue(a);
@@ -593,14 +596,14 @@ Environment Variables:
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.includes('-h') || args.includes('--help')) {
-    printHelp();
-    process.exit(0);
-  }
   let opts;
   let target;
   try {
     opts = parseViewRunArgs(args);
+    if (opts.help) {
+      printHelp();
+      process.exit(0);
+    }
     target = resolveRunTarget(opts.runRef, opts.repo);
   } catch (err) {
     console.error(`❌ ${err.message}`);

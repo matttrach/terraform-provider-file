@@ -55,7 +55,7 @@ export function parseProjectArgs(argv) {
   if (!Number.isInteger(limit) || limit < 1 || String(limit) !== values.limit.trim()) {
     throw new Error(`Invalid --limit '${values.limit}'. Expected a positive integer.`);
   }
-  if (values.owner !== undefined && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(values.owner)) {
+  if (values.owner !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(values.owner)) {
     throw new Error(`Invalid --owner '${values.owner}'. Expected a user or organization login.`);
   }
   const searchParts = [values.search, ...positionals].filter((s) => s && s.trim());
@@ -113,6 +113,7 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
   let login = owner;
   let after = null;
   let hidden = 0;
+  let readable = 0;
   // True when the last page read said more projects follow
   let morePages = false;
 
@@ -148,6 +149,8 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
         hidden += 1;
         continue;
       }
+      // Count readable nodes before the closed filter, so closed projects are not reported as unreadable
+      readable += 1;
       if (!closed && node.closed) {
         continue;
       }
@@ -168,7 +171,7 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
     );
   }
 
-  if (hidden > 0 && projects.length === 0) {
+  if (hidden > 0 && readable === 0) {
     warnings.push(
       `None of the ${totalCount ?? hidden} project(s) are readable with this token; ${PROJECT_ACCESS_HINT}`,
     );

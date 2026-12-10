@@ -1167,6 +1167,8 @@ test('github-issues skill - list_projects', async (t) => {
     assert.throws(() => parseProjectArgs(['-n', '0']), /Invalid --limit/);
     assert.throws(() => parseProjectArgs(['-n', '5x']), /Invalid --limit/);
     assert.throws(() => parseProjectArgs(['--owner', 'bad/owner']), /Invalid --owner/);
+    // Enterprise Managed User logins contain an underscore
+    assert.strictEqual(parseProjectArgs(['--owner', 'jdoe_acme']).owner, 'jdoe_acme');
     assert.throws(() => parseProjectArgs(['--bogus']), /Unknown option/);
   });
 
@@ -1273,6 +1275,17 @@ test('github-issues skill - list_projects', async (t) => {
 
     const partial = await listProjects({ octokit: { graphql: async () => page([null, node(1)]) }, owner: 'o' });
     assert.match(partial.warnings[0], /1 project\(s\) are hidden/);
+
+    // Readable closed projects that the closed filter drops are not unreadable
+    const closedOnly = await listProjects({
+      octokit: {
+        graphql: async () => page([null, node(1, { closed: true }), node(2, { closed: true })], { totalCount: 3 }),
+      },
+      owner: 'o',
+    });
+    assert.deepStrictEqual(closedOnly.projects, []);
+    assert.strictEqual(closedOnly.warnings.length, 1);
+    assert.match(closedOnly.warnings[0], /^1 project\(s\) are hidden/);
   });
 
   await t.test('listProjects reports missing owners and scope errors', async () => {
@@ -1387,6 +1400,9 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.strictEqual(coerceFieldValue('null'), null);
     assert.strictEqual(coerceFieldValue('2728'), 2728);
     assert.strictEqual(coerceFieldValue('-3'), -3);
+    // Integers beyond Number's safe range stay exact strings, as with gh api -F
+    assert.strictEqual(coerceFieldValue('9007199254740993'), '9007199254740993');
+    assert.strictEqual(coerceFieldValue('9007199254740991'), 9007199254740991);
     assert.strictEqual(coerceFieldValue('1.5'), '1.5');
     assert.strictEqual(coerceFieldValue('rancher'), 'rancher');
     assert.strictEqual(coerceFieldValue(''), '');

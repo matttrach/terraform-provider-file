@@ -553,6 +553,12 @@ export function toolExecutionTimeoutError(timeoutMs, cause) {
  * (a `tool_call_request`, `content`, or `thought` chunk after a `finished` chunk), which implies
  * the SDK already ran the tools. Missing completion signals only keep the longer timeout armed;
  * they never cause an early abort.
+ *
+ * The tool timeout is armed from the first `tool_call_request`, not from `finished`: the SDK runs
+ * the requested tools when the model stream ends, whether or not a `finished` chunk was yielded, so
+ * waiting for `finished` could abort a long tool run under the short idle timeout. The trade-off is
+ * that a model that stalls between a tool request and the end of its response is caught by the
+ * longer tool timeout.
  */
 export class StreamIdleWatchdog {
   #idleTimeoutMs;

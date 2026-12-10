@@ -210,6 +210,8 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'clean',
   'restore',
   'add',
+  // Built-in synonym for add
+  'stage',
   'rm',
   'mv',
   'merge',
@@ -261,6 +263,9 @@ export const GIT_MUTATING_SUBVERBS = new Map([
     new Set(['add', 'update', 'deinit', 'sync', 'set-url', 'set-branch', 'absorbgitdirs', 'init', 'foreach']),
   ],
   ['sparse-checkout', new Set(['init', 'set', 'add', 'reapply', 'disable'])],
+  // contrib, but shipped with most git packages; push and pull reach the remote
+  ['subtree', new Set(['add', 'merge', 'pull', 'push', 'split'])],
+  ['rerere', new Set(['forget', 'clear', 'gc'])],
 ]);
 
 export const MUTATING_REMOTE_SUBCOMMANDS = new Set([
