@@ -8,7 +8,7 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 | Status       | Count |
 | ------------ | ----- |
-| covered      | 43    |
+| covered      | 45    |
 | KNOWN DEFECT | 4     |
 | MISSING      | 0     |
 | exempt       | 0     |
@@ -156,3 +156,19 @@ Keep several snapshots of the same file side by side (examples/use-cases/local_s
 | Tier   | Uses                                | Status  | Tests                                        |
 | ------ | ----------------------------------- | ------- | -------------------------------------------- |
 | medium | `file_local`, `file_local_snapshot` | covered | `test/local_snapshot/multiple/basic_test.go` |
+
+### `linux-release`
+
+Before a release, run every medium workflow and lifecycle suite natively on a fresh SLES 15 server in AWS, with the oldest supported terraform (1.5.7) and a provider compiled on that server, the way a user's Linux terraform runner would (test/test_relay).
+
+| Tier  | Uses                                                                                                                                    | Status  | Tests                          |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------ |
+| large | `file_local`, `file_local_directory`, `file_local_snapshot`, `data.file_local`, `data.file_local_directory`, `data.file_local_snapshot` | covered | `test/e2e/relay/relay_test.go` |
+
+### `relay-server-info`
+
+Record how to reach real infrastructure created in the same apply (an EC2 server's address and user) in a local file for other tools to read (test/test_relay).
+
+| Tier  | Uses         | Status  | Tests                          |
+| ----- | ------------ | ------- | ------------------------------ |
+| large | `file_local` | covered | `test/e2e/relay/relay_test.go` |

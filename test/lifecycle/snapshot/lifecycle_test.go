@@ -101,7 +101,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 
 	ws.Steps(
 		// product-map: file_local_snapshot targeted-apply
-		lifecycle.Step{Name: "targeted apply creates the target and its dependencies", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "targeted apply creates the target and its dependencies", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(s))
 			w.Apply("-target=file_local_snapshot.plain")
 			w.RequireState("file_local.source", "file_local.other", "file_local_snapshot.plain")
@@ -114,7 +114,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			requireSnapshots(t, w, "version one", "version one")
 		}},
 		// product-map: file_local_snapshot replan
-		lifecycle.Step{Name: "re-plan is empty", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "re-plan is empty", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local_snapshot drift
@@ -204,7 +204,7 @@ func TestLifecycleSnapshot(t *testing.T) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local_snapshot targeted-destroy
-		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Destroy("-target=file_local_snapshot.compressed")
 			// Terraform keeps a dependent data source's last result in state after a targeted destroy.
 			w.RequireState("file_local.source", "file_local.other", "file_local_snapshot.plain", "data.file_local_snapshot.plain", "data.file_local_snapshot.compressed")
@@ -227,7 +227,7 @@ import {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local_snapshot destroy
-		lifecycle.Step{Name: "full destroy removes everything", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "full destroy removes everything", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(s))
 			w.Destroy()
 			w.RequireState()

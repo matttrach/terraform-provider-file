@@ -69,7 +69,7 @@ func TestLifecycleDirectory(t *testing.T) {
 
 	ws.Steps(
 		// product-map: file_local_directory targeted-apply
-		lifecycle.Step{Name: "targeted apply creates only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "targeted apply creates only the target", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, nested, listed))
 			w.Apply("-target=file_local_directory.a")
 			w.RequireState("file_local_directory.a")
@@ -91,7 +91,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			}
 		}},
 		// product-map: file_local_directory replan
-		lifecycle.Step{Name: "re-plan is empty", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "re-plan is empty", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local_directory forced-replace
@@ -137,7 +137,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local_directory targeted-destroy
-		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Destroy("-target=file_local_directory.nested")
 			w.RequireState("file_local_directory.a", "file_local_directory.listed", "file_local.inside", "data.file_local_directory.listed")
 			w.RequireAbsent("q")
@@ -176,7 +176,7 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.Remove("existing")
 		}},
 		// product-map: file_local_directory destroy
-		lifecycle.Step{Name: "full destroy removes everything", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "full destroy removes everything", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, nested, listed))
 			w.Destroy()
 			w.RequireState()

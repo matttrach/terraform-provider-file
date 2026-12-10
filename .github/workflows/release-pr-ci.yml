@@ -30,7 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
+    # The large tier deploys a server and runs the medium suite on it; `make testlarge` stops at
+    # 50 minutes, which leaves time to destroy the relay before the job is cancelled.
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -69,6 +71,18 @@ jobs:
           ZONE: ${{secrets.ZONE}}
           IDENTIFIER: ${{github.run_id}}
         run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh acc-relay
+      # test/run_tests.sh cleans up on any exit it sees; this catches jobs that are cancelled or time
+      # out before it can. Ids start with IDENTIFIER, and test/cleanup.sh accepts that prefix.
+      - name: Clean Up Relay Leftovers
+        id: cleanup-relay
+        if: always() && steps.aws-creds.outcome == 'success'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws-creds.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws-creds.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws-creds.outputs.aws-session-token }}
+          AWS_REGION: us-west-2
+          IDENTIFIER: ${{github.run_id}}
+        run: .github/workflows/scripts/nix-run.sh bash test/cleanup.sh "$IDENTIFIER"
 
   rc-release:
     needs:

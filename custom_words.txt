@@ -124,6 +124,7 @@ shellcheck
 shfmt
 signingkey
 simplifiable
+SLES
 stalediff
 staticcheck
 statting

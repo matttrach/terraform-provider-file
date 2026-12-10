@@ -74,7 +74,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 
 	ws.Steps(
 		// product-map: file_local targeted-apply
-		lifecycle.Step{Name: "targeted apply creates only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "targeted apply creates only the target", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, b, p))
 			w.Apply("-target=file_local.a")
 			w.RequireState("file_local.a")
@@ -94,7 +94,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			}
 		}},
 		// product-map: file_local replan
-		lifecycle.Step{Name: "re-plan is empty", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "re-plan is empty", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local forced-replace
@@ -212,7 +212,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local targeted-destroy
-		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "targeted destroy removes only the target", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Destroy("-target=file_local.b")
 			w.RequireState("file_local.a", "file_local.protected", "data.file_local.a")
 			w.RequireAbsent("sub/b.txt")
@@ -238,7 +238,7 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local destroy
-		lifecycle.Step{Name: "full destroy removes everything", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "full destroy removes everything", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(config(a, b, p))
 			w.Destroy()
 			w.RequireState()

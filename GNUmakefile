@@ -59,8 +59,8 @@ testmedium: build
 	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./test/summarize.sh" -- ./... -v -p=10 -timeout=300s -cover -tags=medium
 	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=900s -tags=medium
 
-testlarge: build
-	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -tags=large -timeout=1800s
+testlarge:
+	bash ./test/run_tests.sh
 
 testacc: testmedium
 

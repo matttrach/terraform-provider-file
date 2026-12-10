@@ -108,6 +108,23 @@
       "description": "Keep several snapshots of the same file side by side (examples/use-cases/local_snapshot_multiple).",
       "tier": "medium",
       "uses": ["file_local", "file_local_snapshot"]
+    },
+    "linux-release": {
+      "description": "Before a release, run every medium workflow and lifecycle suite natively on a fresh SLES 15 server in AWS, with the oldest supported terraform (1.5.7) and a provider compiled on that server, the way a user's Linux terraform runner would (test/test_relay).",
+      "tier": "large",
+      "uses": [
+        "file_local",
+        "file_local_directory",
+        "file_local_snapshot",
+        "data.file_local",
+        "data.file_local_directory",
+        "data.file_local_snapshot"
+      ]
+    },
+    "relay-server-info": {
+      "description": "Record how to reach real infrastructure created in the same apply (an EC2 server's address and user) in a local file for other tools to read (test/test_relay).",
+      "tier": "large",
+      "uses": ["file_local"]
     }
   }
 }
