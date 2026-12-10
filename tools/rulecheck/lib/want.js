@@ -19,7 +19,7 @@ const WANT_PATTERN = /\/\/\s*want(-above)?:\s*([a-z0-9-]+(?:\s*,\s*[a-z0-9-]+)*)
  */
 export function collectWants(root) {
   const keys = [];
-  for (const file of listFiles(root, { include: ['**/*.{js,mjs,go}'] })) {
+  for (const file of listFiles(root, { include: ['**/*.{js,mjs,go}', '**/go.mod'] })) {
     const lines = fs.readFileSync(path.join(root, file), 'utf8').split('\n');
     lines.forEach((text, index) => {
       const match = WANT_PATTERN.exec(text);

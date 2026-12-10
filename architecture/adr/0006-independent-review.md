@@ -1,0 +1,30 @@
+# 0006. Contextless review and audited Copilot findings
+
+- Status: Accepted
+- Date: 2026-12-10
+
+## Context
+
+An agent that reviews its own work shares the author's assumptions: it has read the plan and the
+conversation, so it sees what was intended rather than what was written. Third-party review by
+Copilot is independent, but without a record nobody can tell whether its findings are useful or
+whether they show that earlier checks are failing.
+
+## Decision
+
+- `tools/review` builds a review prompt from the diff and `audit/REVIEW_RUBRIC.md` only, excludes
+  the author's working context (plans and agent configuration), and can pipe it to any agent
+  command. The reviewer reports `VERDICT: PASS` or `VERDICT: FAIL`.
+- Authors answer every Copilot review thread with `audit: accepted`, `audit: rejected` or
+  `audit: duplicate`. `tools/copilot-audit` records the counts per pull request in
+  `audit/copilot-stats.json` and renders `audit/COPILOT_AUDIT.md`.
+- Accepted Copilot findings are defects that escaped the lower layers. When their recent average
+  rises well above the baseline, `make copilot-audit-check` fails until a remediation (a new rule,
+  test or rubric entry) is recorded.
+
+## Consequences
+
+- Review quality becomes measurable, and a spike leads to a fix in the deterministic layers rather
+  than more manual review.
+- Authors must mark Copilot threads before recording stats.
+- The merge gate does not yet require the markers; that is an open decision.

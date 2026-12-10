@@ -360,6 +360,13 @@ jobs:
       - name: Run Static Rule Checks
         id: run-rule-checks
         run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh rulecheck
+      - name: Publish Verification Summary
+        id: publish-verification-summary
+        if: always()
+        run: |
+          if [[ -f verification-summary.md ]]; then
+            cat verification-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   acceptance-tests:
     name: 'Acceptance Tests (No Relay)'

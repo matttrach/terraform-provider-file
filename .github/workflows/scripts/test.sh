@@ -117,12 +117,29 @@ run_agent_script_tests() {
 
 run_rule_checks() {
   ensure_node_dependencies
+  # Run every check even when one fails, so the verification summary covers all of them.
+  local status=0
   echo "==> Running static rule checks..."
-  make rulecheck
+  make rulecheck || status=1
   echo "==> Checking the product map..."
-  make productmap-check
+  make productmap-check || status=1
   echo "==> Checking the Copilot audit statistics..."
-  make copilot-audit-check
+  make copilot-audit-check || status=1
+  write_verification_summary
+  return "${status}"
+}
+
+# Writes verification-summary.md for reviewers (CI appends it to the job summary). The summary is
+# informational, so a failure to produce it does not fail the job.
+write_verification_summary() {
+  local args=()
+  if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
+    args+=(--base "origin/${GITHUB_BASE_REF}")
+  fi
+  echo "==> Writing the verification summary to verification-summary.md..."
+  if ! node tools/verify-summary/cli.js ${args[@]+"${args[@]}"} >verification-summary.md; then
+    echo "Warning: the verification summary could not be produced." >&2
+  fi
 }
 
 run_all_tests() {

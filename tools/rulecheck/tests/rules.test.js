@@ -8,6 +8,7 @@ import { compileGoEngine, runGoEngine } from '../lib/go-engine.js';
 import { analyzeJs, parseJs } from '../lib/js-ast.js';
 import { runRules } from '../lib/runner.js';
 import { RULES, selectRules } from '../rules/index.js';
+import { directRequires, mentions } from '../rules/architecture-docs.js';
 import { evaluateJsFile } from '../rules/no-untested-code.js';
 import {
   DEFAULT_OPTIONS,
@@ -263,5 +264,52 @@ describe('no-untested-code JS evaluation', () => {
     const [finding] = evaluateJsFile('a.js', analysis, [ranges]);
     assert.equal(finding.symbol, 'f');
     assert.equal(finding.message, '2 statement(s) never executed (line(s) 3, 4) by any test');
+  });
+});
+
+describe('architecture-docs', () => {
+  test('mentions matches whole paths, with an optional trailing slash', () => {
+    assert.ok(mentions('see `internal/provider/`.', 'internal/provider'));
+    assert.ok(mentions('internal/provider', 'internal/provider'));
+    assert.ok(mentions('It lives in internal/provider.', 'internal/provider'));
+    assert.ok(!mentions('see internal/provider/file_local', 'internal/provider'));
+    assert.ok(!mentions('see my-internal/provider', 'internal/provider'));
+    assert.ok(!mentions('example.com/a.b', 'example.com/a'));
+    assert.ok(mentions('uses (example.com/a+b)', 'example.com/a+b'));
+  });
+
+  test('directRequires reads single-line and block requirements and skips indirect ones', () => {
+    const goMod = [
+      'module m',
+      '',
+      'require a.example/x v1.0.0',
+      'require (',
+      '\t// a comment line',
+      '\tb.example/y v1.0.0',
+      '\tc.example/z v1.0.0 // indirect',
+      ')',
+      'replace a.example/x => ../x',
+    ].join('\n');
+    assert.deepEqual(directRequires(goMod), [
+      { module: 'a.example/x', line: 3 },
+      { module: 'b.example/y', line: 6 },
+    ]);
+  });
+
+  test('works without a go.mod and reports a package even without a package clause', async () => {
+    const result = await runOne('architecture-docs', { 'internal/a/a.go': '// no package clause\n' });
+    assert.deepEqual(
+      result.findings.map((f) => [f.file, f.line, f.symbol, f.detail]),
+      [['internal/a/a.go', 1, 'internal/a', 'package']],
+    );
+  });
+
+  test('honors a custom docs location and ignored packages', async () => {
+    const result = await runOne(
+      'architecture-docs',
+      { 'docs/arch.md': 'internal/a', 'internal/a/a.go': 'package a\n', 'cmd/b/b.go': 'package main\n' },
+      { rules: { 'architecture-docs': { docs: ['docs/*.md'], ignorePackages: ['cmd/b'] } } },
+    );
+    assert.equal(result.status, 'clean');
   });
 });

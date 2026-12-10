@@ -18,6 +18,7 @@ node tools/rulecheck/cli.js --help
 | `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go).                            |
 | `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Replaces the regex-based `check-catch.js`, which was never actually executed.                                        |
 | `test-size`         | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`. |
+| `architecture-docs` | Go        | Every Go package in scope and every direct `go.mod` requirement is named, as a whole path, in `architecture/**/*.md` ([architecture/README.md](../../architecture/README.md)).               |
 
 ## How pass/fail is decided
 
@@ -61,7 +62,7 @@ produces a byte-identical report.
    - The self-test requires the findings to match the annotations exactly. Pass fixtures must have no
      annotations, and fail fixtures must have at least one. A rule that silently stops detecting anything
      therefore fails CI.
-   - Go fixtures need a `go.mod`. JS coverage fixtures name their tests `*.spec.js`, so the repository's own
+   - Go fixtures need a `go.mod`, which may also carry `// want:` annotations. JS coverage fixtures name their tests `*.spec.js`, so the repository's own
      `tools/**/*.test.js` glob does not pick them up.
 4. Run `make rulecheck-selftest`, then `make rulecheck-baseline` if the new rule has pre-existing findings.
 

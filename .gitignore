@@ -23,6 +23,7 @@ modules-dev/
 *.iml
 report.json
 rulecheck-report.json
+verification-summary.md
 
 .nix-script.sh
 .claude/settings.local.json

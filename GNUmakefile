@@ -135,4 +135,9 @@ copilot-audit-report:
 copilot-audit-check:
 	node tools/copilot-audit/cli.js check
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check
+# Markdown summary of the verification results for reviewers (tools/verify-summary/README.md).
+# Run `make rulecheck` first; BASE=origin/main adds the rule baseline delta.
+verify-summary:
+	node tools/verify-summary/cli.js $(if $(BASE),--base $(BASE))
+
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary
