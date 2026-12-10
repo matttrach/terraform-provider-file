@@ -1,4 +1,9 @@
 version: '2'
+run:
+  # Lint the medium and large test tiers too (see test/README.md).
+  build-tags:
+    - medium
+    - large
 linters:
   default: none
   enable:

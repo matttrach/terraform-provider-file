@@ -22,6 +22,8 @@ export const DEFAULT_OPTIONS = Object.freeze({
   },
   go: {
     packages: ['./...'],
+    // Build tags passed to `go test -tags=...`, e.g. ["medium"] so tier-tagged tests count.
+    tags: [],
   },
 });
 
@@ -151,6 +153,7 @@ async function checkGo(ctx, options) {
         'test',
         ...options.packages,
         '-count=1',
+        ...(options.tags.length > 0 ? [`-tags=${options.tags.join(',')}`] : []),
         '-covermode=set',
         `-coverpkg=${options.packages.join(',')}`,
         `-coverprofile=${profile}`,

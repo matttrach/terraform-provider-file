@@ -37,7 +37,7 @@ buildrace:
 
 testcompile:
 	@if [ -d "./test" ] && [ -f "./test/go.mod" ]; then \
-		(cd ./test && go test -run=^$$ ./...); \
+		(cd ./test && go test -run=^$$ -tags=medium ./... && go test -run=^$$ -tags=large ./...); \
 	fi
 
 compile: build testcompile
@@ -48,25 +48,38 @@ generate:
 dt: # run specific unit test
 	gotestsum --format standard-verbose -- $(t)
 
+# Test tiers (Google SET sizes, see test/README.md):
+#   small  - untagged *_test.go: in-process only, no filesystem/network/subprocess. `make test`
+#   medium - `//go:build medium`: local only, may touch the filesystem and run terraform. `make testmedium`
+#   large  - `//go:build large`: e2e on real infrastructure (AWS relay), release PRs only. `make testlarge`
 test:
 	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./test/summarize.sh" -- ./... -v -p=10 -timeout=300s -cover
 
-testacc: build
-	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=900s
+testmedium: build
+	gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./test/summarize.sh" -- ./... -v -p=10 -timeout=300s -cover -tags=medium
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=900s -tags=medium
 
-testaccrelay: build
-	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -tags=relay -timeout=1800s
+testlarge: build
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -tags=large -timeout=1800s
+
+testacc: testmedium
+
+testaccrelay: testlarge
 
 testracc: buildrace
-	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s -tags=medium
 
 et: build
-	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=300s -run=$(t)
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=1 -timeout=300s -tags=medium -run=$(t)
 
 rt: buildrace
-	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s -run=$(t)
+	cd test && REPO_ROOT="../../../." gotestsum --format standard-verbose --jsonfile report.json --post-run-command "./summarize.sh" -- ./... -v -p=100 -timeout=3000s -tags=medium -run=$(t)
 
 unit: test
+
+medium: testmedium
+
+large: testlarge
 
 acc: testacc
 
@@ -88,4 +101,4 @@ rulecheck-baseline:
 rulecheck-selftest:
 	node --test "tools/rulecheck/tests/**/*.test.js"
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testacc testaccrelay debug unit acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest

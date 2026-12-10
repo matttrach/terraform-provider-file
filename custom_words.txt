@@ -179,3 +179,6 @@ yubi
 baselined
 nolint
 rulecheck
+terratest
+testlarge
+testmedium

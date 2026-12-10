@@ -1,0 +1,7 @@
+{
+  "rules": {
+    "test-size": {
+      "tieredRoots": ["e2e/"]
+    }
+  }
+}

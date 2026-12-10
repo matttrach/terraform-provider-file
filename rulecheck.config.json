@@ -36,8 +36,12 @@
         ]
       },
       "go": {
-        "packages": ["./..."]
+        "packages": ["./..."],
+        "tags": ["medium"]
       }
+    },
+    "test-size": {
+      "tieredRoots": ["test/"]
     },
     "remote-call-retry": {
       "js": {

@@ -6,11 +6,15 @@ This document provides a comprehensive guide to the testing framework, test harn
 
 ## 1. Testing Framework Overview
 
-This project uses **Go (1.24+)** and **Terratest** to write and run end-to-end integration and acceptance tests.
-The tests are split into:
+This project uses **Go (1.26+)** and **Terratest**. Tests are classified by size, following the Google SET small/medium/large taxonomy. The size decides where a test may run and what it may touch:
 
-- **Unit/Local Integration Tests:** Run on the developer's local machine against local file systems.
-- **AWS Test Relay Validation Tests:** Automatically deploy resources on AWS, upload the provider source and test binaries, run native OS-level concurrency and validation tests, and monitor them remotely over SSH.
+| Tier   | Build tag           | Where it lives                                                                                                             | What it may touch                                                                                          | Run with                               |
+| ------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Small  | none                | `internal/**/*_test.go`                                                                                                    | Only the test process: in-memory fakes, no filesystem, network, subprocesses, or working-directory changes | `make test`                            |
+| Medium | `//go:build medium` | OS clients in `internal/**` (real filesystem in `t.TempDir()`), and all of `test/**` (terratest driving the terraform CLI) | Anything on the local machine                                                                              | `make testmedium` (`make testacc`)     |
+| Large  | `//go:build large`  | `test/**` e2e workflows                                                                                                    | Real infrastructure (AWS relay); skips without AWS credentials                                             | `make testlarge` (`make testaccrelay`) |
+
+The [`test-size` rulecheck rule](../tools/rulecheck/README.md) enforces the taxonomy: untagged tests may not import `os/exec`, `net`, `net/http` or terratest, or call filesystem functions such as `os.WriteFile` and `t.TempDir()`. Every test under `test/` must also declare a tier tag. Medium tests count toward the `no-untested-code` coverage rule, which runs `go test -tags=medium`.
 
 ---
 
@@ -39,19 +43,25 @@ This instructs the local Terraform CLI to bypass registry resolution for `"ranch
 
 All tests are run via the `GNUmakefile` at the project root:
 
-1. **Unit/Integration Tests:**
+1. **Small tests** (fast, in-process; run them constantly):
 
    ```bash
    make test
    ```
 
-2. **Acceptance Tests (including AWS Relay tests if credentials are set):**
+2. **Medium tests** (small tests again with `-tags=medium`, plus the terratest suite in `test/`; run them before pushing):
 
    ```bash
-   make testacc
+   make testmedium   # alias: make testacc
    ```
 
-Both targets first run the `build` step to compile the latest code into `./bin/terraform-provider-file` and then trigger `gotestsum` inside the `test/` directory.
+3. **Large tests** (e2e on real AWS infrastructure; CI runs them on release PRs only):
+
+   ```bash
+   make testlarge    # alias: make testaccrelay
+   ```
+
+The medium and large targets first run the `build` step to compile the latest code into `./bin/terraform-provider-file`, then run `gotestsum` inside the `test/` directory. Use `make et t=TestName` to run a single medium test.
 
 ---
 
@@ -103,13 +113,13 @@ The **AWS Test Relay** is a multi-tier test execution harness designed to deploy
   - Generates `.terraformrc_remote` to set up developer overrides on the VM.
   - Uses Terraform `file` provisioners to copy:
     - The complete `test/` and `examples/` source directories.
-    - The precompiled test suite binary (`spinning.test`).
+    - The precompiled remote test suite binary (`<feature>.test`).
     - The provider's Go source code (`main.go`, `go.mod`, `go.sum`, `internal/`).
   - Uses a `remote-exec` provisioner to bootstrap the VM:
     1. Installs Terraform 1.5.7 and Go 1.26.0.
     2. Compiles the provider natively on the SLES kernel with the exact Go version.
     3. Runs the remote-side test binary natively.
-- **The Go Controller (`test/local/spinning/spinning_test.go` pattern):**
+- **The Go Controller (a `//go:build large` test in `test/`):**
   - Coordinates the entire multi-tier execution on the host machine.
   - Directly handles SSH credential setup and in-memory key agents.
   - Asynchronously executes the workstation-side Terraform Apply in a background goroutine so that the main thread can actively poll, monitor, and manage the remote execution.
@@ -120,19 +130,19 @@ The **AWS Test Relay** is a multi-tier test execution harness designed to deploy
 
 This section outlines the exact implementation pattern required to write a new AWS Test Relay test. Both human engineers and AI agents must follow this structure to ensure robust execution, fast early-failure detection, and perfect resource cleanup.
 
-### Step 1: Declare the `relay` Go Build Constraint (Isolation standard)
+### Step 1: Declare the `large` Go Build Constraint (Isolation standard)
 
-To prevent the test relay test from compiling or executing during standard, lightweight workstation test runs or standard CI pull request workflows (which lack AWS access keys), you **must** specify the `relay` build tag as the very first line of your test file:
+To prevent the test relay test from compiling or executing during small and medium runs or standard CI pull request workflows (which lack AWS access keys), you **must** specify the `large` build tag as the very first line of your test file:
 
 ```go
-//go:build relay
+//go:build large
 
 package your_feature
 ```
 
-This isolates the test, ensuring it is only executed during explicit relay-specific acceptance test runs via:
+This isolates the test, ensuring it is only executed during large (relay) test runs via:
 
-- `make testaccrelay`
+- `make testlarge` (alias `make testaccrelay`)
 - `bash .github/workflows/scripts/test.sh acc-relay`
 
 ### Step 2: Check AWS Credentials (Friendliness & CI Integration)

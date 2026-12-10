@@ -54,7 +54,10 @@ export async function runRules({ root, config, ruleIds }) {
       root: absRoot,
       config,
       options: config.rules[rule.id] ?? {},
-      files: (lang) => (rule.languages.includes(lang) ? listFiles(absRoot, ruleScope(config, rule.id, lang)) : []),
+      files: (lang) =>
+        rule.languages.includes(lang)
+          ? listFiles(absRoot, ruleScope(config, rule.id, lang, rule.defaultScope?.[lang]))
+          : [],
       analyzeJs: analyze,
       runGoEngine,
     };

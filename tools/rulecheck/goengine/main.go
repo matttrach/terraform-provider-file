@@ -8,6 +8,7 @@
 //
 //	goengine remote-call-retry < request.json
 //	goengine coverage < request.json
+//	goengine test-size < request.json
 package main
 
 import (
@@ -33,6 +34,16 @@ type Request struct {
 	ApprovedHelpers []string `json:"approvedHelpers,omitempty"`
 	// Profile is the absolute path of a coverage profile written by `go test -coverprofile`.
 	Profile string `json:"profile,omitempty"`
+	// TierTags lists the build tags that mark a test file as medium or large (test-size).
+	TierTags []string `json:"tierTags,omitempty"`
+	// TieredRoots lists directories (relative to Dir) whose tests must all carry a tier tag.
+	TieredRoots []string `json:"tieredRoots,omitempty"`
+	// ForbiddenImports lists import paths small tests may not use ("/..." suffix = prefix match).
+	ForbiddenImports []string `json:"forbiddenImports,omitempty"`
+	// ForbiddenCalls lists package functions small tests may not call (e.g. "os.WriteFile").
+	ForbiddenCalls []string `json:"forbiddenCalls,omitempty"`
+	// ForbiddenMethods lists method names small tests may not call on any receiver (e.g. "TempDir").
+	ForbiddenMethods []string `json:"forbiddenMethods,omitempty"`
 }
 
 // Finding is a single rule violation.
@@ -57,7 +68,7 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintln(stderr, "usage: goengine <remote-call-retry|coverage> < request.json")
+		fmt.Fprintln(stderr, "usage: goengine <remote-call-retry|coverage|test-size> < request.json")
 		return 2
 	}
 	var req Request
@@ -75,6 +86,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		findings, err = remoteCallRetry(req)
 	case "coverage":
 		findings, err = coverage(req)
+	case "test-size":
+		findings, err = testSize(req)
 	default:
 		fmt.Fprintf(stderr, "goengine: unknown command %q\n", args[0])
 		return 2

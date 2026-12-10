@@ -1,13 +1,15 @@
 import * as catchBinding from './catch-binding.js';
 import * as noUntestedCode from './no-untested-code.js';
 import * as remoteCallRetry from './remote-call-retry.js';
+import * as testSize from './test-size.js';
 
 /**
  * Registered rules, in execution order. Each rule module exports `id`, `description`,
- * `languages`, and `check(ctx)`, and must ship pass/fail fixtures under
+ * `languages`, and `check(ctx)`, and may export `defaultScope` (per-language include/exclude used
+ * instead of the repository-wide scopes). Each must ship pass/fail fixtures under
  * `tools/rulecheck/testdata/<id>/` for every language it declares (enforced by the self-test).
  */
-export const RULES = Object.freeze([catchBinding, noUntestedCode, remoteCallRetry]);
+export const RULES = Object.freeze([catchBinding, noUntestedCode, remoteCallRetry, testSize]);
 
 /**
  * Looks up rules by ID. With no IDs, returns every rule.

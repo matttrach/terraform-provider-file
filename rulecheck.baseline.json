@@ -2932,31 +2932,7 @@
     {
       "rule": "no-untested-code",
       "file": "internal/provider/directory_client/directory_os_client.go",
-      "symbol": "OsDirectoryClient.CreateFile",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/directory_client/directory_os_client.go",
-      "symbol": "OsDirectoryClient.Create",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/directory_client/directory_os_client.go",
-      "symbol": "OsDirectoryClient.Delete",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/directory_client/directory_os_client.go",
       "symbol": "OsDirectoryClient.Read",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/directory_client/directory_os_client.go",
-      "symbol": "OsDirectoryClient.Update",
       "detail": ""
     },
     {

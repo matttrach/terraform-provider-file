@@ -83,6 +83,32 @@ describe('runner', () => {
   });
 });
 
+describe('test-size', () => {
+  test('is clean when there are no Go test files', async () => {
+    const result = await runOne('test-size', { 'a.go': 'package a\n' });
+    assert.equal(result.status, 'clean');
+  });
+
+  test('a configured scope replaces the rule default scope', async () => {
+    const files = { 'a_test.go': 'package a\n\nimport "os/exec"\n\nvar _ = exec.Command\n' };
+    const scoped = await runOne('test-size', files, {
+      rules: { 'test-size': { scope: { go: { include: ['x/**'] } } } },
+    });
+    assert.equal(scoped.status, 'clean');
+    const unscoped = await runOne('test-size', files);
+    assert.deepEqual(
+      unscoped.findings.map((f) => f.detail),
+      ['import:os/exec'],
+    );
+  });
+
+  test('reports unparsable test files as an error', async () => {
+    const result = await runOne('test-size', { 'a_test.go': 'package a\n\nfunc {\n' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /parsing a_test\.go/);
+  });
+});
+
 describe('remote-call-retry classification', () => {
   const options = DEFAULT_OPTIONS.js;
   const cases = [

@@ -39,7 +39,7 @@ export function buildGoEngine() {
 
 /**
  * Runs one Go engine command with a JSON request and returns its findings.
- * @param {'remote-call-retry'|'coverage'} command
+ * @param {'remote-call-retry'|'coverage'|'test-size'} command
  * @param {object} request
  * @returns {Promise<import('./findings.js').Finding[]>}
  */

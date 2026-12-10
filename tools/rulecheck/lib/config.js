@@ -87,15 +87,17 @@ export function loadConfig(root, configPath) {
 /**
  * Resolves the effective file scope for one rule and language.
  * A rule may replace the scope entirely (`rules.<id>.scope.<lang>`) and/or add excludes
- * (`rules.<id>.exclude`).
+ * (`rules.<id>.exclude`). Without a configured scope, the rule's own default scope (if any) is
+ * used, then the repository-wide `scopes.<lang>`.
  * @param {object} config
  * @param {string} ruleId
  * @param {'js'|'go'} lang
+ * @param {{ include: string[], exclude?: string[] }} [ruleDefault]
  * @returns {{ include: string[], exclude: string[] }}
  */
-export function ruleScope(config, ruleId, lang) {
+export function ruleScope(config, ruleId, lang, ruleDefault) {
   const ruleConfig = config.rules[ruleId] ?? {};
-  const base = ruleConfig.scope?.[lang] ?? config.scopes[lang];
+  const base = ruleConfig.scope?.[lang] ?? ruleDefault ?? config.scopes[lang];
   return {
     include: base.include,
     exclude: [...(base.exclude ?? []), ...(ruleConfig.exclude ?? [])],

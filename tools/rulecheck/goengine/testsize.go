@@ -1,0 +1,159 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// testSize enforces the Google SET test-size taxonomy on Go test files:
+//
+//   - small tests have no tier build tag and must stay in-process: they may not import packages
+//     that reach the network or other processes, nor call functions that touch the filesystem;
+//   - medium and large tests declare a tier tag (`//go:build medium` / `//go:build large`);
+//   - every test under a tiered root (e.g. the terratest module) must declare a tier tag.
+//
+// It parses files syntactically (no type checking) so it works on any module without building it.
+func testSize(req Request) ([]Finding, error) {
+	if len(req.TierTags) == 0 {
+		return nil, errors.New("request has no tierTags")
+	}
+	tierTags := toSet(req.TierTags)
+	forbiddenCalls := toSet(req.ForbiddenCalls)
+	forbiddenMethods := toSet(req.ForbiddenMethods)
+
+	var findings []Finding
+	for _, rel := range req.Files {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, filepath.Join(req.Dir, filepath.FromSlash(rel)), nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("parsing %s: %w", rel, err)
+		}
+		if !isSmall(file, tierTags) {
+			continue
+		}
+		if root := matchingRoot(rel, req.TieredRoots); root != "" {
+			pos := fset.Position(file.Package)
+			findings = append(findings, Finding{
+				Rule: req.Rule, File: rel, Line: pos.Line, Col: pos.Column, Symbol: "<file>", Detail: "missing-tier",
+				Message: fmt.Sprintf("tests under %s must declare a tier build tag (//go:build %s)", root, strings.Join(req.TierTags, " or ")),
+			})
+			continue
+		}
+		findings = append(findings, smallTestFindings(req, fset, file, rel, forbiddenCalls, forbiddenMethods)...)
+	}
+	return findings, nil
+}
+
+// isSmall reports whether a file is built when no tier tag is set (other tags count as satisfied).
+func isSmall(file *ast.File, tierTags map[string]bool) bool {
+	for _, group := range file.Comments {
+		if group.Pos() >= file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if !constraint.IsGoBuild(c.Text) {
+				continue
+			}
+			expr, err := constraint.Parse(c.Text)
+			if err != nil {
+				continue // `go vet` reports malformed constraints.
+			}
+			return expr.Eval(func(tag string) bool { return !tierTags[tag] })
+		}
+	}
+	return true
+}
+
+func matchingRoot(rel string, roots []string) string {
+	for _, root := range roots {
+		prefix := strings.TrimSuffix(root, "/") + "/"
+		if strings.HasPrefix(rel, prefix) {
+			return root
+		}
+	}
+	return ""
+}
+
+// importMatches matches an import path exactly, or by prefix when the entry ends in "/...".
+func importMatches(importPath string, entries []string) bool {
+	for _, entry := range entries {
+		if prefix, ok := strings.CutSuffix(entry, "/..."); ok {
+			if importPath == prefix || strings.HasPrefix(importPath, prefix+"/") {
+				return true
+			}
+		} else if importPath == entry {
+			return true
+		}
+	}
+	return false
+}
+
+func smallTestFindings(req Request, fset *token.FileSet, file *ast.File, rel string, forbiddenCalls, forbiddenMethods map[string]bool) []Finding {
+	var findings []Finding
+	localNames := map[string]string{} // local identifier -> import path
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue // unreachable for files the parser accepted.
+		}
+		name := path.Base(importPath)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		localNames[name] = importPath
+		if importMatches(importPath, req.ForbiddenImports) {
+			pos := fset.Position(spec.Pos())
+			findings = append(findings, Finding{
+				Rule: req.Rule, File: rel, Line: pos.Line, Col: pos.Column, Symbol: "<imports>", Detail: "import:" + importPath,
+				Message: fmt.Sprintf("small test imports %s; move it to a medium or large test (//go:build medium)", importPath),
+			})
+		}
+	}
+
+	ordinals := map[string]int{} // symbol+label -> occurrences, keeps repeated calls distinct
+	symbols := symbolNamer{}
+	for _, decl := range file.Decls {
+		symbol := "<package>"
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			symbol = symbols.name(funcSymbol(fd))
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			var label string
+			if ident, ok := sel.X.(*ast.Ident); ok && localNames[ident.Name] != "" {
+				if qualified := localNames[ident.Name] + "." + sel.Sel.Name; forbiddenCalls[qualified] {
+					label = qualified
+				}
+			} else if forbiddenMethods[sel.Sel.Name] {
+				label = "." + sel.Sel.Name
+			}
+			if label == "" {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			key := symbol + "\x00" + label
+			ordinals[key]++
+			findings = append(findings, Finding{
+				Rule: req.Rule, File: rel, Line: pos.Line, Col: pos.Column, Symbol: symbol, Detail: fmt.Sprintf("call:%s#%d", label, ordinals[key]),
+				Message: fmt.Sprintf("small test calls %s, which touches the filesystem or environment; use an in-memory fake or move it to a medium test (//go:build medium)", label),
+			})
+			return true
+		})
+	}
+	return findings
+}

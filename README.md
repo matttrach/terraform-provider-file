@@ -69,12 +69,14 @@ To compile the provider, run `make build`. This will build the provider and put 
 
 To generate or update documentation, run `make generate`.
 
-In order to run the full suite of Unit tests, run `make test`.
+Tests are sized small, medium, and large (see [test/README.md](test/README.md)):
 
-In order to run the full suite of Acceptance tests, run `make testacc`.
+- `make test` runs the small tests: fast, in-process unit tests.
+- `make testmedium` (alias `make testacc`) runs the medium tests: real-filesystem tests and the terratest suite, which drives the terraform CLI locally.
+- `make testlarge` (alias `make testaccrelay`) runs the large tests: e2e workflows on real AWS infrastructure. CI runs these on release PRs only.
 
 ```shell
-make testacc
+make testmedium
 ```
 
 To build, generate, and run all tests, run `make`.

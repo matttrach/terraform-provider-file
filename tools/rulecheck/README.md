@@ -12,11 +12,12 @@ node tools/rulecheck/cli.js --help
 
 ## Rules
 
-| Rule                | Languages | What it enforces                                                                                                                                                  |
-| ------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-untested-code`  | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).          |
-| `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go). |
-| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Replaces the regex-based `check-catch.js`, which was never actually executed.             |
+| Rule                | Languages | What it enforces                                                                                                                                                                             |
+| ------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-untested-code`  | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).                                     |
+| `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go).                            |
+| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Replaces the regex-based `check-catch.js`, which was never actually executed.                                        |
+| `test-size`         | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`. |
 
 ## How pass/fail is decided
 
@@ -41,7 +42,8 @@ produces a byte-identical report.
 
 - `scopes.js` / `scopes.go`: include and exclude globs (`**/`, `*`, `?`, `{a,b}`) relative to the root.
   The walk never descends into `.git` or `node_modules`, and never follows symlinks (`.agents/` mirrors `.gemini/`).
-- `rules.<id>.scope.<lang>`: replaces the scope for one rule.
+- `rules.<id>.scope.<lang>`: replaces the scope for one rule. Without it, a rule's exported `defaultScope`
+  (if any) is used, then `scopes.<lang>`.
 - `rules.<id>.exclude`: adds excludes for one rule.
 - `rules.<id>.*`: rule options. See each rule's `DEFAULT_OPTIONS`.
 
@@ -84,5 +86,11 @@ produces a byte-identical report.
 - **`no-untested-code` coverage sources.**
   - JS runs the configured `node --test` globs with `NODE_V8_COVERAGE`. Raw V8 ranges map exactly onto AST
     offsets. LCOV does not: it misses uncalled callbacks on covered lines.
-  - Go runs `go test ./... -coverpkg=./...`, so cross-package tests count.
+  - Go runs `go test ./... -coverpkg=./...`, so cross-package tests count. `go.tags` adds `-tags=...`; this
+    repository sets `["medium"]` so the medium-tier OS-client tests count.
   - Both refuse to judge coverage when the tests fail.
+- **`test-size` is syntactic.** It parses test files with `go/parser` (no type checking). It resolves package
+  calls through each file's imports (aliases included), and matches `forbiddenMethods` (`TempDir`, `Chdir`) on any
+  receiver. A file is small when its build constraint holds with every tier tag false and every other tag
+  true, so `//go:build linux` is small and `//go:build medium` is not. Its scope comes from
+  `rules.test-size.scope.go` if configured, otherwise from the rule's `defaultScope` (`**/*_test.go`).
