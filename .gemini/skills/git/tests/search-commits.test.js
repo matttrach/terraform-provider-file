@@ -85,7 +85,12 @@ test('git skill - parseSearchArgs', async (t) => {
     assert.deepStrictEqual(opts.paths, ['main.go', 'internal/x.go']);
     assert.strictEqual(opts.limit, 7);
     assert.strictEqual(parseSearchArgs(['-G', 'a=b']).diffRegex, 'a=b');
-    assert.strictEqual(parseSearchArgs(['-S=x']).pickaxe, 'x');
+    // Like git, a short flag takes everything after it literally: -S=x searches for "=x"
+    assert.strictEqual(parseSearchArgs(['-S=x']).pickaxe, '=x');
+    assert.strictEqual(parseSearchArgs(['-S===']).pickaxe, '===');
+    assert.strictEqual(parseSearchArgs(['-G=x']).diffRegex, '=x');
+    assert.strictEqual(parseSearchArgs(['--pickaxe=x']).pickaxe, 'x');
+    assert.strictEqual(parseSearchArgs(['--diff-regex==x']).diffRegex, '=x');
   });
 
   await t.test('parses boolean flags', () => {
@@ -173,16 +178,18 @@ test('git skill - buildSearchArgs', async (t) => {
       paths: ['-p'],
       limit: 3,
     });
-    assert.deepStrictEqual(args.slice(0, 6), [
+    assert.deepStrictEqual(args.slice(0, 8), [
       '-c',
       'core.quotepath=false',
+      '-c',
+      'diff.suppressBlankEmpty=false',
       'log',
       '--no-show-signature',
       '--no-color',
       '--max-count=3',
     ]);
-    assert.ok(args[6].startsWith('--format='));
-    assert.deepStrictEqual(args.slice(7), [
+    assert.ok(args[8].startsWith('--format='));
+    assert.deepStrictEqual(args.slice(9), [
       '--grep=-x',
       '--author=-a',
       '--since=1 week ago',
@@ -238,6 +245,16 @@ test('git skill - parseSearchOutput and formatSearchResults', async (t) => {
     assert.match(text, /\naaaa111 2026-01-02 Alice: fix: one\n {4}body line 1\n {4}body line 2\n {4}src\/a\.go\n/);
     assert.match(text, /Raise -n\/--limit/);
     assert.doesNotMatch(formatSearchResults(commits, { grep: ['fix'] }), /body line|Raise/);
+  });
+
+  await t.test('decodes quoted --files names', () => {
+    const quoted = `${R}${H1}${F}aaaa111${F}Alice${F}a@x${F}2026-01-02T03:04:05+00:00${F}fix${F}${F}\n\n"a\\"q.txt"\n"caf\\303\\251\\ttab"\nplain name.txt\n"bad\\q"\n`;
+    assert.deepStrictEqual(parseSearchOutput(quoted, true)[0].files, [
+      'a"q.txt',
+      'café\ttab',
+      'plain name.txt',
+      '"bad\\q"',
+    ]);
   });
 });
 
@@ -520,6 +537,59 @@ test('git skill - search_commits --show-matches', async (t) => {
     assert.strictEqual(buildLineMatcher({ diffRegex: 'foo[[:space:]]+bar' })('foo   bar'), true);
     assert.strictEqual(buildLineMatcher({ diffRegex: '^gam+a$', ignoreCase: true })('GAMMA'), true);
     assert.strictEqual(buildLineMatcher({ diffRegex: '(' })('a ( b'), true);
+  });
+
+  await t.test('real repository: --files lists quoted names decoded', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'a"q.txt', 'needle\n', 'feat: quoted');
+      const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'needle', includeFiles: true });
+      assert.deepStrictEqual(commits[0].files, ['a"q.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('real repository: matches after a blank context line survive diff.suppressBlankEmpty', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'f.txt', 'a\n\nb\nc\n', 'chore: base');
+      await commitFile(dir, 'f.txt', 'a\nfirst needle\n\nb\nsecond needle\nc\n', 'feat: needles');
+      runGit(dir, 'config', 'diff.suppressBlankEmpty', 'true');
+      const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'needle', showMatches: true, context: 1 });
+      const matched = commits[0].matches.flatMap((m) =>
+        m.groups
+          .flat()
+          .filter((l) => l.match)
+          .map((l) => l.text),
+      );
+      assert.deepStrictEqual(matched, ['first needle', 'second needle']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('explains a matched commit whose lines could not be located', async () => {
+    const commit = { shortHash: 'aaaa111', date: '2026-01-02', author: 'A', subject: 'fix: x', body: '' };
+    const note = /Matched by git, but no changed line could be located/;
+    assert.match(formatSearchResults([{ ...commit, matches: [] }], { diffRegex: 'x', showMatches: true }), note);
+    const budgetCut = { ...commit, matches: [], matchesTruncated: true };
+    assert.doesNotMatch(formatSearchResults([budgetCut], { diffRegex: 'x', showMatches: true }), note);
+    const located = {
+      ...commit,
+      matches: [{ file: 'f', groups: [[{ type: '+', newLine: 1, text: 'x', match: true }]] }],
+    };
+    assert.doesNotMatch(formatSearchResults([located], { diffRegex: 'x', showMatches: true }), note);
+    const dir = await makeRepo();
+    try {
+      // A multi-line -S needle: git matches it, but no single line contains it
+      await commitFile(dir, 'f.txt', 'one\ntwo\n', 'feat: lines');
+      const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'one\ntwo', showMatches: true });
+      assert.strictEqual(commits.length, 1);
+      assert.match(formatSearchResults(commits, { pickaxe: 'one\ntwo', showMatches: true }), note);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('searchCommits and the CLI print matching lines from a real repository', async () => {

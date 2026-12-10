@@ -342,7 +342,7 @@ test('orchestrator review diff covers untracked files', async (t) => {
       await fs.writeFile(path.join(dir, 'blob.bin'), Buffer.from([0, 1, 2, 3]));
 
       const out = await getUntrackedSections(dir);
-      assert.match(out, /=== New untracked file: new\.txt ===\nhello/);
+      assert.match(out, /=== New untracked file: new\.txt \(sha256 [0-9a-f]{64}\) ===\nhello/);
       assert.match(out, /=== New untracked file: blob\.bin \(binary, 4 bytes; sha256 [0-9a-f]{64}\) ===/);
       assert.match(
         out,
@@ -373,7 +373,7 @@ test('orchestrator review diff covers untracked files', async (t) => {
       const limits = { maxFileBytes: 32, maxTotalBytes: 8 };
 
       const out = await getUntrackedSections(dir, limits);
-      assert.match(out, /=== New untracked file: a\.txt ===\naaaa/);
+      assert.match(out, /=== New untracked file: a\.txt \(sha256 [0-9a-f]{64}\) ===\naaaa/);
       assert.match(out, /=== New untracked file: b\.txt \(preview budget used, 5 bytes; sha256 [0-9a-f]{64}\) ===/);
       assert.doesNotMatch(out, /bbbb/);
       assert.match(out, /=== New untracked file: big\.txt \(large, 64 bytes; sha256 [0-9a-f]{64}\) ===/);
@@ -403,12 +403,32 @@ test('orchestrator review diff covers untracked files', async (t) => {
 
       await fs.writeFile(path.join(dir, 'added.txt'), 'first\n');
       const withNew = await getGitDiff(dir);
-      assert.match(withNew, /=== New untracked file: added\.txt ===\nfirst/);
+      assert.match(withNew, /=== New untracked file: added\.txt \(sha256 [0-9a-f]{64}\) ===\nfirst/);
       assert.notStrictEqual(hash(withNew), hash(base));
 
       await fs.writeFile(path.join(dir, 'added.txt'), 'second\n');
       const edited = await getGitDiff(dir);
       assert.notStrictEqual(hash(edited), hash(withNew));
+
+      // Edits the shown text and stripDiffMetadata hide still change the hash: trailing
+      // whitespace, line endings, and a line that looks like diff metadata.
+      let previous = hash(edited);
+      for (const content of [
+        'second\n\n\n',
+        'second\r\n',
+        'second\nindex 1234567..89abcde 100644\n',
+        'second\nindex 7654321..89abcde 100644\n',
+      ]) {
+        await fs.writeFile(path.join(dir, 'added.txt'), content);
+        const next = hash(await getGitDiff(dir));
+        assert.notStrictEqual(next, previous, `hash unchanged for ${JSON.stringify(content)}`);
+        previous = next;
+      }
+
+      // A symlink's header carries the digest of its target as well
+      await fs.symlink('target-a', path.join(dir, 'link'));
+      const linkA = await getGitDiff(dir);
+      assert.match(linkA, /=== New untracked file: link \(sha256 [0-9a-f]{64}\) ===\nsymlink -> target-a/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

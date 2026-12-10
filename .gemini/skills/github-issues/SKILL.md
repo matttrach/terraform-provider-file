@@ -136,6 +136,7 @@ node ./scripts/graphql_query.js -F owner=rancher -F repo=terraform-provider-ranc
 ```
 
 - `-F` converts `true`, `false`, `null`, and integers, and parses values starting with `[` or `{` as JSON; `-f` always sends a string. Use `key[]=value` to build a list.
+- `--query-file` reads a file inside the repository (`.aiexclude` applies). A relative path is resolved against the current directory, like a shell path.
 - Only queries and fragments are allowed. Mutations and subscriptions are rejected before anything is sent.
 - It uses the `gh` CLI login with `GITHUB_TOKEN` and `GH_TOKEN` ignored, like the project scripts. A missing scope error names the `gh auth refresh -s <scope>` command for the user to run.
 - It prints the JSON response and exits 1 when the response has errors (partial data is still printed).

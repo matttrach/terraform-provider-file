@@ -1059,6 +1059,62 @@ export function extractCompletedSuggestionIds(agentOutput = '', remainingSuggest
   return [];
 }
 
+/** Matches `<declined_suggestion id="N">reason</declined_suggestion>` tags. */
+const DECLINED_SUGGESTION_TAG =
+  /<declined_suggestion\b[^>]*\bid=["']?(\d+)["']?[^>]*>([\s\S]*?)<\/declined_suggestion>/gi;
+
+/**
+ * Extracts the suggestions the implementer declined, each with its stated reason. A decline
+ * needs a non-empty reason and an ID that is still pending; anything else is ignored.
+ *
+ * @param {string} [agentOutput='']
+ * @param {Array<{id: number}>} [remainingSuggestions=[]]
+ * @returns {Array<{id: number, reason: string}>}
+ */
+export function extractDeclinedSuggestions(agentOutput = '', remainingSuggestions = []) {
+  if (typeof agentOutput !== 'string') {
+    return [];
+  }
+  const declined = new Map();
+  for (const match of agentOutput.matchAll(DECLINED_SUGGESTION_TAG)) {
+    const id = parseInt(match[1], 10);
+    const reason = match[2].replace(/\s+/g, ' ').trim();
+    if (reason && !declined.has(id) && remainingSuggestions.some((s) => s.id === id)) {
+      declined.set(id, reason);
+    }
+  }
+  return [...declined].map(([id, reason]) => ({ id, reason }));
+}
+
+/**
+ * Removes declined-suggestion tags, so the words in a decline reason ("already fixed in
+ * suggestion 2") are not read as a completion claim.
+ * @param {string} agentOutput
+ * @returns {string}
+ */
+function stripDeclinedSuggestions(agentOutput) {
+  return typeof agentOutput === 'string' ? agentOutput.replace(DECLINED_SUGGESTION_TAG, '') : agentOutput;
+}
+
+/**
+ * Reports whether a change result shows a code change. Plan edits do not count: the implementer
+ * is told to append to the plan, so a plan-only change is no evidence that a suggestion was done.
+ * @param {boolean|{hasChanged?: boolean, diffChanged?: boolean, statusChanged?: boolean}} result
+ * @returns {boolean}
+ */
+export function hasCodeChange(result) {
+  if (typeof result === 'boolean') {
+    return result;
+  }
+  if (!result) {
+    return false;
+  }
+  if ('diffChanged' in result || 'statusChanged' in result) {
+    return Boolean(result.diffChanged || result.statusChanged);
+  }
+  return Boolean(result.hasChanged);
+}
+
 /**
  * Builds prompt for batch suggestion iteration within the implementation Ralph loop.
  *
@@ -1146,6 +1202,8 @@ Instructions & Constraints:
 ${validationClause}
 - When finished, include a tag indicating WHICH suggestions were implemented (comma-separated if multiple):
   <completed_suggestion id="${remainingSuggestions[0]?.id || 1}">Brief summary of the fixes...</completed_suggestion>
+- A completed suggestion must change the code; a claim with no code change stays pending. If a suggestion is already satisfied, does not apply, or would make the code worse, do NOT make a placeholder edit. Decline it instead, one tag per suggestion, with the specific reason:
+  <declined_suggestion id="${remainingSuggestions[0]?.id || 1}">Why no change is needed...</declined_suggestion>
 ${skillsContext ? `\n${skillsContext}\n` : ''}
 <active_plan>
 ${plan}
@@ -1849,7 +1907,7 @@ export const DEFAULT_IMPLEMENTER_INSTRUCTIONS =
  * and staging the code before returning to the outer review loop.
  *
  * @param {Object} [options]
- * @returns {Promise<{success: boolean, completed: boolean, totalSuggestions: number, implementedCount: number, iterations: number}>}
+ * @returns {Promise<{success: boolean, completed: boolean, totalSuggestions: number, implementedCount: number, declined: Array<{id: number, severity: string, text: string, reason: string}>, iterations: number}>}
  */
 export async function runImplementationRalphLoop(options = {}) {
   const {
@@ -1902,6 +1960,7 @@ export async function runImplementationRalphLoop(options = {}) {
       completed: true,
       totalSuggestions: 0,
       implementedCount: 0,
+      declined: [],
       iterations: 0,
     };
   }
@@ -1909,6 +1968,7 @@ export async function runImplementationRalphLoop(options = {}) {
   let implementedCount = 0;
   let innerIteration = 0;
   let lastValidation = null;
+  const declined = [];
 
   logger(
     `\n🔄 [Inner Implementation Ralph Loop] Initiating incremental implementation of ${totalSuggestions} suggestion(s)...`,
@@ -1989,7 +2049,20 @@ export async function runImplementationRalphLoop(options = {}) {
       agentOutput = `Error: ${err.message}`;
     }
 
-    const attemptedIds = extractCompletedSuggestionIds(agentOutput, remaining, logger);
+    const declinedNow = sessionError ? [] : extractDeclinedSuggestions(agentOutput, remaining);
+    const declinedIds = new Set(declinedNow.map((d) => d.id));
+    const attemptedIds = extractCompletedSuggestionIds(stripDeclinedSuggestions(agentOutput), remaining, logger).filter(
+      (id) => !declinedIds.has(id),
+    );
+    // A decline needs no repository change, so it does not wait for validation.
+    for (const { id, reason } of declinedNow) {
+      const idx = remaining.findIndex((s) => s.id === id);
+      const [removed] = remaining.splice(idx, 1);
+      declined.push({ id, severity: removed.severity, text: removed.text, reason });
+      logger(
+        `🚫 [Inner Loop] Implementer declined suggestion #${id} [${removed.severity}]: ${reason} (${remaining.length} remaining)`,
+      );
+    }
 
     // Capture state after implementer execution
     const stateAfter = await captureFn({
@@ -1999,9 +2072,8 @@ export async function runImplementationRalphLoop(options = {}) {
     });
     const changeResult = detectFn(attemptStateBefore, stateAfter);
     const stateChanged = typeof changeResult === 'boolean' ? changeResult : Boolean(changeResult?.hasChanged);
-    const pendingResult = stateChanged ? true : detectFn(acceptedBaseline, stateAfter);
-    const changedSinceAccepted =
-      typeof pendingResult === 'boolean' ? pendingResult : Boolean(pendingResult?.hasChanged);
+    // Evidence for a claim is a code change since the last accepted suggestion; plan edits alone do not count.
+    const changedSinceAccepted = hasCodeChange(changeResult) || hasCodeChange(detectFn(acceptedBaseline, stateAfter));
 
     // Deterministic Backpressure: validate after each suggestion
     let validationResult = sessionError
@@ -2052,7 +2124,7 @@ export async function runImplementationRalphLoop(options = {}) {
             );
           }
         }
-      } else if (changedSinceAccepted && remaining.length > 0) {
+      } else if (changedSinceAccepted && remaining.length > 0 && declinedNow.length === 0) {
         // Fallback only if the repository state changed since the last accepted suggestion and validation passed
         acceptedBaseline = stateAfter;
         const removed = remaining.shift();
@@ -2060,7 +2132,7 @@ export async function runImplementationRalphLoop(options = {}) {
         logger(
           `✅ [Inner Loop] Verified repository changes and deterministic validation for suggestion #${removed.id} [${removed.severity}]. (${remaining.length} remaining)`,
         );
-      } else {
+      } else if (declinedNow.length === 0) {
         logger(
           `⚠️ [Inner Loop] Implementer emitted no completion ID and made no code changes. Suggestion #${currentSuggestion.id} remains unaddressed.`,
         );
@@ -2105,6 +2177,7 @@ export async function runImplementationRalphLoop(options = {}) {
     completed: succeeded,
     totalSuggestions,
     implementedCount,
+    declined,
     iterations: innerIteration,
     ...(stagingError ? { stagingError } : {}),
   };
@@ -2326,7 +2399,7 @@ export async function runReviewRalphLoop(options = {}) {
     const failureMsg = !isSuccess ? describeInnerLoopFailure(innerResult) : null;
 
     return {
-      agentOutput: `Inner Implementation Loop completed: ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented across ${innerResult.iterations} iteration(s).`,
+      agentOutput: `Inner Implementation Loop completed: ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented${innerResult.declined?.length ? `, ${innerResult.declined.length} declined (${innerResult.declined.map((d) => `#${d.id}: ${d.reason}`).join('; ')})` : ''} across ${innerResult.iterations} iteration(s).`,
       shouldImplement: true,
       tally,
       suggestionsText,

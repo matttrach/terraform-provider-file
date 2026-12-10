@@ -150,6 +150,9 @@ export function buildSearchArgs(options) {
   const args = [
     '-c',
     'core.quotepath=false',
+    // The hunk parser needs a leading space on empty context lines; suppressBlankEmpty drops it
+    '-c',
+    'diff.suppressBlankEmpty=false',
     'log',
     // log.showSignature=true would mix gpg output into the parsed records
     '--no-show-signature',
@@ -446,10 +449,12 @@ export function parseSearchOutput(raw, includeFiles = false, matchOptions = null
         body: (body || '').trim(),
       };
       if (includeFiles) {
+        // core.quotepath=false leaves only names with quotes, backslashes, or control characters
+        // quoted; decode those the same way --show-matches does.
         commit.files = rest
           .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean);
+          .filter((line) => line.trim())
+          .map((line) => (line.startsWith('"') ? (unquoteGitPath(line) ?? line) : line));
       }
       if (matchOptions) {
         const { files, truncated, remaining } = extractMatches(
@@ -591,8 +596,9 @@ export function parseSearchArgs(args = []) {
 
     let flag = arg;
     let inline;
-    if (/^-[SGCAB][^=]/.test(arg)) {
-      // git-style attached value: -Sneedle, -G'regex', -C2
+    if (/^-[SG]./.test(arg) || /^-[CAB][^=]/.test(arg)) {
+      // git-style attached value: -Sneedle, -G'regex', -C2. Like git, -S=x searches for "=x";
+      // use --pickaxe=x or --diff-regex=x for the long form.
       flag = arg.slice(0, 2);
       inline = arg.slice(2);
     } else if (arg.startsWith('-') && arg.indexOf('=') > 0) {
@@ -688,6 +694,11 @@ export function formatSearchResults(commits, options) {
     }
     if (c.matches) {
       lines.push(...formatMatches(c.matches));
+      if (c.matches.length === 0 && !c.matchesTruncated) {
+        lines.push(
+          '    (Matched by git, but no changed line could be located: -G uses POSIX regex syntax that JavaScript may read differently, and an -S string can span lines.)',
+        );
+      }
       if (c.matchesTruncated) {
         lines.push(
           `    (Diff lines (matches plus context) cut at ${MAX_MATCH_LINES} for the whole search. Narrow with -- <path>, -n, or lower -C.)`,

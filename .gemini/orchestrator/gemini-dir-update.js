@@ -686,7 +686,7 @@ export async function pruneTypeConflicts(
     throw new Error(
       `Cannot replace target .gemini entries whose type changed (file <-> directory) because they hold files ` +
         `or directories not installed by a previous sync (not in ${PLATFORM_MANIFEST}): ${details}. ` +
-        'Move or remove them by hand, then rerun the update.',
+        `Paths are relative to ${targetGemini}. Move or remove them by hand, then rerun the update.`,
     );
   }
 
@@ -1683,9 +1683,11 @@ export async function updateGemini(options, deps = {}) {
   // 1. Capture target-specific settings before the source platform overwrites them
   const productPathsRes = await resolveTargetProductPaths(targetRoot, { runCmd });
 
-  // 2. Remove nested .gemini/.gemini artifacts, then overwrite .gemini with the source platform
-  const nestedRes = await removeNestedGeminiDir(targetGemini, { dryRun: options.dryRun, log });
+  // 2. Overwrite .gemini with the source platform, then remove nested .gemini/.gemini artifacts.
+  // The copy runs first so a type-conflict refusal leaves the target untouched; the nested
+  // directory is excluded from the copy and the prune, so removing it afterwards is equivalent.
   const copyRes = await copyGeminiDir(sourceGemini, targetGemini, { dryRun: options.dryRun, log });
+  const nestedRes = await removeNestedGeminiDir(targetGemini, { dryRun: options.dryRun, log });
   const seededRes = await seedProductPaths(targetGemini, productPathsRes, { dryRun: options.dryRun, log });
 
   // 3. Mirror .agents symlinks so Antigravity (agy) discovers the platform

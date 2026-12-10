@@ -158,21 +158,27 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(capturedParams.repo, 'explicit-repo');
   });
 
-  const mockRemotes = (config, urls) => async (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'config') {
-      if (config[args[2]] === undefined) {
-        throw new Error('unset');
+  // Remote URLs answer 'git remote get-url [--push] <name>'; pushUrls (like remote.<name>.pushurl)
+  // apply only with --push, which falls back to the fetch URL as git does.
+  const mockRemotes =
+    (config, urls, pushUrls = {}) =>
+    async (cmd, args) => {
+      if (cmd === 'git' && args[0] === 'config') {
+        if (config[args[2]] === undefined) {
+          throw new Error('unset');
+        }
+        return { stdout: `${config[args[2]]}\n` };
       }
-      return { stdout: `${config[args[2]]}\n` };
-    }
-    if (cmd === 'git' && args[0] === 'remote') {
-      if (!urls[args[2]]) {
-        throw new Error(`No such remote '${args[2]}'`);
+      if (cmd === 'git' && args[0] === 'remote' && args[1] === 'get-url') {
+        const name = args.at(-1);
+        const url = (args.includes('--push') && pushUrls[name]) || urls[name];
+        if (!url) {
+          throw new Error(`No such remote '${name}'`);
+        }
+        return { stdout: `${url}\n` };
       }
-      return { stdout: `${urls[args[2]]}\n` };
-    }
-    return { stdout: '' };
-  };
+      return { stdout: '' };
+    };
 
   await t.test('getHeadOwner prefers the branch pushRemote, then remote.pushDefault, then origin', async () => {
     const urls = {
@@ -198,6 +204,16 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
 
     mockMethod(t, sys, 'execFileAsync', mockRemotes({}, {}));
     assert.strictEqual(await getHeadOwner('feat'), '');
+  });
+
+  await t.test('getHeadOwner uses the push URL when the remote has one', async () => {
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({}, { origin: 'https://github.com/org/repo.git' }, { origin: 'git@github.com:me/repo.git' }),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'me');
   });
 
   await t.test('getHeadOwner parses a push setting that holds a URL instead of a remote name', async () => {
@@ -2778,8 +2794,8 @@ test('github-pr skill - createPR unit tests', async (t) => {
         throw new Error('unset');
       }
       const urls = { otherfork: 'git@github.com:someone/repo.git', origin: 'git@github.com:me/repo.git' };
-      if (args[0] === 'remote' && urls[args[2]]) {
-        return { stdout: `${urls[args[2]]}\n` };
+      if (args[0] === 'remote' && urls[args.at(-1)]) {
+        return { stdout: `${urls[args.at(-1)]}\n` };
       }
       throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
     });

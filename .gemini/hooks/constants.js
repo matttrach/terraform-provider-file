@@ -64,6 +64,10 @@ export const EXEC_ENV_VARS = new Set([
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
   'SSH_ASKPASS',
+  'GH_PAGER',
+  'GH_EDITOR',
+  'GH_BROWSER',
+  'BROWSER',
   'PAGER',
   'MANPAGER',
   'EDITOR',
@@ -91,7 +95,7 @@ export const EXEC_ENV_VARS = new Set([
  */
 export const SAFE_NODE_OPTION = /^--(?:max-old-space-size=\d+|enable-source-maps|no-warnings|trace-warnings)$/;
 
-export const PAGER_VARS = new Set(['GIT_PAGER', 'PAGER', 'MANPAGER']);
+export const PAGER_VARS = new Set(['GIT_PAGER', 'GH_PAGER', 'PAGER', 'MANPAGER']);
 export const SAFE_PAGER_VALUE = /^(?:cat|less|more)?(?:\s+-[A-Za-z]+)*$/;
 
 /**
@@ -193,7 +197,7 @@ export const AWK_BINS = new Set(['awk', 'gawk', 'nawk', 'mawk', 'busybox-awk']);
 /**
  * rsync options that delete files at the source or destination.
  */
-export const RSYNC_DESTRUCTIVE_OPTION = /^--(?:delete(?:-[a-z]+)?|del|remove-source-files)(?:=|$)/;
+export const RSYNC_DESTRUCTIVE_OPTION = /^--(?:del(?:ete(?:-[a-z]+)*)?|remove-(?:source|sent)-files)(?:=|$)/;
 
 export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'push',
@@ -225,6 +229,9 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'filter-repo',
   'update-index',
   'read-tree',
+  'checkout-index',
+  'merge-file',
+  'maintenance',
   'fast-import',
   'prune',
   'credential',

@@ -39,8 +39,8 @@ async function runNonInteractive(cwd, args) {
  * @returns {Promise<Array<string>>}
  */
 export async function getConflictedFiles(git) {
-  const raw = await git.raw(['-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=U']);
-  return raw.split('\n').filter(Boolean);
+  const raw = await git.raw(['diff', '--name-only', '-z', '--diff-filter=U']);
+  return raw.split('\0').filter(Boolean);
 }
 
 /**
@@ -51,12 +51,33 @@ export async function getConflictedFiles(git) {
  * @returns {Promise<Array<string>>}
  */
 export async function getUnstagedFiles(git, conflicts) {
-  const raw = await git.raw(['-c', 'core.quotepath=false', 'diff', '--name-only']);
+  const raw = await git.raw(['diff', '--name-only', '-z']);
   const conflicted = new Set(conflicts);
   return raw
-    .split('\n')
+    .split('\0')
     .filter(Boolean)
     .filter((file) => !conflicted.has(file));
+}
+
+/**
+ * Lists staged files that the commit that stopped the rebase does not touch. `git rebase --skip`
+ * resets the index and working tree to HEAD, so staged edits to these files would be lost.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<Array<string>>}
+ */
+export async function getStagedFilesOutsideStoppedCommit(git) {
+  const staged = (await git.raw(['diff', '--cached', '--name-only', '-z'])).split('\0').filter(Boolean);
+  if (staged.length === 0) {
+    return staged;
+  }
+  let inCommit = new Set();
+  try {
+    const raw = await git.raw(['diff-tree', '-r', '--root', '--name-only', '--no-commit-id', '-z', 'REBASE_HEAD']);
+    inCommit = new Set(raw.split('\0').filter(Boolean));
+  } catch {
+    // Without REBASE_HEAD every staged file counts as outside the commit
+  }
+  return staged.filter((file) => !inCommit.has(file));
 }
 
 /**
@@ -137,10 +158,12 @@ async function summarize(git, cwd, run, onto) {
  * @param {object} params
  * @param {string} params.onto Branch, remote-tracking branch, tag, or commit to rebase onto.
  * @param {boolean} [params.fetch] Fetch `onto` from its remote first (`onto` must be `<remote>/<branch>`).
+ * @param {boolean} [params.gpgSign=true] Sign the rewritten commits, like commit.js. git remembers the
+ *   choice for --continue and --skip.
  * @param {string} [params.cwd]
  * @returns {Promise<RebaseResult>}
  */
-export async function startRebase({ onto, fetch = false, cwd = process.cwd() } = {}) {
+export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = process.cwd() } = {}) {
   if (!onto) {
     throw new Error('Pass the branch or ref to rebase onto, e.g. rebase.js origin/main --fetch.');
   }
@@ -210,7 +233,13 @@ export async function startRebase({ onto, fetch = false, cwd = process.cwd() } =
     throw new Error(`Unknown branch or ref '${onto}'. Run fetch.js first if it is a remote branch.`);
   }
 
-  const run = await runNonInteractive(cwd, ['rebase', '--no-autostash', onto]);
+  // Rewritten commits are new commits, so sign them the same way commit.js does
+  const run = await runNonInteractive(cwd, [
+    'rebase',
+    '--no-autostash',
+    gpgSign ? '--gpg-sign' : '--no-gpg-sign',
+    onto,
+  ]);
   return { ...(await summarize(git, cwd, run, onto)), branch, onto };
 }
 
@@ -238,11 +267,18 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
       };
     }
   } else {
-    // git rebase --skip resets the working tree, which would silently lose edits to other files
+    // git rebase --skip resets the index and working tree, which would silently lose edits to
+    // other files, whether they are unstaged or staged
     const { unstaged } = await listWorkingFiles(git, cwd);
     if (unstaged.length > 0) {
       throw new Error(
         `--skip would discard uncommitted changes to: ${unstaged.join(', ')}. Stage or revert them first.`,
+      );
+    }
+    const stagedElsewhere = await toCwdRelative(git, cwd, await getStagedFilesOutsideStoppedCommit(git));
+    if (stagedElsewhere.length > 0) {
+      throw new Error(
+        `--skip would discard staged changes to files the stopped commit does not touch: ${stagedElsewhere.join(', ')}. Commit them after the rebase, or unstage and revert them first.`,
       );
     }
   }
@@ -343,10 +379,10 @@ export function formatRebaseResult(result) {
  * Parses CLI arguments for rebase.js.
  * @param {Array<string>} [args]
  * @returns {{help: boolean, json: boolean, action: 'start'|'continue'|'skip'|'abort'|'status', fetch: boolean,
- *   onto?: string}}
+ *   gpgSign: boolean, onto?: string}}
  */
 export function parseRebaseArgs(args = []) {
-  const options = { help: false, json: false, action: 'start', fetch: false };
+  const options = { help: false, json: false, action: 'start', fetch: false, gpgSign: true };
   const actions = [];
   const positionals = [];
   for (const arg of args) {
@@ -358,6 +394,8 @@ export function parseRebaseArgs(args = []) {
       options.json = true;
     } else if (arg === '--fetch') {
       options.fetch = true;
+    } else if (arg === '--no-gpg-sign') {
+      options.gpgSign = false;
     } else if (['--continue', '--skip', '--abort', '--status'].includes(arg)) {
       actions.push(arg.slice(2));
     } else if (arg.startsWith('-')) {
@@ -379,6 +417,9 @@ export function parseRebaseArgs(args = []) {
     if (options.fetch) {
       throw new Error(`--fetch only applies when starting a rebase.`);
     }
+    if (!options.gpgSign) {
+      throw new Error(`--no-gpg-sign only applies when starting a rebase; --continue and --skip keep that choice.`);
+    }
     return options;
   }
   if (positionals.length === 0) {
@@ -395,7 +436,7 @@ export function parseRebaseArgs(args = []) {
  * Prints help and usage information.
  */
 export function printHelp() {
-  console.log(`Usage: rebase.js <onto> [--fetch] [--json]
+  console.log(`Usage: rebase.js <onto> [--fetch] [--no-gpg-sign] [--json]
        rebase.js --continue | --skip | --abort | --status [--json]
 
 Rebases the current branch onto another branch or commit, non-interactively. Never opens an
@@ -406,9 +447,13 @@ Arguments:
 
 Options:
       --fetch     Fetch <onto> from its remote first; <onto> must look like <remote>/<branch>
+      --no-gpg-sign
+                  Do not sign the rewritten commits (they are signed by default, like commit.js);
+                  --continue and --skip keep the choice made when the rebase started
       --continue  Continue after resolving conflicts and staging the files (stage-files.js)
       --skip      Drop the commit that stopped the rebase and continue; discards its changes and
-                  refuses to run while other tracked files have unstaged changes
+                  refuses to run while other tracked files have unstaged changes, or while files
+                  the stopped commit does not touch have staged changes
       --abort     Stop the rebase and restore the branch to its state before the rebase
       --status    Show whether a rebase is in progress and which files still conflict
       --json      Output the result as JSON
@@ -446,7 +491,7 @@ async function main() {
   }
   let result;
   if (options.action === 'start') {
-    result = await startRebase({ onto: options.onto, fetch: options.fetch });
+    result = await startRebase({ onto: options.onto, fetch: options.fetch, gpgSign: options.gpgSign });
   } else if (options.action === 'continue' || options.action === 'skip') {
     result = await continueRebase({ skip: options.action === 'skip' });
   } else if (options.action === 'abort') {

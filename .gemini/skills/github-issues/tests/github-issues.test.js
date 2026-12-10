@@ -1210,6 +1210,30 @@ test('github-issues skill - list_projects', async (t) => {
     );
   });
 
+  await t.test('listProjects warns when it stops at the page cap with more projects left', async () => {
+    let calls = 0;
+    const closedPage = Array.from({ length: 50 }, (_, i) => node(i + 1, { closed: true }));
+    const octokit = {
+      graphql: async () => {
+        calls++;
+        return page(closedPage, { hasNextPage: true, endCursor: `c${calls}`, totalCount: 900 });
+      },
+    };
+    const result = await listProjects({ octokit, owner: 'o' });
+    assert.strictEqual(calls, 10);
+    assert.deepStrictEqual(result.projects, []);
+    assert.match(result.warnings.at(-1), /Stopped after reading 500 projects; more exist/);
+
+    // Reaching the limit is not a truncation worth warning about
+    const open = Array.from({ length: 50 }, (_, i) => node(i + 1));
+    const full = await listProjects({
+      octokit: { graphql: async () => page(open, { hasNextPage: true, endCursor: 'c' }) },
+      owner: 'o',
+      limit: 5,
+    });
+    assert.deepStrictEqual(full.warnings, []);
+  });
+
   await t.test('listProjects keeps readable projects when GitHub returns partial data with errors', async () => {
     const octokit = {
       graphql: async () => {
@@ -1504,6 +1528,9 @@ test('readQueryFile applies the repository and .aiexclude policy', async (t) => 
   await assert.rejects(readQueryFile('../outside.graphql', { root: repo, cwd: repo }), /must be inside the repository/);
   await assert.rejects(readQueryFile('out-link.graphql', { root: repo, cwd: repo }), /must be inside the repository/);
   await assert.rejects(readQueryFile('missing.graphql', { root: repo, cwd: repo }), /Cannot read query file/);
+  // The path is matched literally: '*.graphql' must not match the excluded secret/q.graphql
+  fs.writeFileSync(path.join(repo, '*.graphql'), 'literal');
+  assert.strictEqual(await readQueryFile('*.graphql', { root: repo, cwd: repo }), 'literal');
 
   fs.rmSync(path.join(repo, '.aiexclude'));
   assert.strictEqual(await readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), 'hidden');

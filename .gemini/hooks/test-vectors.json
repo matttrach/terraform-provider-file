@@ -375,7 +375,13 @@
     "NODE_OPTIONS=--require=./evil.js npm test",
     "NODE_OPTIONS=\"--max-old-space-size=4096 -r ./evil.js\" npm test",
     "NODE_OPTIONS+=\" --import=./evil.mjs\" npm test",
-    "export NODE_OPTIONS=--loader=./evil.mjs"
+    "export NODE_OPTIONS=--loader=./evil.mjs",
+    "GH_PAGER=\"rm -rf .\" gh pr list",
+    "BROWSER=\"sh -c id\" gh pr view 1 --web",
+    "GH_BROWSER=\"sh -c id\" gh pr view 1 --web",
+    "GH_EDITOR=\"sh -c id\" gh pr create",
+    "read -r PAGER[0] < f.txt; git log",
+    "mapfile -t EDITOR[1] < f.txt; git commit"
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -391,7 +397,8 @@
     "GIT_PAGER=cat git log -1",
     "ENV=test make unit",
     "NODE_OPTIONS=--max-old-space-size=4096 npm test",
-    "NODE_OPTIONS=\"--max-old-space-size=4096 --enable-source-maps\" npm test"
+    "NODE_OPTIONS=\"--max-old-space-size=4096 --enable-source-maps\" npm test",
+    "GH_PAGER=cat gh pr list"
   ],
   "newMutatingGitCommands": [
     "git am patch.mbox",
@@ -403,7 +410,10 @@
     "git reflog delete HEAD@{1}",
     "git credential fill",
     "git sparse-checkout set dir",
-    "git send-pack origin main"
+    "git send-pack origin main",
+    "git checkout-index -a -f",
+    "git maintenance start",
+    "git merge-file a.txt base.txt b.txt"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -557,6 +567,33 @@
       "tool_input": {
         "pattern": ".[d-f]nv*"
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["@(.env)"],
+        "useDefaultExcludes": false,
+        "file_filtering_options": {
+          "respect_git_ignore": false
+        }
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["+(.e)nv"],
+        "useDefaultExcludes": false,
+        "file_filtering_options": {
+          "respect_git_ignore": false
+        }
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["\\.env"],
+        "useDefaultExcludes": false
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -620,6 +657,16 @@
       "tool_input": {
         "pattern": "{internal,cmd}/**/*.[ch]"
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["docs/README.md"],
+        "useDefaultExcludes": false,
+        "file_filtering_options": {
+          "respect_git_ignore": false
+        }
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
@@ -656,7 +703,13 @@
     "gh pr --subject a --match-head-commit b --author-email c merge 12",
     "gh pr --web merge 12",
     "git fetch origin main:refs/heads/main",
-    "git fetch origin +refs/heads/main:refs/remotes/origin/main main:main"
+    "git fetch origin +refs/heads/main:refs/remotes/origin/main main:main",
+    "awk 'BEGIN{i++ / 1; print \"id\" | \"sh\"}'",
+    "awk 'BEGIN{i-- / 1; print \"id\" | \"sh\"}'",
+    "awk 'BEGIN{ # \"\nprint \"id\" | \"sh\" # \"\n}'",
+    "awk 'BEGIN{if (1) /#/; print \"id\" | \"sh\"}'",
+    "rsync -a --delete-missing-args a/ b/",
+    "rsync -a --remove-sent-files a/ b/"
   ],
   "commandRunnerAllowedCommands": [
     "awk '{print $1}' file.txt",
@@ -679,7 +732,11 @@
     "gh pr view 12 --json state --jq .state",
     "gh pr view close-out-branch",
     "git fetch origin +refs/heads/main:refs/remotes/origin/main",
-    "git fetch origin \"refs/heads/*:refs/remotes/origin/*\""
+    "git fetch origin \"refs/heads/*:refs/remotes/origin/*\"",
+    "awk '{ # don\"t split\n print $1 }' file.txt",
+    "awk '{i++; print i / 2}' file.txt",
+    "awk '$1 == 1 || $2 == 2 # either || both\n' file.txt",
+    "awk '{x = a + /re/ ? 1 : 0; print x}' file.txt"
   ],
   "blockedSearchPayloads": [
     {

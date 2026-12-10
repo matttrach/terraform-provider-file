@@ -18,6 +18,7 @@ import { collapseSeparators, grepContent, parseGrepArgs, parseRgaLineFile } from
 import { launchInteractive } from '../scripts/interactive.js';
 import {
   buildPatternMatcher,
+  formatReadLinesFooter,
   parseLineSpec,
   parseReadLinesArgs,
   readLines,
@@ -1997,6 +1998,24 @@ test('codebase-search skill - read-lines.js', async (t) => {
     );
     assert.ok(Buffer.byteLength(multiByte.lines[0], 'utf8') <= 50);
     assert.ok(!multiByte.lines[0].includes('\uFFFD'));
+  });
+
+  await t.test('readLines says when a line was cut, even when more lines follow', async () => {
+    const longLine = 'x'.repeat(500);
+    const res = await readLines('.gemini/system.md', { maxBytes: 100 }, { fsRead: fakeRead(`${longLine}\nshort\n`) });
+    assert.strictEqual(res.cutLine, 1);
+    assert.strictEqual(res.nextLine, 2);
+    const footer = formatReadLinesFooter(res);
+    assert.match(footer[0], /line 1 was cut at 100 bytes; raise --max-bytes/);
+    assert.match(footer[1], /Continue with: --lines 2:2/);
+
+    const whole = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '-l', '1']), {
+      fsRead: fakeRead('a\nb\n'),
+    });
+    assert.strictEqual(whole.cutLine, null);
+    assert.deepStrictEqual(formatReadLinesFooter(whole), [
+      '... [1 more lines in the selection. Continue with: --lines 2:2]',
+    ]);
   });
 
   await t.test('readLines rejects binary content and points at extract-text.js', async () => {

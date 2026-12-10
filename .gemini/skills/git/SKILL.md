@@ -46,7 +46,7 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 
 ### 1. Check Workspace and Branch Status
 
-- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
+- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count (git 2.35 or later). It never takes the index lock, so it is safe to run while another git process is working. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
 
   ```bash
   node ./scripts/status.js [--json]
@@ -139,8 +139,10 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
 
   When it stops on conflicts it exits 1 and lists the conflicted files. Resolve them, then:
   1. Stage the resolved files: `node ./scripts/stage-files.js <file...>`
-  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch)
+  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch). `--skip` refuses when staged changes touch files the stopped commit does not, because skipping would discard them.
   3. Publish the rewritten branch: `node ./scripts/push.js -f` (force-with-lease)
+
+  Rewritten commits are signed by default, like `commit.js`. Pass `--no-gpg-sign` when starting the rebase to opt out; `--continue` and `--skip` keep the choice made at the start.
 
 ### 5. Staging and Unstaging Changes
 

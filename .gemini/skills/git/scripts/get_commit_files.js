@@ -13,6 +13,10 @@ import { isMainModule } from './is-main-module.js';
  */
 export async function getCommitFiles({ git = simpleGit(), commit = 'HEAD' } = {}) {
   const target = (commit || 'HEAD').trim();
+  if (target.startsWith('-')) {
+    // git would read it as an option (e.g. --output=<file> writes a file)
+    throw new Error(`Invalid commit '${target}': a commit or ref cannot start with '-'.`);
+  }
   const rawOutput = await git.raw([
     '-c',
     'core.quotepath=false',
@@ -69,6 +73,9 @@ export function parseCommitFilesArgs(args = []) {
     }
     if (commitSet) {
       throw new Error(`Unexpected argument '${value}': the commit is already '${commit}'.`);
+    }
+    if (value.startsWith('-')) {
+      throw new Error(`Invalid commit '${value}' for '${flag}': a commit or ref cannot start with '-'.`);
     }
     commit = value;
     commitSet = true;

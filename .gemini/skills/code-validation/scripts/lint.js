@@ -287,8 +287,12 @@ async function runNonGoFmtTargets(commandRunner, workingDir, stdio) {
  */
 export const SHELL_SCRIPT_PATHSPECS = ['*.sh', '*.bash'];
 
-/** A first line naming sh or bash as the interpreter, e.g. `#!/bin/sh` or `#!/usr/bin/env bash`. */
-const SHELL_SHEBANG = /^#!\s*\S*(?:\/bash|\/sh|\s+bash|\s+sh)(?:\s|$)/;
+/**
+ * A first line naming sh or bash as the interpreter, e.g. `#!/bin/sh`, `#!/usr/bin/env bash`, or
+ * `#!/usr/bin/env -S bash -e`. Mirrors the pattern in `.github/workflows/scripts/lint.sh`; CI greps
+ * every line with it, this script applies it to the first line only.
+ */
+const SHELL_SHEBANG = /^#!\s*.*(?:\/bash|\/sh|\sbash|\ssh)(?:\s|$)/;
 
 /** Files the CI lint script never treats as shell scripts, whatever their first line. */
 const NOT_SHELL_EXTENSIONS = new Set(['.md', '.js', '.mjs']);
@@ -438,7 +442,7 @@ async function runShellcheckDirect(commandRunner, workingDir, stdio) {
 
 /**
  * Lints the separate Go test module in `test/` directly (used when `make lint-tests` is missing):
- * `golangci-lint run` plus a `gofmt -l -s` formatting check, mirroring the former `lint.sh tests` mode.
+ * `golangci-lint run` plus a `gofmt -l -s` formatting check, mirroring the `lint.sh tests` mode.
  * Both checks run so every problem is reported at once.
  * @param {Function} commandRunner
  * @param {string} workingDir

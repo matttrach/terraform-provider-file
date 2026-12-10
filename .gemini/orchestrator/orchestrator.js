@@ -68,7 +68,7 @@ async function sha256File(fullPath) {
  * Describes untracked, non-ignored files as `=== New untracked file: <path> ===` sections.
  * `git diff HEAD` omits these files, but Phase 4 stages them, so they must be part of the
  * reviewed snapshot. Text files are shown in full until `maxTotalBytes` of previews have been
- * printed. Binary files, files over `maxFileBytes` (256 KiB), files past the total budget, and
+ * printed, with their SHA-256 in the header. Binary files, files over `maxFileBytes` (256 KiB), files past the total budget, and
  * files blocked by .aiexclude are shown as their size and SHA-256 only, so any change still
  * alters the verification hash without printing the content. Hashes are streamed, and only
  * files under the per-file limit are read into memory.
@@ -105,7 +105,7 @@ export async function getUntrackedSections(
         sections.push(
           excluded.has(file)
             ? `=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${digest}) ===`
-            : `=== New untracked file: ${file} ===\n${target}`,
+            : `=== New untracked file: ${file} (sha256 ${digest}) ===\n${target}`,
         );
         continue;
       }
@@ -136,7 +136,9 @@ export async function getUntrackedSections(
         );
       } else {
         previewBytes += content.length;
-        sections.push(`=== New untracked file: ${file} ===\n${content.toString('utf8').trimEnd()}`);
+        // The digest covers what the shown text cannot: trailing whitespace, line endings,
+        // invalid UTF-8, and lines the verification hash strips as diff metadata.
+        sections.push(`=== New untracked file: ${file} (sha256 ${digest}) ===\n${content.toString('utf8').trimEnd()}`);
       }
     } catch (err) {
       if (err.code === 'ENOENT') {

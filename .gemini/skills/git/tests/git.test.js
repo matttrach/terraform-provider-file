@@ -1,11 +1,11 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { setImmediate } from 'node:timers';
 import { promisify } from 'node:util';
 import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
@@ -58,6 +58,11 @@ import { parseUnstageArgs, unstageFiles } from '../scripts/unstage-files.js';
 
 const execFileAsync = promisify(execFile);
 
+// An empty directory stands in for the repository root of mocked repos, so the .aiexclude and
+// product-root lookups never read the developer's checkout.
+const MOCK_REPO_ROOT = await fs.mkdtemp(path.join(os.tmpdir(), 'git-mock-root-'));
+after(() => fs.rm(MOCK_REPO_ROOT, { recursive: true, force: true }));
+
 /**
  * Builds a simple-git mock for createCommit, amendCommit, and pushBranch. `raw()` dispatches
  * on the git subcommand: `diff --name-only -z` returns NUL-separated paths (`--cached HEAD~1`
@@ -73,6 +78,7 @@ function makeRepoMock({
   subject = '',
   hasParent = true,
   behind = '0',
+  root = MOCK_REPO_ROOT,
 } = {}) {
   const calls = { raw: [], diff: [], commit: [], gitCommit: [], push: [], fetch: [] };
   const nul = (list) => list.map((f) => `${f}\0`).join('');
@@ -80,7 +86,7 @@ function makeRepoMock({
     branch: async () => ({ current: branch }),
     getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
     log: async () => ({ latest: { message: subject || body.split('\n')[0], hash: 'abc1234' } }),
-    revparse: async (args) => (args[0] === 'HEAD' ? 'fed4321\n' : process.cwd()),
+    revparse: async (args) => (args[0] === 'HEAD' ? 'fed4321\n' : root),
     fetch: async (...args) => {
       calls.fetch.push(args);
     },
@@ -676,6 +682,20 @@ test('git skill - CLI parsers for unstage-files.js and get_commit_files.js', asy
     assert.deepStrictEqual(parseCommitFilesArgs(['-c=HEAD~1']), { commit: 'HEAD~1', json: false });
     assert.throws(() => parseCommitFilesArgs(['abc', 'def']), /Unexpected argument 'def': the commit is already 'abc'/);
     assert.throws(() => parseCommitFilesArgs(['-c', 'abc', 'def']), /the commit is already 'abc'/);
+    assert.throws(() => parseCommitFilesArgs(['-c', '--output=/tmp/x']), /cannot start with '-'/);
+    assert.throws(() => parseCommitFilesArgs(['--commit=--output=/tmp/x']), /cannot start with '-'/);
+  });
+
+  await t.test('getCommitFiles never passes an option-like commit to git', async () => {
+    let called = false;
+    const git = {
+      raw: async () => {
+        called = true;
+        return '';
+      },
+    };
+    await assert.rejects(getCommitFiles({ git, commit: '--output=/tmp/x' }), /cannot start with '-'/);
+    assert.strictEqual(called, false);
     assert.throws(() => parseCommitFilesArgs(['-c']), /Option '-c' requires a value/);
     assert.throws(() => parseCommitFilesArgs(['--commit=']), /Option '--commit' requires a value/);
     assert.throws(() => parseCommitFilesArgs(['--stat']), /Unknown option '--stat'/);
@@ -784,15 +804,22 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
 
   await t.test('checkSpelling ignores a broken pipe but fails on any other stdin write error', async () => {
     const fakeCspell =
-      ({ stdinErrorCode = null, exitErr = null, stdout = '' } = {}) =>
+      ({ stdinErrorCode = null, exitErr = null, stdout = '', exitFirst = false } = {}) =>
       (_cmd, _args, _opts, callback) => {
         const stdin = new EventEmitter();
+        const settleStdin = () => {
+          if (stdinErrorCode) {
+            stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
+          } else {
+            stdin.emit('finish');
+          }
+          stdin.emit('close');
+        };
+        const exit = () => callback(exitErr, stdout);
         stdin.end = () => {
           setImmediate(() => {
-            if (stdinErrorCode) {
-              stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
-            }
-            setImmediate(() => callback(exitErr, stdout));
+            (exitFirst ? exit : settleStdin)();
+            setImmediate(exitFirst ? settleStdin : exit);
           });
         };
         return { stdin };
@@ -811,6 +838,17 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
     const broken = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET' }));
     assert.strictEqual(broken.valid, false);
     assert.match(broken.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    // cspell's exit callback can fire before the stdin write error arrives; the error still counts
+    const late = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET', exitFirst: true }));
+    assert.strictEqual(late.valid, false);
+    assert.match(late.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ exitFirst: true })), { valid: true });
+    assert.deepStrictEqual(
+      await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE', exitFirst: true })),
+      {
+        valid: true,
+      },
+    );
   });
 
   await t.test('validateCommit validates format and spell check together', async () => {
@@ -2046,6 +2084,30 @@ test('git skill - createCommit unit tests', async (t) => {
     assert.deepStrictEqual(lintCalls[0].files, ['docs/README.md', 'internal/provider.go']);
     assert.strictEqual(lintCalls[0].affectsProduct, true);
     assert.strictEqual(calls.commit.length, 1);
+  });
+
+  await t.test('scoped commits check .aiexclude in the mocked root, not the working directory', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'git-mock-aiexclude-'));
+    try {
+      await fs.writeFile(path.join(root, '.aiexclude'), 'internal/\n');
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      await fs.mkdir(path.join(root, 'internal'));
+      await fs.writeFile(path.join(root, 'internal/provider.go'), 'package internal\n');
+      const { git, calls } = makeRepoMock({ root, staged: ['docs/README.md'], unstaged: ['internal/provider.go'] });
+      await assert.rejects(
+        createCommit({
+          git,
+          message: 'feat: add an option',
+          files: ['docs/README.md', 'internal/provider.go'],
+          checkSpellingFn: async () => ({ valid: true }),
+          lintCommitFn: async () => ({ status: 'valid' }),
+        }),
+        /aiexclude/,
+      );
+      assert.strictEqual(calls.gitCommit.length, 0);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   await t.test('refuses the commit when make lint-commit rejects the message', async () => {

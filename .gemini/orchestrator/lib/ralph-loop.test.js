@@ -16,9 +16,11 @@ import {
   describeInnerLoopFailure,
   detectGitStateChange,
   extractCompletedSuggestionIds,
+  extractDeclinedSuggestions,
   formatValidationCommands,
   formatValidationSpillover,
   GIT_EMPTY_TREE_HASH,
+  hasCodeChange,
   hashUntrackedFiles,
   parseIndividualSuggestions,
   parseSuggestionCounts,
@@ -2852,6 +2854,138 @@ Validate nil pointer before lookup.
     assert.strictEqual(result.implementedCount, 0);
     assert.strictEqual(stageCalled, false);
     assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
+  });
+
+  await t.test('extractDeclinedSuggestions reads declines with a reason for pending IDs only', () => {
+    const remaining = [{ id: 1 }, { id: 2 }, { id: 3 }];
+    const output = [
+      '<declined_suggestion id="1">Already handled by the\n  existing guard.</declined_suggestion>',
+      '<declined_suggestion id="2">   </declined_suggestion>',
+      '<declined_suggestion id="9">Not pending</declined_suggestion>',
+      "<declined_suggestion id='3'>Would break the API</declined_suggestion>",
+      '<declined_suggestion id="1">Duplicate</declined_suggestion>',
+    ].join('\n');
+    assert.deepStrictEqual(extractDeclinedSuggestions(output, remaining), [
+      { id: 1, reason: 'Already handled by the existing guard.' },
+      { id: 3, reason: 'Would break the API' },
+    ]);
+    assert.deepStrictEqual(extractDeclinedSuggestions(undefined, remaining), []);
+  });
+
+  await t.test('buildBatchSuggestionImplementationPrompt explains how to decline a suggestion', () => {
+    const prompt = buildBatchSuggestionImplementationPrompt({
+      remainingSuggestions: [{ id: 4, severity: 'minor', text: 'Rename x' }],
+    });
+    assert.match(prompt, /<declined_suggestion id="4">/);
+    assert.match(prompt, /do NOT make a placeholder edit/);
+  });
+
+  await t.test('runImplementationRalphLoop accepts a declined suggestion without a repository change', async () => {
+    const loggedMessages = [];
+    let stageCalled = false;
+    let sessions = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
+      maxIterations: 3,
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: '' }),
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () => {
+        sessions++;
+        return '<declined_suggestion id="1">The caller already rejects nil before this point.</declined_suggestion>';
+      },
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(sessions, 1);
+    assert.deepStrictEqual(result.declined, [
+      {
+        id: 1,
+        severity: 'medium',
+        text: 'Add a nil check',
+        reason: 'The caller already rejects nil before this point.',
+      },
+    ]);
+    assert.strictEqual(stageCalled, true);
+    assert.ok(
+      loggedMessages.some((m) => m.includes('declined suggestion #1 [medium]: The caller already rejects nil')),
+    );
+  });
+
+  await t.test('runImplementationRalphLoop handles a completed and a declined suggestion in one turn', async () => {
+    const loggedMessages = [];
+    // The code changes once, during the first attempt
+    const hashes = ['h0', 'h1'];
+    let captures = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Fix leak' },
+        { id: 2, severity: 'minor', text: 'Rename x' },
+        { id: 3, severity: 'minor', text: 'Add docs' },
+      ],
+      maxIterations: 1,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      // The decline reason mentions "suggestion 3 fixed"; that must not count as a claim for #3.
+      sessionRunner: async () =>
+        '<completed_suggestion id="1">Closed the handle</completed_suggestion>\n' +
+        '<declined_suggestion id="2">The name matches the package convention; suggestion 3 fixed nothing here either.</declined_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.implementedCount, 1);
+    assert.deepStrictEqual(
+      result.declined.map((d) => d.id),
+      [2],
+    );
+    // #3 was neither claimed nor declined, so it is still pending
+    assert.strictEqual(result.success, false);
+    assert.ok(
+      !loggedMessages.some((m) => /claimed suggestion ID\(s\) .*3|implemented and verified suggestion #3/.test(m)),
+    );
+  });
+
+  await t.test('runImplementationRalphLoop does not treat a plan-only edit as evidence for a claim', async () => {
+    let captures = 0;
+    const loggedMessages = [];
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Fix leak' }],
+      maxIterations: 1,
+      // Only plans/current.md changes between captures; the code is untouched.
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: `plan v${captures++}` }),
+      stageFn: async () => {},
+      sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(result.success, false);
+    assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
+  });
+
+  await t.test('hasCodeChange ignores plan-only changes', () => {
+    assert.strictEqual(
+      hasCodeChange(
+        detectGitStateChange({ diffHash: 'a', status: '', plan: 'x' }, { diffHash: 'a', status: '', plan: 'y' }),
+      ),
+      false,
+    );
+    assert.strictEqual(
+      hasCodeChange(
+        detectGitStateChange({ diffHash: 'a', status: '', plan: '' }, { diffHash: 'b', status: '', plan: '' }),
+      ),
+      true,
+    );
+    assert.strictEqual(hasCodeChange({ diffChanged: false, statusChanged: true, planChanged: false }), true);
+    assert.strictEqual(hasCodeChange({ hasChanged: true }), true);
+    assert.strictEqual(hasCodeChange(false), false);
+    assert.strictEqual(hasCodeChange(null), false);
   });
 
   await t.test(

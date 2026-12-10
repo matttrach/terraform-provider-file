@@ -73,26 +73,43 @@ export function isMainModule(metaUrl, argv1 = process.argv[1]) {
 }
 
 /**
- * Reports whether the makefile in `cwd` defines `target`.
+ * Reports whether the makefile in `cwd` defines `target`: `'exists'`, `'missing'` (no makefile or
+ * no such rule), or `'no-make'` (the `make` executable is not installed).
  * Uses a dry run (`make -n`), which prints recipes instead of running them, except recipe lines
  * that reference `$(MAKE)` or start with `+`: make runs those even under `-n` (a recursive
- * `$(MAKE)` inherits `-n`). A missing makefile or rule reports false, as does a missing `make`
- * executable, so callers use their direct-tool fallback.
+ * `$(MAKE)` inherits `-n`).
+ * @param {string} target - Make target name
+ * @param {object} [options]
+ * @param {string} [options.cwd] - Directory containing the makefile
+ * @param {Function} [options.commandRunner=runCommand] - Custom command runner function
+ * @returns {Promise<'exists'|'missing'|'no-make'>}
+ */
+export async function makeTargetStatus(target, { cwd, commandRunner = runCommand } = {}) {
+  const res = await commandRunner('make', ['-n', target], { cwd, stdio: 'pipe' });
+  if (res.success) {
+    return 'exists';
+  }
+  const output = `${res.stderr || ''}\n${res.stdout || ''}`;
+  if (/spawn \S*make ENOENT/.test(output)) {
+    return 'no-make';
+  }
+  return /No rule to make target|No targets specified and no makefile found|No such file or directory/.test(output)
+    ? 'missing'
+    : 'exists';
+}
+
+/**
+ * Reports whether the makefile in `cwd` defines `target` (see makeTargetStatus). A missing
+ * `make` executable reports false, so callers with a direct-tool fallback use it. Callers that
+ * have no fallback must use makeTargetStatus so a missing `make` is not read as "nothing to run".
  * @param {string} target - Make target name
  * @param {object} [options]
  * @param {string} [options.cwd] - Directory containing the makefile
  * @param {Function} [options.commandRunner=runCommand] - Custom command runner function
  * @returns {Promise<boolean>}
  */
-export async function makeTargetExists(target, { cwd, commandRunner = runCommand } = {}) {
-  const res = await commandRunner('make', ['-n', target], { cwd, stdio: 'pipe' });
-  if (res.success) {
-    return true;
-  }
-  const output = `${res.stderr || ''}\n${res.stdout || ''}`;
-  return !/No rule to make target|No targets specified and no makefile found|No such file or directory|spawn \S*make ENOENT/.test(
-    output,
-  );
+export async function makeTargetExists(target, options = {}) {
+  return (await makeTargetStatus(target, options)) === 'exists';
 }
 
 /**

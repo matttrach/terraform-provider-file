@@ -113,6 +113,8 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
   let login = owner;
   let after = null;
   let hidden = 0;
+  // True when the last page read said more projects follow
+  let morePages = false;
 
   for (let page = 0; page < MAX_PAGES && projects.length < limit; page++) {
     let res;
@@ -135,6 +137,7 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
     }
     login = ownerNode.login || owner;
     const connection = ownerNode.projectsV2;
+    morePages = false;
     if (!connection) {
       break;
     }
@@ -155,7 +158,14 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
     if (pageUnreadable || !connection.pageInfo?.hasNextPage) {
       break;
     }
+    morePages = true;
     after = connection.pageInfo.endCursor;
+  }
+
+  if (morePages && projects.length < limit) {
+    warnings.push(
+      `Stopped after reading ${MAX_PAGES * PAGE_SIZE} projects; more exist. Add search terms to narrow the list.`,
+    );
   }
 
   if (hidden > 0 && projects.length === 0) {

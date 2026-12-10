@@ -1327,6 +1327,35 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(hasWrapper, true);
   });
 
+  await t.test('updateGemini: a type-conflict refusal leaves the nested .gemini/.gemini in place', async () => {
+    const sourceGemini = path.join(tmpBase, 'e2e-conflict-source', '.gemini');
+    const targetRepo = path.join(tmpBase, 'e2e-conflict-target');
+    const targetGemini = path.join(targetRepo, '.gemini');
+    await fs.mkdir(path.join(sourceGemini, 'orchestrator'), { recursive: true });
+    await fs.mkdir(path.join(sourceGemini, 'skills'), { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'system.md'), '# System\n');
+    await fs.writeFile(path.join(sourceGemini, 'package.json'), '{"name":"conflict"}\n');
+    await fs.writeFile(path.join(sourceGemini, 'lib'), 'file now\n');
+    await fs.mkdir(path.join(targetGemini, 'lib'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'lib', 'mine.js'), 'user file\n');
+    await fs.mkdir(path.join(targetGemini, '.gemini', 'tmp'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, '.gemini', 'tmp', 'keep.txt'), 'nested\n');
+
+    await assert.rejects(
+      updateGemini(
+        { source: sourceGemini, target: targetRepo, skipInstall: true, skipValidation: true },
+        { log: () => {}, runCmd: async () => ({ stdout: '', stderr: '' }) },
+      ),
+      (err) => {
+        assert.match(err.message, /lib \(lib\/mine\.js\)/);
+        assert.ok(err.message.includes(`Paths are relative to ${targetGemini}.`), err.message);
+        return true;
+      },
+    );
+    assert.strictEqual(await fs.readFile(path.join(targetGemini, '.gemini', 'tmp', 'keep.txt'), 'utf8'), 'nested\n');
+    assert.strictEqual(await fs.readFile(path.join(targetGemini, 'lib', 'mine.js'), 'utf8'), 'user file\n');
+  });
+
   await t.test('updateGemini: executes installation and validation by default when not skipped', async () => {
     const sourceGemini = path.join(tmpBase, 'e2e-source-install', '.gemini');
     const targetRepo = path.join(tmpBase, 'e2e-target-install');

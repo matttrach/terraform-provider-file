@@ -377,6 +377,7 @@ export async function viewRun({
   let run;
   let jobsEndpoint;
   let jobsParams;
+  let byJobId = false;
   if (attempt) {
     ({ data: run } = await octokit.rest.actions.getWorkflowRunAttempt({
       owner,
@@ -391,14 +392,21 @@ export async function viewRun({
     jobsEndpoint = octokit.rest.actions.listJobsForWorkflowRun;
     // A numeric job ID may belong to an earlier attempt (e.g. a job URL from before a re-run),
     // so search every attempt for it; names match only the latest attempt's jobs.
-    const byJobId = job !== undefined && /^\d+$/.test(String(job).trim());
+    byJobId = job !== undefined && /^\d+$/.test(String(job).trim());
     jobsParams = { owner, repo, run_id: runId, per_page: 100, filter: byJobId ? 'all' : 'latest' };
   }
   const allJobs = octokit.paginate
     ? await octokit.paginate(jobsEndpoint, jobsParams)
     : (await jobsEndpoint(jobsParams)).data.jobs || [];
-  const jobs = selectJobs(allJobs, { job, failed });
-  const result = { run, jobs, totalJobs: allJobs.length };
+  // Jobs from every attempt are only fetched to find a numeric ID; counts and the name
+  // fallback use the latest attempt so re-runs are not listed once per attempt.
+  const latestJobs =
+    byJobId && run?.run_attempt
+      ? allJobs.filter((j) => j.run_attempt === undefined || j.run_attempt === run.run_attempt)
+      : allJobs;
+  const idMatches = byJobId && allJobs.some((j) => String(j.id) === String(job).trim());
+  const jobs = selectJobs(idMatches ? allJobs : latestJobs, { job, failed });
+  const result = { run, jobs, totalJobs: latestJobs.length };
   if (!log && !matcher) {
     return result;
   }
@@ -528,7 +536,7 @@ export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT } = {}) 
     out.push(
       '',
       `Output capped at ${limit} lines per job. Raise -n, narrow with --job/--failed/--grep, or run`,
-      'download_logs.js <run_id> and search the files with grep.js / read-lines.js.',
+      'download_logs.js <run_id> and search the printed directory with search_logs.js <dir> <pattern>.',
     );
   }
   return out.join('\n');

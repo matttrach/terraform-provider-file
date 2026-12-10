@@ -15,6 +15,9 @@ Our development lifecycle is steered programmatically by `orchestrator.js`:
 3. **Phase 3: Automated QA Review Loop**: The orchestrator executes the multi-agent Ralph Review Loop across all workflows. A thinking reviewer evaluates staged code and active plan constraints, a counting model tallies issue severity, and an inner implementation loop surgically resolves critical and medium findings while enforcing test and linter validation backpressure until clean convergence.
 4. **Phase 4: Final User Review & Commit**: The orchestrator shows the unified git diff to the developer in the terminal, asks for confirmation, and creates a signed commit.
 
+> [!WARNING]
+> Phase 4 stages untracked files, so the reviewed diff includes them. The full text of each untracked file that is not gitignored (up to 256 KiB per file and 1 MiB in total) is printed and sent to the model to write the commit message. Files matched by `.aiexclude`, binary files and files over the budget appear only as their size and SHA-256. Keep secrets such as `.env` files out of the model's view by adding them to `.gitignore` or `.aiexclude` before running the orchestrator.
+
 ---
 
 ## 1. Core Orchestrator (`.gemini/orchestrator/orchestrator.js`)

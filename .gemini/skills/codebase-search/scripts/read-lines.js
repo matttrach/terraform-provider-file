@@ -570,8 +570,33 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
     nextLine: remainingLines > 0 ? shownEnd + 1 : null,
     requestedEnd: end,
     truncated: remainingLines > 0 || lineCut,
+    cutLine: lineCut ? start : null,
+    maxBytes,
     note,
   };
+}
+
+/**
+ * Builds the notes printed after the selected lines: a line cut to fit --max-bytes, and how
+ * to continue when lines are left.
+ * @param {{remainingLines: number, nextLine: number|null, requestedEnd: number, truncated: boolean,
+ *   cutLine?: number|null, maxBytes?: number}} result
+ * @returns {Array<string>}
+ */
+export function formatReadLinesFooter(result) {
+  const notes = [];
+  if (result.cutLine) {
+    notes.push(`... [line ${result.cutLine} was cut at ${result.maxBytes} bytes; raise --max-bytes to see all of it]`);
+  }
+  if (result.remainingLines > 0) {
+    notes.push(
+      `... [${result.remainingLines} more lines in the selection. ` +
+        `Continue with: --lines ${result.nextLine}:${result.requestedEnd}]`,
+    );
+  } else if (result.truncated && !result.cutLine) {
+    notes.push('... [line truncated to fit --max-bytes]');
+  }
+  return notes;
 }
 
 /**
@@ -626,6 +651,7 @@ async function main() {
           remainingLines: result.remainingLines,
           nextLine: result.nextLine,
           truncated: result.truncated,
+          ...(result.cutLine ? { cutLine: result.cutLine } : {}),
           ...(result.note ? { note: result.note } : {}),
           lines: result.lines,
         },
@@ -654,13 +680,9 @@ async function main() {
     console.log(`\nNote: ${result.note}`);
   }
 
-  if (result.remainingLines > 0) {
-    console.log(
-      `\n... [${result.remainingLines} more lines in the selection. ` +
-        `Continue with: --lines ${result.nextLine}:${result.requestedEnd}]`,
-    );
-  } else if (result.truncated) {
-    console.log('\n... [line truncated to fit --max-bytes]');
+  const footer = formatReadLinesFooter(result);
+  if (footer.length > 0) {
+    console.log(`\n${footer.join('\n')}`);
   }
 }
 

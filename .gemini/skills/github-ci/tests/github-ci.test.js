@@ -1790,6 +1790,38 @@ test('github-ci skill - view_run', async (t) => {
     assert.deepStrictEqual(filters, ['all', 'latest', 'latest']);
   });
 
+  await t.test('viewRun counts and name-matches only the latest attempt when listing every attempt', async () => {
+    const attemptJobs = [
+      { id: 11, name: 'shard 1', run_attempt: 1, conclusion: 'failure' },
+      { id: 12, name: 'shard 2', run_attempt: 1, conclusion: 'success' },
+      { id: 21, name: 'shard 1', run_attempt: 2, conclusion: 'success' },
+      { id: 22, name: 'shard 2', run_attempt: 2, conclusion: 'success' },
+    ];
+    const octokit = {
+      paginate: async () => attemptJobs,
+      rest: {
+        actions: {
+          getWorkflowRun: async () => ({ data: { id: 9, run_attempt: 2 } }),
+          listJobsForWorkflowRun: () => {},
+        },
+      },
+    };
+    const old = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: '11' });
+    assert.deepStrictEqual(
+      old.jobs.map((j) => j.id),
+      [11],
+      'an ID from an earlier attempt is still found',
+    );
+    assert.strictEqual(old.totalJobs, 2);
+    // A number matching no ID falls back to names in the latest attempt only
+    const byName = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: '1' });
+    assert.deepStrictEqual(
+      byName.jobs.map((j) => j.id),
+      [21],
+    );
+    assert.strictEqual(byName.totalJobs, 2);
+  });
+
   await t.test('cleanLogLine strips the BOM, ANSI codes, CR, and timestamps unless asked to keep them', () => {
     const raw = `\uFEFF2026-01-01T00:00:01.1234567Z ${String.fromCharCode(27)}[31mred${String.fromCharCode(27)}[0m\r`;
     assert.strictEqual(cleanLogLine(raw), 'red');
@@ -1963,6 +1995,9 @@ test('github-ci skill - view_run', async (t) => {
     assert.match(text, /last 2 of 5 lines/);
     assert.match(text, / {5}4 {2}d\n {5}5 {2}e/);
     assert.match(text, /Output capped at 2 lines per job/);
+    // The logs are downloaded outside the repository, where only search_logs.js can read them
+    assert.match(text, /search_logs\.js <dir> <pattern>/);
+    assert.doesNotMatch(text, /grep\.js|read-lines\.js/);
     assert.match(text, /download_logs\.js/);
     assert.strictEqual(toJsonResult(result).logs[0].omitted, 3);
   });

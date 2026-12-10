@@ -275,7 +275,7 @@ export async function getHeadOwner(branch) {
     try {
       // git accepts a URL in place of a remote name for pushRemote/pushDefault
       const isUrl = remote.includes('/') || remote.includes(':');
-      const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', remote])).stdout;
+      const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', '--push', remote])).stdout;
       const url = raw.trim().replace(/\.git$/, '');
       const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
       if (match) {

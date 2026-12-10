@@ -183,15 +183,22 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
    * Fake execFile: a stdin write error (by code), then cspell's exit result.
    */
   const fakeCspell =
-    ({ stdinErrorCode = null, exitErr = null, stdout = '' } = {}) =>
+    ({ stdinErrorCode = null, exitErr = null, stdout = '', exitFirst = false } = {}) =>
     (_cmd, _args, _opts, callback) => {
       const stdin = new EventEmitter();
+      const settleStdin = () => {
+        if (stdinErrorCode) {
+          stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
+        } else {
+          stdin.emit('finish');
+        }
+        stdin.emit('close');
+      };
+      const exit = () => callback(exitErr, stdout, '');
       stdin.end = () => {
         setImmediate(() => {
-          if (stdinErrorCode) {
-            stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
-          }
-          setImmediate(() => callback(exitErr, stdout, ''));
+          (exitFirst ? exit : settleStdin)();
+          setImmediate(exitFirst ? settleStdin : exit);
         });
       };
       return { stdin };
@@ -212,6 +219,17 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
     const broken = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET' }));
     assert.strictEqual(broken.valid, false);
     assert.match(broken.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    // cspell's exit callback can fire before the stdin write error arrives; the error still counts
+    const late = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET', exitFirst: true }));
+    assert.strictEqual(late.valid, false);
+    assert.match(late.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ exitFirst: true })), { valid: true });
+    assert.deepStrictEqual(
+      await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE', exitFirst: true })),
+      {
+        valid: true,
+      },
+    );
   });
 });
 

@@ -34,6 +34,9 @@ function configureRepo(dir) {
   runGit(dir, 'config', 'user.name', 'Test');
   runGit(dir, 'config', 'user.email', 'test@example.com');
   runGit(dir, 'config', 'commit.gpgsign', 'false');
+  // Any signing attempt fails instead of reaching the developer's real key
+  runGit(dir, 'config', 'gpg.format', 'openpgp');
+  runGit(dir, 'config', 'gpg.program', 'false');
 }
 
 async function makeRepo(branch = 'feature') {
@@ -159,7 +162,19 @@ test('git skill - status.js', async (t) => {
       await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
       await fs.writeFile(path.join(dir, 'new.txt'), 'x');
       const git = simpleGit(dir);
-      let status = await getStatus({ git });
+      const rawCalls = [];
+      const recordingGit = new Proxy(git, {
+        get: (target, prop) =>
+          prop === 'raw'
+            ? (args) => {
+                rawCalls.push(args);
+                return target.raw(args);
+              }
+            : Reflect.get(target, prop),
+      });
+      let status = await getStatus({ git: recordingGit });
+      // status must not take the optional index lock that a concurrent git process may hold
+      assert.strictEqual(rawCalls.find((args) => args.includes('status'))[0], '--no-optional-locks');
       assert.strictEqual(status.branch, 'feature');
       assert.deepStrictEqual(status.untracked, ['new.txt']);
       assert.deepStrictEqual(status.inProgress, []);
@@ -392,7 +407,7 @@ test('git skill - rename-branch.js', async (t) => {
       await assert.rejects(renameBranch({ git, oldName: 'develop', newName: 'x' }), /protected branch 'develop'/);
       await assert.rejects(renameBranch({ git, newName: 'release' }), /protected name 'release'/);
       runGit(dir, 'switch', '-q', 'develop');
-      await assert.rejects(startRebase({ onto: 'feature', cwd: dir }), /protected branch 'develop'/);
+      await assert.rejects(startRebase({ gpgSign: false, onto: 'feature', cwd: dir }), /protected branch 'develop'/);
       runGit(dir, 'switch', '-q', 'feature');
 
       // origin/HEAD is listed alongside the other remotes' default branches.
@@ -455,8 +470,11 @@ test('git skill - rebase.js', async (t) => {
       json: false,
       action: 'start',
       fetch: true,
+      gpgSign: true,
       onto: 'origin/main',
     });
+    assert.strictEqual(parseRebaseArgs(['main', '--no-gpg-sign']).gpgSign, false);
+    assert.throws(() => parseRebaseArgs(['--continue', '--no-gpg-sign']), /--no-gpg-sign only applies/);
     assert.strictEqual(parseRebaseArgs(['--continue']).action, 'continue');
     assert.strictEqual(parseRebaseArgs(['--status', '--json']).json, true);
     assert.throws(() => parseRebaseArgs([]), /rebase onto/);
@@ -482,7 +500,7 @@ test('git skill - rebase.js', async (t) => {
   await t.test('rebases cleanly and reports the commits on top', async () => {
     const dir = await makeDivergedRepo({ conflict: false });
     try {
-      const result = await startRebase({ onto: 'side', cwd: dir });
+      const result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
       assert.strictEqual(result.status, 'done');
       assert.strictEqual(result.ahead, 1);
       assert.match(
@@ -500,7 +518,7 @@ test('git skill - rebase.js', async (t) => {
     try {
       // A failing editor proves that --continue never opens one.
       const editor = process.env.GIT_EDITOR;
-      let result = await startRebase({ onto: 'side', cwd: dir });
+      let result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
       assert.strictEqual(result.status, 'conflict');
       assert.deepStrictEqual(result.conflicts, ['f.txt']);
       assert.match(formatRebaseResult(result), /Conflicted files \(1\):\n {2}f\.txt[\s\S]*rebase\.js --continue/);
@@ -534,7 +552,7 @@ test('git skill - rebase.js', async (t) => {
     const dir = await makeDivergedRepo();
     try {
       const before = runGit(dir, 'rev-parse', 'HEAD').trim();
-      await startRebase({ onto: 'side', cwd: dir });
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
       const result = await abortRebase({ cwd: dir });
       assert.strictEqual(result.status, 'aborted');
       assert.match(formatRebaseResult(result), /back where it was/);
@@ -559,7 +577,7 @@ test('git skill - rebase.js', async (t) => {
         await commitFile(dir, 'f.txt', 'side\n', 'side change');
         runGit(dir, 'switch', '-q', 'feature');
 
-        let result = await startRebase({ onto: 'side', cwd: dir });
+        let result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
         assert.strictEqual(result.status, 'conflict');
         await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
         runGit(dir, 'add', 'f.txt');
@@ -589,10 +607,95 @@ test('git skill - rebase.js', async (t) => {
   await t.test('--skip still drops a conflicted commit when no other file has unstaged changes', async () => {
     const dir = await makeDivergedRepo();
     try {
-      await startRebase({ onto: 'side', cwd: dir });
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
       const result = await continueRebase({ cwd: dir, skip: true });
       assert.strictEqual(result.status, 'done');
       assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'side change');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('signs rewritten commits by default, and --continue keeps that choice', async () => {
+    // gpg.program=false (see configureRepo) makes every signing attempt fail
+    let dir = await makeDivergedRepo({ conflict: false });
+    try {
+      let result = await startRebase({ onto: 'side', cwd: dir });
+      assert.notStrictEqual(result.status, 'done');
+      assert.match(result.output, /gpg|sign/i);
+      if (result.status === 'conflict') {
+        await abortRebase({ cwd: dir });
+      }
+      result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      assert.strictEqual(result.status, 'done');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+
+    dir = await makeDivergedRepo();
+    try {
+      let result = await startRebase({ onto: 'side', cwd: dir });
+      assert.strictEqual(result.status, 'conflict');
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      runGit(dir, 'add', 'f.txt');
+      result = await continueRebase({ cwd: dir });
+      assert.notStrictEqual(result.status, 'done', '--continue signs because the rebase started with signing');
+      assert.match(result.output, /gpg|sign/i);
+      await abortRebase({ cwd: dir });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('--skip refuses staged changes to files the stopped commit does not touch', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'g.txt', 'g\n', 'other file');
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      await fs.writeFile(path.join(dir, 'g.txt'), 'staged edit\n');
+      runGit(dir, 'add', 'g.txt');
+      await assert.rejects(
+        continueRebase({ cwd: dir, skip: true }),
+        /--skip would discard staged changes to files the stopped commit does not touch: g\.txt/,
+      );
+      assert.strictEqual(await fs.readFile(path.join(dir, 'g.txt'), 'utf8'), 'staged edit\n');
+
+      // Staged changes to the stopped commit's own files are what --skip is meant to drop
+      runGit(dir, 'reset', '-q', '--', 'g.txt');
+      runGit(dir, 'checkout', '--', 'g.txt');
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      runGit(dir, 'add', 'f.txt');
+      const result = await continueRebase({ cwd: dir, skip: true });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'side change');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('reports conflicted and unstaged file names with quotes verbatim', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'u"g.txt', 'g\n', 'other file');
+      await commitFile(dir, 'c"f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'c"f.txt', 'feature\n', 'feature change');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'c"f.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+
+      const result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      assert.deepStrictEqual(result.conflicts, ['c"f.txt']);
+      await fs.writeFile(path.join(dir, 'u"g.txt'), 'edit\n');
+      assert.deepStrictEqual((await rebaseStatus({ cwd: dir })).unstaged, ['u"g.txt']);
+      await abortRebase({ cwd: dir });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -611,18 +714,21 @@ test('git skill - rebase.js', async (t) => {
     const dir = await makeDivergedRepo();
     try {
       await fs.writeFile(path.join(dir, 'f.txt'), 'dirty\n');
-      await assert.rejects(startRebase({ onto: 'side', cwd: dir }), /uncommitted changes/);
+      await assert.rejects(startRebase({ gpgSign: false, onto: 'side', cwd: dir }), /uncommitted changes/);
       runGit(dir, 'checkout', '-q', '--', 'f.txt');
-      await assert.rejects(startRebase({ onto: 'nope', cwd: dir }), /Unknown branch or ref 'nope'/);
-      await assert.rejects(startRebase({ onto: '--root', cwd: dir }), /Invalid ref/);
-      await assert.rejects(startRebase({ onto: 'side', fetch: true, cwd: dir }), /--fetch needs a remote-tracking ref/);
+      await assert.rejects(startRebase({ gpgSign: false, onto: 'nope', cwd: dir }), /Unknown branch or ref 'nope'/);
+      await assert.rejects(startRebase({ gpgSign: false, onto: '--root', cwd: dir }), /Invalid ref/);
+      await assert.rejects(
+        startRebase({ gpgSign: false, onto: 'side', fetch: true, cwd: dir }),
+        /--fetch needs a remote-tracking ref/,
+      );
 
-      await startRebase({ onto: 'side', cwd: dir });
-      await assert.rejects(startRebase({ onto: 'side', cwd: dir }), /already in progress/);
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      await assert.rejects(startRebase({ gpgSign: false, onto: 'side', cwd: dir }), /already in progress/);
       await abortRebase({ cwd: dir });
 
       runGit(dir, 'switch', '-q', '-c', 'main');
-      await assert.rejects(startRebase({ onto: 'side', cwd: dir }), /protected branch 'main'/);
+      await assert.rejects(startRebase({ gpgSign: false, onto: 'side', cwd: dir }), /protected branch 'main'/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -636,7 +742,7 @@ test('git skill - rebase.js', async (t) => {
       await commitFile(seed, 'a.txt', 'two\n', 'upstream change');
       runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
 
-      const result = await startRebase({ onto: 'origin/main', fetch: true, cwd: clone });
+      const result = await startRebase({ gpgSign: false, onto: 'origin/main', fetch: true, cwd: clone });
       assert.strictEqual(result.status, 'done');
       assert.strictEqual(runGit(clone, 'log', '--format=%s', '-1', 'HEAD~1').trim(), 'upstream change');
 
@@ -644,7 +750,9 @@ test('git skill - rebase.js', async (t) => {
       await commitFile(seed, 'a.txt', 'theirs\n', 'upstream conflict');
       runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
       await assert.rejects(
-        execFileAsync('node', [path.join(SCRIPTS, 'rebase.js'), 'origin/main', '--fetch'], { cwd: clone }),
+        execFileAsync('node', [path.join(SCRIPTS, 'rebase.js'), 'origin/main', '--fetch', '--no-gpg-sign'], {
+          cwd: clone,
+        }),
         (err) => {
           assert.strictEqual(err.code, 1);
           assert.match(err.stdout, /stopped[\s\S]*a\.txt/);
@@ -674,7 +782,7 @@ test('git skill - rebase.js', async (t) => {
       await commitFile(dir, 'a.txt', 'a\n', 'base');
       runGit(dir, 'remote', 'add', 'origin', `http://127.0.0.1:${server.address().port}/repo.git`);
       await assert.rejects(
-        startRebase({ onto: 'origin/main', fetch: true, cwd: dir }),
+        startRebase({ gpgSign: false, onto: 'origin/main', fetch: true, cwd: dir }),
         /terminal prompts disabled[\s\S]*never prompts/,
       );
     } finally {
@@ -704,7 +812,7 @@ test('git skill - rebase.js', async (t) => {
       const before = runGit(clone, 'rev-parse', 'HEAD').trim();
 
       await assert.rejects(
-        startRebase({ onto: 'origin/other', fetch: true, cwd: clone }),
+        startRebase({ gpgSign: false, onto: 'origin/other', fetch: true, cwd: clone }),
         /'origin\/other' was fetched to FETCH_HEAD only/,
       );
 
@@ -714,7 +822,7 @@ test('git skill - rebase.js', async (t) => {
       await commitFile(seed, 'a.txt', 'two\n', 'upstream change');
       runGit(seed, 'push', '-q', 'origin', 'HEAD:other');
       await assert.rejects(
-        startRebase({ onto: 'origin/other', fetch: true, cwd: clone }),
+        startRebase({ gpgSign: false, onto: 'origin/other', fetch: true, cwd: clone }),
         /'origin\/other' was not updated by the fetch/,
       );
       assert.strictEqual(runGit(clone, 'rev-parse', 'HEAD').trim(), before);
@@ -735,7 +843,7 @@ test('git skill - rebase.js', async (t) => {
       runGit(dir, 'switch', '-q', 'feature');
 
       const sub = path.join(dir, 'sub');
-      const result = await startRebase({ onto: 'side', cwd: sub });
+      const result = await startRebase({ gpgSign: false, onto: 'side', cwd: sub });
       assert.strictEqual(result.status, 'conflict');
       assert.deepStrictEqual(result.conflicts, ['../f.txt']);
       await fs.writeFile(path.join(sub, 'g.txt'), 'local edit\n');

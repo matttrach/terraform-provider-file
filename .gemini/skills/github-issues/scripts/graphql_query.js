@@ -388,7 +388,8 @@ Options:
                                are converted, values starting with [ or { are parsed as JSON,
                                anything else is a string; -F query=@file reads the query from a file
                                Use key[]=value to build a list
-      --query-file <path>      Read the query from a file inside the repository (.aiexclude applies)
+      --query-file <path>      Read the query from a file inside the repository (.aiexclude applies);
+                               a relative path is resolved against the current directory
       --operation-name <name>  Operation to run when the document has several (also -f operationName=)
   -h, --help                   Show this help message
 
@@ -461,9 +462,26 @@ export async function readQueryFile(file, { root, cwd = process.cwd() } = {}) {
     }
     return readFile(realFile, 'utf8');
   }
+  // Same git options as the git skill's path-policy.js (the canonical .aiexclude check); skills
+  // are self-contained, so keep the two in step when changing either.
   const { stdout } = await sys.execFileAsync(
     'git',
-    ['-C', realRoot, 'ls-files', '-o', '-c', '-i', '--directory', '--exclude-from=.aiexclude', '--', ...candidates],
+    [
+      '-C',
+      realRoot,
+      '-c',
+      'core.quotepath=false',
+      '--literal-pathspecs',
+      'ls-files',
+      '-z',
+      '-o',
+      '-c',
+      '-i',
+      '--directory',
+      '--exclude-from=.aiexclude',
+      '--',
+      ...candidates,
+    ],
     { cwd: realRoot },
   );
   if (stdout.trim()) {

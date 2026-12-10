@@ -249,7 +249,9 @@ function setsExecEnvVariable(baseName, args) {
     if (ASSIGNMENT_WORD.test(arg)) {
       return isUnsafeAssignmentWord(arg);
     }
-    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(arg) && isExecEnvName(arg);
+    // `read PAGER[0]` sets PAGER too, so strip an array subscript first
+    const name = arg.replace(/\[.*$/, '');
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && isExecEnvName(name);
   });
 }
 
@@ -277,13 +279,27 @@ const FUNCTION_DEFINITION = /^\s*[A-Za-z_][\w-]*\s*\(\s*\)/;
 /**
  * Returns true when an awk program pipes to or from a command (`print | "sh"`,
  * `"date" | getline`, `print | cmd`, gawk `|&`). A `|` inside a string, inside a regex
- * literal (`/a|b/`), or as part of `||` is not a pipe. A `/` starts a regex literal only
- * where an operand is expected, so `1/2 | c / 3` is still read as a pipe.
+ * literal (`/a|b/`), or as part of `||` is not a pipe. Quotes and slashes in a `#` comment are
+ * ignored, but a `|` there still counts, in case the scanner misread where the comment starts. A `/` starts a
+ * regex literal only where an operand is expected, so `1/2 | c / 3` and `i++ / 2 | c` are
+ * still read as pipes.
  */
 function awkProgramHasPipe(program) {
   let prev = '';
+  // The character before `prev` when the two are adjacent, to tell `i++` from `+`
+  let prevPrev = '';
   for (let i = 0; i < program.length; i++) {
     const ch = program[i];
+    if (ch === '#') {
+      // A comment runs to the end of the line; quotes inside it do not open a string. A `#`
+      // can also be a misread regex character (`if (x) /#/`), so fail closed on any pipe.
+      for (; i + 1 < program.length && program[i + 1] !== '\n'; i++) {
+        if (program[i + 1] === '|' && program[i + 2] !== '|' && program[i] !== '|') {
+          return true;
+        }
+      }
+      continue;
+    }
     if (ch === '"') {
       for (i++; i < program.length && program[i] !== '"'; i++) {
         if (program[i] === '\\') {
@@ -293,7 +309,9 @@ function awkProgramHasPipe(program) {
       prev = '"';
       continue;
     }
-    if (ch === '/' && (prev === '' || /[~(,{};!&|=+\-*%<>?:\n]/.test(prev))) {
+    // After a postfix `++` or `--` an operand has just ended, so `/` is division there
+    const afterIncrement = (prev === '+' || prev === '-') && prevPrev === prev;
+    if (ch === '/' && !afterIncrement && (prev === '' || /[~(,{};!&|=+\-*%<>?:\n]/.test(prev))) {
       for (i++; i < program.length && program[i] !== '/' && program[i] !== '\n'; i++) {
         if (program[i] === '\\') {
           i++;
@@ -314,8 +332,10 @@ function awkProgramHasPipe(program) {
       return true;
     }
     if (!/\s/.test(ch)) {
+      prevPrev = /\s/.test(program[i - 1] ?? '') ? '' : prev;
       prev = ch;
     } else if (ch === '\n') {
+      prevPrev = '';
       prev = '\n';
     }
   }
@@ -1472,11 +1492,12 @@ function evaluateRules(tool_name, tool_input) {
     }
   }
   // Without the default excludes or the .gitignore filter, a wildcard include also matches
-  // .env, .git, and other ignored local files.
+  // .env, .git, and other ignored local files. Anything but a plain path counts as a wildcard,
+  // because glob also expands extglobs (`@(.env)`) and backslash escapes (`\.env`).
   if (
     tool_name === 'read_many_files' &&
     (tool_input?.useDefaultExcludes === false || tool_input?.file_filtering_options?.respect_git_ignore === false) &&
-    globTargets.some((pattern) => /[*?[{]/.test(pattern))
+    globTargets.some((pattern) => !/^[\w ./@+=,~-]+$/.test(pattern))
   ) {
     return 'deny';
   }

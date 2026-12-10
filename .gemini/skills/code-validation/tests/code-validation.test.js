@@ -27,7 +27,14 @@ import {
   SUPPORTED_MODES as TEST_MODES,
   withIsolatedGitConfig,
 } from '../scripts/test.js';
-import { getRepoRoot, isMainModule, makeTargetExists, resolveNodeBin, runCommand } from '../scripts/utils.js';
+import {
+  getRepoRoot,
+  isMainModule,
+  makeTargetExists,
+  makeTargetStatus,
+  resolveNodeBin,
+  runCommand,
+} from '../scripts/utils.js';
 import { formatSummary, parseValidateArgs, runValidate } from '../scripts/validate.js';
 import { parseOrchestratorArgs } from '../../../orchestrator/orchestrator.js';
 
@@ -1491,6 +1498,40 @@ test('code-validation skill - downstream layout support', async (t) => {
     assert.strictEqual(await makeTargetExists('lint-shellcheck', { cwd: '/x', commandRunner: recipeError }), true);
   });
 
+  await t.test('makeTargetStatus tells a missing make apart from a missing target', async () => {
+    const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: '/x', commandRunner: missingMake }), 'no-make');
+    const { runner } = makeTargetRunner(['unit']);
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: '/x', commandRunner: runner }), 'exists');
+    assert.strictEqual(await makeTargetStatus('test', { cwd: '/x', commandRunner: runner }), 'missing');
+  });
+
+  await t.test('test all fails instead of passing when the makefile cannot run without make', async () => {
+    const executed = [];
+    const runner = async (cmd, args) => {
+      executed.push([cmd, ...args]);
+      if (cmd === 'make') {
+        return { success: false, code: 1, stdout: '', stderr: 'spawn make ENOENT' };
+      }
+      return { success: true, code: 0, stdout: '', stderr: '' };
+    };
+    const files = { '.gemini/hooks/x.test.js': '' };
+    await withTempRepo({ ...files, GNUmakefile: 'unit:\n\tgo test ./...\n' }, async (dir) => {
+      const res = await runTest({ mode: 'all', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, false);
+      assert.match(res.stderr, /make is not installed, so the unit tests/);
+      assert.ok(
+        executed.some(([cmd]) => cmd === process.execPath),
+        'the script suites still run',
+      );
+    });
+    // Without a makefile there are no make-based tests to miss
+    await withTempRepo(files, async (dir) => {
+      const res = await runTest({ mode: 'all', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, true);
+    });
+  });
+
   await t.test('runLint shellcheck falls back to shellcheck when make is not installed', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-no-make-'));
     try {
@@ -1818,6 +1859,7 @@ test('listTrackedShellScripts includes shebang scripts without a shell extension
       'a.sh': 'echo a\n',
       '.envrc': '#!/usr/bin/env bash\nexport A=1\n',
       'bin/tool': '#!/bin/sh -e\necho\n',
+      'bin/env-split': '#!/usr/bin/env -S bash -e\necho\n',
       'run.py': '#!/usr/bin/env python3\n',
       'README.md': '#!/bin/sh\n',
       'x.js': '#!/bin/sh\n',
@@ -1831,7 +1873,7 @@ test('listTrackedShellScripts includes shebang scripts without a shell extension
     const listed = [...Object.keys(files), 'deleted.sh', 'deleted-tool'];
     const runner = async () => ({ success: true, code: 0, stdout: listed.join('\0') + '\0', stderr: '' });
     const { files: found } = await listTrackedShellScripts(runner, dir);
-    assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'bin/tool']);
+    assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'bin/env-split', 'bin/tool']);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
