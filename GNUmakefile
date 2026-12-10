@@ -111,4 +111,28 @@ productmap-check: build
 	node tools/productmap/cli.js surface --check
 	node tools/productmap/cli.js check
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check
+# Contextless review (tools/review/README.md): a fresh agent ($$REVIEW_AGENT_CMD, e.g. "claude -p")
+# reviews against audit/REVIEW_RUBRIC.md with no plan or author context. Gates on its verdict.
+review:
+	node tools/review/cli.js run --changes $(if $(BASE),--base $(BASE))
+
+# Prints the contextless review prompt for the current change instead of running an agent.
+review-prompt:
+	node tools/review/cli.js prompt --changes $(if $(BASE),--base $(BASE))
+
+# Periodic whole-repository audit with the same rubric.
+review-codebase:
+	node tools/review/cli.js run --codebase
+
+# Records a PR's Copilot verdict tally in audit/copilot-stats.json (tools/copilot-audit/README.md): make copilot-audit PR=123
+copilot-audit:
+	node tools/copilot-audit/cli.js record --pr "$(PR)"
+
+copilot-audit-report:
+	node tools/copilot-audit/cli.js report
+
+# Fails if audit/COPILOT_AUDIT.md is stale or escapes spiked without a recorded remediation project.
+copilot-audit-check:
+	node tools/copilot-audit/cli.js check
+
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check

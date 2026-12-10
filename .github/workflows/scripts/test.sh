@@ -121,6 +121,8 @@ run_rule_checks() {
   make rulecheck
   echo "==> Checking the product map..."
   make productmap-check
+  echo "==> Checking the Copilot audit statistics..."
+  make copilot-audit-check
 }
 
 run_all_tests() {

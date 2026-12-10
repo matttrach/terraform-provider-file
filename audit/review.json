@@ -1,0 +1,5 @@
+{
+  "rubric": "REVIEW_RUBRIC.md",
+  "base": "origin/main",
+  "exclude": ["plans/", ".gemini/", ".agents/", ".claude/", "node_modules/"]
+}
