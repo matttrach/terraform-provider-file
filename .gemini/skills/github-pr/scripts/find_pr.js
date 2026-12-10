@@ -116,7 +116,9 @@ export function summarizePR(pr) {
   return {
     number: pr.number,
     title: pr.title,
-    state: pr.merged ? 'MERGED' : pr.draft ? 'DRAFT' : String(pr.state || '').toUpperCase(),
+    // Same meaning as gh's `state` (OPEN, CLOSED, or MERGED); draft status is the separate `isDraft`.
+    state: pr.merged ? 'MERGED' : String(pr.state || '').toUpperCase(),
+    isDraft: Boolean(pr.draft),
     author: pr.user?.login,
     head: pr.head?.label || pr.head?.ref,
     headRef: pr.head?.ref,
@@ -155,7 +157,7 @@ export function summarizePR(pr) {
 export function formatPR(pr, { files } = {}) {
   const s = summarizePR(pr);
   const lines = [`=== Pull Request #${s.number}: ${s.title} ===`];
-  lines.push(`State:     ${s.state}${s.mergedAt ? ` (${s.mergedAt})` : ''}`);
+  lines.push(`State:     ${s.state}${s.isDraft ? ' (draft)' : ''}${s.mergedAt ? ` (${s.mergedAt})` : ''}`);
   if (s.state === 'MERGED' && (s.mergedBy || s.mergeCommitSha)) {
     const by = s.mergedBy ? `by ${s.mergedBy}` : '';
     const commit = s.mergeCommitSha ? `merge commit ${s.mergeCommitSha}` : '';

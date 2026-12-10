@@ -932,6 +932,11 @@ test('git skill - parseCommitArgs unit tests', async (t) => {
     assert.throws(() => parseCommitArgs(['-m']), /Option '-m' requires a value/);
     assert.throws(() => parseCommitArgs(['-m', 'fix: a', 'stray']), /Unexpected argument 'stray'/);
     assert.throws(() => parseCommitArgs(['--amend', 'fix: a']), /Unknown option '--amend'/);
+    assert.throws(
+      () => parseCommitArgs(['fix:', 'handle', '-v', 'flag']),
+      /Unknown option '-v'[\s\S]*passed with -m "<message>"/,
+    );
+    assert.strictEqual(parseCommitArgs(['-m', 'fix: handle -v flag']), 'fix: handle -v flag');
   });
 });
 
@@ -1311,6 +1316,8 @@ test('git skill - parseCreateBranchArgs unit tests', async (t) => {
     assert.throws(() => parseCreateBranchArgs(['my-feature', '-b']), /Flag '-b' requires a value\./);
     // An empty base must not fall back to the default branch, and a dash base is not a fetch option
     assert.throws(() => parseCreateBranchArgs(['my-feature', '--base=']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-x']), /Unknown option|Invalid base branch/);
     assert.throws(() => parseCreateBranchArgs(['my-feature', '-b', '']), /Invalid base branch ''/);
     assert.throws(() => parseCreateBranchArgs(['my-feature', '-b', '--all']), /Invalid base branch '--all'/);
     assert.throws(() => parseCreateBranchArgs(['my-feature', '-b=-x']), /Invalid base branch '-x'/);
@@ -1690,8 +1697,11 @@ test('git skill - getCommitLog unit tests', async (t) => {
     const mockGit = {
       raw: async (args) => {
         seen.push(args);
-        if (args.at(-1) === 'release/v1.2^{commit}') {
+        if (args.at(-1) === 'release/v1.2^{commit}' || args.at(-1) === 'face^{commit}') {
           return 'abc\n';
+        }
+        if (args[1] === 'ls-files') {
+          return args.at(-1) === 'face' ? 'face\0' : '';
         }
         throw new Error('fatal: Needed a single revision');
       },
@@ -1699,6 +1709,31 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'release/v1.2' }), { branch: 'release/v1.2' });
     assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'main.go' }), { file: 'main.go' });
     assert.deepStrictEqual(seen[0], ['rev-parse', '--verify', '--end-of-options', 'release/v1.2^{commit}']);
+    assert.deepStrictEqual(seen[1], ['--literal-pathspecs', 'ls-files', '-z', '--', 'release/v1.2']);
+  });
+
+  await t.test('resolveRefOrPath refuses a value that is both a commit and a tracked path', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gcl-ambiguous-'));
+    try {
+      const { simpleGit } = await import('simple-git');
+      const run = (...args) => execFileAsync('git', args, { cwd: dir });
+      await run('init', '-q');
+      await run('config', 'user.name', 'Test');
+      await run('config', 'user.email', 'test@example.com');
+      await fs.writeFile(path.join(dir, 'notes'), 'x\n');
+      await run('add', 'notes');
+      await run('commit', '-q', '--no-gpg-sign', '-m', 'docs: notes');
+      // A branch with the same name as a tracked file stands in for a hex-like file name.
+      await run('branch', 'notes');
+      await assert.rejects(
+        resolveRefOrPath({ git: simpleGit(dir), value: 'notes' }),
+        /'notes' is both a commit and a tracked path\. Use -b notes for the commit or -- notes for the path\./,
+      );
+      await run('branch', 'topic');
+      assert.deepStrictEqual(await resolveRefOrPath({ git: simpleGit(dir), value: 'topic' }), { branch: 'topic' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -2162,6 +2197,23 @@ test('git skill - createCommit unit tests', async (t) => {
     assert.deepStrictEqual(lintCalls[0].files, ['docs/README.md', 'internal/provider.go']);
     assert.strictEqual(lintCalls[0].affectsProduct, true);
     assert.strictEqual(calls.commit.length, 1);
+  });
+
+  await t.test('scoped commits record unstaged changes to the scoped paths without staging first', async () => {
+    const { git, calls } = makeRepoMock({ staged: [], unstaged: ['docs/README.md'] });
+    await createCommit({
+      git,
+      message: 'docs: update the readme',
+      files: ['docs/README.md'],
+      checkSpellingFn: async () => ({ valid: true }),
+      lintCommitFn: async () => ({ status: 'valid' }),
+    });
+    assert.strictEqual(calls.commit.length, 1);
+    const empty = makeRepoMock({ staged: [], unstaged: [] });
+    await assert.rejects(
+      createCommit({ git: empty.git, message: 'docs: x', files: ['docs/README.md'] }),
+      /No changes to commit in the given paths/,
+    );
   });
 
   await t.test('scoped commits check .aiexclude in the mocked root, not the working directory', async () => {

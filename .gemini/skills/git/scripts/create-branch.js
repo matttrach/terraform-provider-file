@@ -120,7 +120,7 @@ export function parseCreateBranchArgs(args = []) {
       branchName = arg;
       i++;
     } else if (baseBranch === undefined && !arg.startsWith('-')) {
-      baseBranch = arg;
+      setBase(arg);
       i++;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option '${arg}'. Run with --help for usage.`);

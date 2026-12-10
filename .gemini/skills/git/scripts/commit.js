@@ -445,14 +445,6 @@ export async function createCommit({
 
   const scoped = Array.isArray(files) && files.length > 0;
   const stagedFiles = await listDiffPaths(git, ['--cached'], scoped ? files : null);
-  if (stagedFiles.length === 0) {
-    const unstagedFiles = await listDiffPaths(git, [], scoped ? files : null);
-    if (unstagedFiles.length === 0) {
-      throw new Error('No changes to commit (working tree clean and staging area empty).');
-    } else {
-      throw new Error('No staged changes found. Please stage changes with stage-files.js before committing.');
-    }
-  }
 
   // `git commit -- <paths>` (--only) records the working-tree content of the scoped paths, not
   // just what is staged, so validation must cover unstaged changes to those paths as well.
@@ -460,6 +452,16 @@ export async function createCommit({
   if (scoped) {
     const unstagedScoped = await listDiffPaths(git, [], files);
     committedFiles = [...new Set([...stagedFiles, ...unstagedScoped])];
+    if (committedFiles.length === 0) {
+      throw new Error('No changes to commit in the given paths.');
+    }
+  } else if (stagedFiles.length === 0) {
+    const unstagedFiles = await listDiffPaths(git, [], null);
+    if (unstagedFiles.length === 0) {
+      throw new Error('No changes to commit (working tree clean and staging area empty).');
+    } else {
+      throw new Error('No staged changes found. Please stage changes with stage-files.js before committing.');
+    }
   }
 
   const root = await getRepoRoot(git);
@@ -554,7 +556,9 @@ export function parseCommitArgs(args) {
       hasMessageFlag = true;
       paragraphs.push(arg.slice(arg.indexOf('=') + 1));
     } else if (arg.startsWith('-') && arg !== '-') {
-      throw new Error(`Unknown option '${arg}'. Run with --help for usage.`);
+      throw new Error(
+        `Unknown option '${arg}'. Run with --help for usage. A message with words that start with '-' must be passed with -m "<message>".`,
+      );
     } else {
       positionalWords.push(arg);
     }

@@ -178,7 +178,7 @@ test('git skill - buildSearchArgs', async (t) => {
       paths: ['-p'],
       limit: 3,
     });
-    assert.deepStrictEqual(args.slice(0, 8), [
+    assert.deepStrictEqual(args.slice(0, 9), [
       '-c',
       'core.quotepath=false',
       '-c',
@@ -186,10 +186,11 @@ test('git skill - buildSearchArgs', async (t) => {
       'log',
       '--no-show-signature',
       '--no-color',
+      '--no-relative',
       '--max-count=3',
     ]);
-    assert.ok(args[8].startsWith('--format='));
-    assert.deepStrictEqual(args.slice(9), [
+    assert.ok(args[9].startsWith('--format='));
+    assert.deepStrictEqual(args.slice(10), [
       '--grep=-x',
       '--author=-a',
       '--since=1 week ago',
@@ -585,6 +586,28 @@ test('git skill - search_commits --show-matches', async (t) => {
       assert.deepStrictEqual(
         commits.map((c) => [c.subject, c.matches.map((m) => [m.file, m.groups.flat().map((l) => l.text)])]),
         [['feat: needle', [['f.txt', ['a needle']]]]],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('real repository: diff.relative does not hide commits outside the subdirectory', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'sub/keep.txt', 'keep\n', 'chore: sub');
+      await commitFile(dir, 'top.txt', 'a needle\n', 'feat: top needle');
+      runGit(dir, 'config', 'diff.relative', 'true');
+      const git = simpleGit(path.join(dir, 'sub'));
+      const withFiles = await searchCommits({ git, pickaxe: 'needle', includeFiles: true });
+      assert.deepStrictEqual(
+        withFiles.map((c) => [c.subject, c.files]),
+        [['feat: top needle', ['top.txt']]],
+      );
+      const withMatches = await searchCommits({ git, pickaxe: 'needle', showMatches: true, context: 0 });
+      assert.deepStrictEqual(
+        withMatches.map((c) => [c.subject, c.matches.map((m) => m.file)]),
+        [['feat: top needle', ['top.txt']]],
       );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

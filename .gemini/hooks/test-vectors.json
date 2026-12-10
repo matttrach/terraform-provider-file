@@ -430,7 +430,8 @@
     "GH_PAGER=cat gh pr list",
     "env FOO=bar git status",
     "export PATH=\"$HOME/bin:$PATH\"",
-    "printf -v out %s hello"
+    "printf -v out %s hello",
+    "GIT_CONFIG_NOSYSTEM=1 git log"
   ],
   "newMutatingGitCommands": [
     "git am patch.mbox",
@@ -706,6 +707,59 @@
         "include_pattern": "settings.json",
         "pattern": "x"
       }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "~/.aws/credentials"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "/home/u/.git-credentials"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "/home/u/.config/gh/hosts.yml"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "sed -i s/rm/xx/ hooks/constants.js",
+        "dir_path": ".gemini"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "tee hooks/constants.js",
+        "dir_path": ".gemini"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "cat settings.json",
+        "dir_path": ".gemini"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "cat ../hooks/constants.js",
+        "dir_path": ".gemini/skills"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "cat < settings.json",
+        "dir_path": ".gemini"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -811,6 +865,20 @@
         "dir_path": "internal",
         "include_pattern": "*.go",
         "pattern": "x"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "node scripts/get_status.js",
+        "dir_path": ".gemini/skills/git"
+      }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "cat README.md",
+        "dir_path": ".gemini"
       }
     }
   ],
@@ -920,7 +988,24 @@
     "cat script.pl | perl",
     "cat script.rb | ruby -w",
     "node - < payload.js",
-    "python3 -u"
+    "python3 -u",
+    "python3 <<'EOF'\nimport os\nos.system('rm -rf x')\nEOF",
+    "perl <<'EOF'\nsystem('git push -f');\nEOF",
+    "python3 <<-EOF\nimport os\nEOF",
+    "python3 0<<EOF\nimport os\nEOF",
+    "node <<< 'require(\"child_process\").execSync(\"git push -f\")'",
+    "sudo python3 <<'EOF'\nimport os\nEOF",
+    "bash < script.sh",
+    "echo '...' | node -r fs",
+    "echo '...' | node --require fs",
+    "echo '...' | python3 -W ignore",
+    "cat x.py | python3 -X dev",
+    "echo 'rm -rf x' | bash -o posix",
+    "echo 'git push -f' | sh -O extglob",
+    "echo x | bash +o posix",
+    "echo x | bash +x",
+    "echo x | ruby -r json",
+    "echo x | perl -I lib"
   ],
   "stdinInterpreterAllowedCommands": [
     "node --test",
@@ -931,7 +1016,18 @@
     "cat data.json | python3 -mjson.tool",
     "node script.js",
     "python3 tools/report.py -",
-    "perl -v"
+    "perl -v",
+    "node script.js < data.json",
+    "python3 tools/report.py < in.txt",
+    "bash script.sh < in.txt",
+    "python3 tools/report.py <<'EOF'\nsome input\nEOF",
+    "python3 -W ignore script.py",
+    "node -r ts-node/register app.ts",
+    "bash -o posix script.sh",
+    "bash +x script.sh",
+    "while read -r l; do echo \"$l\"; done < file.txt",
+    "grep '<' notes.txt",
+    "cat <<'EOF'\nhello\nEOF"
   ],
   "shellPathIndirectionBlockedCommands": [
     "cat .env*",
@@ -945,5 +1041,33 @@
     "ls *.go",
     "FOO=bar make test",
     "OUT=build/report.txt make report"
+  ],
+  "hiddenCommandBlockedCommands": [
+    "/bin/r[m] -rf x",
+    "r? -rf x",
+    "/usr/bin/gi? push -f",
+    "/bin/r* -rf x",
+    "trap 'rm -rf x' EXIT",
+    "trap -- 'git push -f' EXIT",
+    "hash -p /bin/rm ls; ls -rf x",
+    "script -q /dev/null -c 'git push'",
+    "osascript -e 'do shell script \"rm -rf x\"'",
+    "parallel rm ::: x"
+  ],
+  "hiddenCommandAllowedCommands": [
+    "[ -f x ]",
+    "[[ -f x ]]",
+    "trap '' INT",
+    "trap - EXIT",
+    "trap 'echo done' EXIT",
+    "trap -p",
+    "hash -r"
+  ],
+  "credentialStoreBlockedCommands": [
+    "cat ~/.git-credentials",
+    "cat ~/.config/gh/hosts.yml",
+    "cat ~/.netrc",
+    "cat ~/.aws/credentials",
+    "cat < ~/.netrc"
   ]
 }

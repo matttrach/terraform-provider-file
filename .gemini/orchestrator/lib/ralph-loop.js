@@ -1849,6 +1849,12 @@ export async function runRalphLoop(options = {}) {
       } else if (validationResult.success) {
         // Reached only when implementation was requested but the agent changed nothing.
         completionReason = `No progress made for ${consecutiveNoProgress} consecutive iterations: implementation was requested, but no repository changes were made.`;
+        // Repeated declines mean the reviewer and implementer disagree, not that the agent stalled.
+        const declinedLast = Array.isArray(iterationMeta?.declined) ? iterationMeta.declined : [];
+        if (declinedLast.length > 0) {
+          const titles = declinedLast.map((d) => `#${d.id} [${d.severity}] ${String(d.text || '').slice(0, 80)}`);
+          completionReason += ` The implementer declined ${declinedLast.length} suggestion(s) in the last iteration, so the reviewer and implementer disagree: ${titles.join('; ')}.`;
+        }
       } else {
         completionReason = `No progress made for ${consecutiveNoProgress} consecutive iterations while validation failed.`;
       }
@@ -2441,6 +2447,7 @@ export async function runReviewRalphLoop(options = {}) {
       tally,
       suggestionsText,
       innerResult,
+      declined: innerResult?.declined || [],
       ...(failureMsg ? { error: new Error(failureMsg) } : {}),
     };
   };

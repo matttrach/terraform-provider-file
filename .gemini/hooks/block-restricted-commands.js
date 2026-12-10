@@ -4,7 +4,44 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
+
+const originalWrite = process.stdout.write;
+
+/**
+ * Discards everything but the hook's JSON decision on stdout. Called only when the hook runs
+ * as a process, so importing this module (from the tests) keeps the console working.
+ */
+function silenceOutput() {
+  console.log = () => {};
+  console.info = () => {};
+  console.debug = () => {};
+  console.warn = () => {};
+  process.stdout.write = function (chunk, encoding, callback) {
+    const cb = typeof encoding === 'function' ? encoding : callback;
+    if (typeof cb === 'function') {
+      cb();
+    }
+    return true;
+  };
+}
+
+function outputResult(obj) {
+  originalWrite.call(process.stdout, JSON.stringify(obj) + '\n');
+}
+
+// Loaded dynamically so that a broken constants.js still produces a deny decision: the CLI
+// treats a hook that exits with an error as non-blocking and would run the tool.
+let constants;
+try {
+  constants = await import('./constants.js');
+} catch (error) {
+  if (isMainModule()) {
+    outputResult({ decision: 'deny', reason: 'Hook constants failed to load; denying for safety.' });
+    process.exit(0);
+  }
+  throw error;
+}
+const {
   DESTRUCTIVE_BINS,
   SHELL_WRAPPERS,
   MUTATING_GIT_SUBCOMMANDS,
@@ -31,33 +68,45 @@ import {
   GH_NESTED_GROUP_NOUNS,
   AWK_BINS,
   RSYNC_DESTRUCTIVE_OPTION,
-} from './constants.js';
-
-const originalWrite = process.stdout.write;
+} = constants;
 
 /**
- * Discards everything but the hook's JSON decision on stdout. Called only when the hook runs
- * as a process, so importing this module (from the tests) keeps the console working.
+ * Interpreter options that take the next word as their value, so that word is not read as
+ * the script operand (`echo code | node -r fs` still runs stdin).
  */
-function silenceOutput() {
-  console.log = () => {};
-  console.info = () => {};
-  console.debug = () => {};
-  console.warn = () => {};
-  process.stdout.write = function (chunk, encoding, callback) {
-    const cb = typeof encoding === 'function' ? encoding : callback;
-    if (typeof cb === 'function') {
-      cb();
-    }
-    return true;
-  };
-}
+const INTERPRETER_OPTIONS_WITH_ARG = new Map([
+  [
+    'node',
+    new Set([
+      '-r',
+      '--require',
+      '--import',
+      '--loader',
+      '--experimental-loader',
+      '-C',
+      '--conditions',
+      '--input-type',
+      '--env-file',
+      '--title',
+    ]),
+  ],
+  ['python', new Set(['-W', '-X', '--check-hash-based-pycs'])],
+  ['python2', new Set(['-W', '-X', '--check-hash-based-pycs'])],
+  ['python3', new Set(['-W', '-X', '--check-hash-based-pycs'])],
+  ['perl', new Set(['-I'])],
+  ['ruby', new Set(['-r', '-I', '-C', '-E'])],
+]);
 
-function outputResult(obj) {
-  originalWrite.call(process.stdout, JSON.stringify(obj) + '\n');
-}
+/** Shell options that take the next word as their value (`bash -o posix`). */
+const SHELL_OPTIONS_WITH_ARG = new Set(['-o', '-O', '+o', '+O', '--rcfile', '--init-file']);
 
 function isFlagConsumingArg(wrapper, flag) {
+  if (INTERPRETER_OPTIONS_WITH_ARG.has(wrapper)) {
+    return INTERPRETER_OPTIONS_WITH_ARG.get(wrapper).has(flag);
+  }
+  if (['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh'].includes(wrapper)) {
+    return SHELL_OPTIONS_WITH_ARG.has(flag);
+  }
   if (wrapper === 'xargs') {
     return (
       flag === '-I' ||
@@ -201,9 +250,13 @@ function isOpaqueWrapperAssignment(word) {
   return word.startsWith('BASH_FUNC_') || (word.indexOf('=') > 0 && !ASSIGNMENT_WORD.test(word));
 }
 
-/** Returns true for a variable whose value is executed as a command. */
+/**
+ * Returns true for a variable whose value is executed as a command. `GIT_CONFIG_KEY_<n>` and
+ * `GIT_CONFIG_VALUE_<n>` set git config (with GIT_CONFIG_COUNT); other GIT_CONFIG_* names
+ * such as GIT_CONFIG_NOSYSTEM only switch config files off.
+ */
 function isExecEnvName(name) {
-  return EXEC_ENV_VARS.has(name) || name.startsWith('GIT_CONFIG_');
+  return EXEC_ENV_VARS.has(name) || /^GIT_CONFIG_(?:KEY|VALUE)_/.test(name);
 }
 
 /**
@@ -606,7 +659,16 @@ function splitStatements(cmdStr) {
 }
 
 /**
- * Tokenizes a single command statement into words, respecting quotes.
+ * Token that tokenize emits for an unquoted input redirect (`<`, `<<`, `<<-`, `<<<`, `<>`).
+ * The word after it is the redirect's file, here-document delimiter, or here-string, not an
+ * argument of the command. The NUL character cannot appear in a shell word.
+ */
+const STDIN_REDIRECT = '\u0000<';
+
+/**
+ * Tokenizes a single command statement into words, respecting quotes. An input redirect
+ * becomes the STDIN_REDIRECT token, and a file descriptor number written right before it
+ * (`0<file`) is dropped.
  */
 function tokenize(statement) {
   const tokens = [];
@@ -649,11 +711,26 @@ function tokenize(statement) {
         i++;
         continue;
       }
+      if (char === '<') {
+        if (current && !/^\d+$/.test(current)) {
+          tokens.push(current);
+        }
+        current = '';
+        let count = 1;
+        while (statement[i + 1] === '<') {
+          count++;
+          i++;
+        }
+        if ((count === 2 && statement[i + 1] === '-') || (count === 1 && statement[i + 1] === '>')) {
+          i++;
+        }
+        tokens.push(STDIN_REDIRECT);
+        continue;
+      }
       if (
         /\s/.test(char) ||
         char === '(' ||
         char === ')' ||
-        char === '<' ||
         char === '>' ||
         char === '{' ||
         char === '}' ||
@@ -682,11 +759,30 @@ function tokenize(statement) {
  * shell interpreters (-c, -e) and command wrappers (command, sudo, env, etc.).
  * Returns a list of all identified executables to check.
  */
-function extractExecutables(tokens, depth = 0) {
+function extractExecutables(rawTokens, depth = 0) {
   if (depth > 5) {
     throw new Error('Recursion depth exceeded');
   }
   const executables = [];
+  // The shell removes input redirects before it runs the command, so their words are not
+  // arguments: in `python3 <<'EOF'` the delimiter is not a script operand, and python3 reads
+  // its code from stdin. The redirect files are kept as a pseudo-executable so the path rules
+  // still see them (`cat < .env`).
+  const tokens = [];
+  const redirectWords = [];
+  for (let i = 0; i < rawTokens.length; i++) {
+    if (rawTokens[i] !== STDIN_REDIRECT) {
+      tokens.push(rawTokens[i]);
+    } else if (i + 1 < rawTokens.length && rawTokens[i + 1] !== STDIN_REDIRECT) {
+      redirectWords.push(rawTokens[++i]);
+    }
+  }
+  if (redirectWords.length > 0) {
+    if (redirectWords.some((word) => isPathBlacklisted(path.posix.normalize(word.replace(/\\/g, '/').toLowerCase())))) {
+      return [denyMarker()];
+    }
+    executables.push({ executable: '<', baseName: '<', args: redirectWords });
+  }
   let idx = 0;
 
   while (idx < tokens.length) {
@@ -733,6 +829,12 @@ function extractExecutables(tokens, depth = 0) {
 
     if (baseName.includes('$')) {
       executables.push({ executable: 'rm', baseName: 'rm', args: [] });
+      return executables;
+    }
+    // A command name with glob characters (`/bin/r[m]`, `gi?`) is expanded by the shell, so
+    // the command that runs is not known. `[` and `[[` are the test commands.
+    if (/[*?]/.test(baseName) || (baseName.includes('[') && token !== '[' && token !== '[[')) {
+      executables.push(denyMarker());
       return executables;
     }
 
@@ -850,6 +952,11 @@ function extractExecutables(tokens, depth = 0) {
           break; // Stop processing flags for this wrapper
         }
 
+        // Shells also take options with `+` (`bash +o posix`, `bash +x`), which turn an option off.
+        if (isShell && /^\+[A-Za-z]+$/.test(flag)) {
+          idx += isFlagConsumingArg(baseName, flag) ? 2 : 1;
+          continue;
+        }
         if (baseName === 'tmux' && TMUX_EXEC_SUBCOMMANDS.has(flag)) {
           idx++;
           continue;
@@ -1024,6 +1131,21 @@ function extractExecutables(tokens, depth = 0) {
     if (baseName === 'flock') {
       executables.push({ executable: token, baseName, args });
       executables.push(...extractFlockExecutables(args, depth));
+      return executables;
+    }
+    // `hash -p /bin/rm ls` makes a later `ls` run rm.
+    if (baseName === 'hash' && args.some((arg) => /^-[A-Za-z]*p/.test(arg))) {
+      executables.push(denyMarker());
+      return executables;
+    }
+    // `trap 'rm -rf x' EXIT` runs its first operand as shell code when the signal arrives.
+    if (baseName === 'trap') {
+      executables.push({ executable: token, baseName, args });
+      const operands = args[0] === '--' ? args.slice(1) : args.filter((arg, i) => i > 0 || !arg.startsWith('-'));
+      const action = operands[0];
+      if (action && action !== '-' && operands.length > 1) {
+        executables.push(...splitStatements(action).flatMap((stmt) => parseStatement(stmt, depth + 1)));
+      }
       return executables;
     }
     for (const rawToken of args) {
@@ -1434,6 +1556,14 @@ function isPathBlacklisted(target) {
     return true;
   }
 
+  // Credential stores of git, curl, the AWS CLI, and gh.
+  if (
+    /(?:^|\/)(?:\.git-credentials|\.netrc)(?:$|\/)/.test(canonicalTarget) ||
+    /(?:^|\/)(?:\.aws|\.config\/gh)(?:$|\/)/.test(canonicalTarget)
+  ) {
+    return true;
+  }
+
   if (/(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:$|[._-])/.test(path.basename(canonicalTarget))) {
     return true;
   }
@@ -1717,10 +1847,18 @@ function evaluateRules(tool_name, tool_input) {
     } catch {
       return 'deny';
     }
+    // The command runs in dir_path, so `cat settings.json` there is checked as
+    // `.gemini/settings.json` when dir_path is `.gemini`.
+    const shellDir =
+      typeof tool_input?.dir_path === 'string' && tool_input.dir_path
+        ? path.posix.normalize(tool_input.dir_path.replace(/\\/g, '/').toLowerCase())
+        : '';
+    const inShellDir = (word) =>
+      shellDir && !word.startsWith('/') && !word.startsWith('~') ? [path.posix.join(shellDir, word)] : [];
     for (const exec of execs) {
       const canonicalExec = path.posix.normalize(exec.executable.replace(/\\/g, '/').toLowerCase());
       const execStripped = canonicalExec.replace(/^\/usr\/(?:local\/)?(?:bin|sbin)\//, '');
-      if (isPathBlacklisted(execStripped)) {
+      if ([execStripped, ...inShellDir(canonicalExec)].some((candidate) => isPathBlacklisted(candidate))) {
         return 'deny';
       }
       for (const rawArg of exec.args) {
@@ -1744,7 +1882,11 @@ function evaluateRules(tool_name, tool_input) {
           continue;
         }
         const canonicalArg = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
-        if (isPathBlacklisted(canonicalArg) || shellGlobNamesProtectedPath(canonicalArg)) {
+        if (
+          [canonicalArg, ...inShellDir(canonicalArg)].some(
+            (candidate) => isPathBlacklisted(candidate) || shellGlobNamesProtectedPath(candidate),
+          )
+        ) {
           return 'deny';
         }
       }

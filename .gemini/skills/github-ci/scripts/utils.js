@@ -201,19 +201,45 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
   if (/\.ya?ml$/i.test(ref)) {
     return path.posix.basename(ref);
   }
-  const workflows = octokit.paginate
-    ? await octokit.paginate(octokit.rest.actions.listRepoWorkflows, { owner, repo, per_page: 100 })
-    : (await octokit.rest.actions.listRepoWorkflows({ owner, repo, per_page: 100 })).data.workflows || [];
+  const workflows = await listWorkflows({ octokit, owner, repo });
   const wanted = ref.toLowerCase();
   const fileStem = (w) => path.posix.basename(w.path || '').replace(/\.ya?ml$/i, '');
   const match =
     workflows.find((w) => (w.name || '').toLowerCase() === wanted) ||
     workflows.find((w) => fileStem(w).toLowerCase() === wanted);
   if (!match) {
-    const available = workflows.map((w) => `'${w.name}' (${path.posix.basename(w.path || '')})`).join(', ');
-    throw new Error(`Workflow '${ref}' not found in ${owner}/${repo}. Available: ${available || 'none'}`);
+    throw workflowNotFoundError({ ref, owner, repo, workflows });
   }
   return match.id;
+}
+
+/**
+ * Lists every workflow of a repository.
+ * @param {object} params
+ * @param {import('octokit').Octokit} params.octokit
+ * @param {string} params.owner
+ * @param {string} params.repo
+ * @returns {Promise<Array<{id: number, name: string, path: string}>>}
+ */
+async function listWorkflows({ octokit, owner, repo }) {
+  return octokit.paginate
+    ? await octokit.paginate(octokit.rest.actions.listRepoWorkflows, { owner, repo, per_page: 100 })
+    : (await octokit.rest.actions.listRepoWorkflows({ owner, repo, per_page: 100 })).data.workflows || [];
+}
+
+/**
+ * Builds the error for a workflow reference that matches none of the repository's workflows.
+ * @param {object} params
+ * @param {string|number} params.ref
+ * @param {string} params.owner
+ * @param {string} params.repo
+ * @param {Array<{name: string, path: string}>} params.workflows
+ * @param {unknown} [params.cause]
+ * @returns {Error}
+ */
+function workflowNotFoundError({ ref, owner, repo, workflows, cause }) {
+  const available = workflows.map((w) => `'${w.name}' (${path.posix.basename(w.path || '')})`).join(', ');
+  return new Error(`Workflow '${ref}' not found in ${owner}/${repo}. Available: ${available || 'none'}`, { cause });
 }
 
 /**
@@ -226,10 +252,28 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
  * @returns {Promise<Array>} The runs on the page
  */
 export async function listRunsPage({ octokit, workflowId, ...params }) {
-  const { data } =
-    workflowId !== undefined && workflowId !== null
-      ? await octokit.rest.actions.listWorkflowRuns({ ...params, workflow_id: workflowId })
-      : await octokit.rest.actions.listWorkflowRunsForRepo(params);
+  if (workflowId === undefined || workflowId === null) {
+    const { data } = await octokit.rest.actions.listWorkflowRunsForRepo(params);
+    return data.workflow_runs || [];
+  }
+  let data;
+  try {
+    ({ data } = await octokit.rest.actions.listWorkflowRuns({ ...params, workflow_id: workflowId }));
+  } catch (err) {
+    // resolveWorkflow passes IDs and file names through unchecked, so a typo (`-w relase.yml`)
+    // surfaces here as a bare 404. Name the available workflows, as a name lookup does. If the
+    // listing fails too (for example the repository is not found), report the original error.
+    if (err?.status !== 404) {
+      throw err;
+    }
+    let workflows;
+    try {
+      workflows = await listWorkflows({ octokit, owner: params.owner, repo: params.repo });
+    } catch {
+      throw err;
+    }
+    throw workflowNotFoundError({ ref: workflowId, owner: params.owner, repo: params.repo, workflows, cause: err });
+  }
   return data.workflow_runs || [];
 }
 

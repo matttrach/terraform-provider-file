@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 
 import {
+  autoCommitBlockReason,
   formatDeclinedSuggestions,
   getGitDiff,
   getUntrackedSections,
@@ -330,6 +331,19 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
   });
 });
 
+test('autoCommitBlockReason stops auto-commit only for declined critical suggestions', () => {
+  assert.strictEqual(autoCommitBlockReason(), '');
+  assert.strictEqual(autoCommitBlockReason([{ id: 1, severity: 'medium' }]), '');
+  assert.match(
+    autoCommitBlockReason([
+      { id: 2, severity: 'critical' },
+      { id: 3, severity: 'medium' },
+      { id: 4, severity: 'critical' },
+    ]),
+    /Auto-commit skipped: the implementer declined critical suggestion\(s\) #2, #4\. The changes are left uncommitted/,
+  );
+});
+
 test('formatDeclinedSuggestions lists declines and flags critical ones', () => {
   assert.strictEqual(formatDeclinedSuggestions([]), '');
   assert.strictEqual(formatDeclinedSuggestions(undefined), '');
@@ -377,21 +391,27 @@ test('orchestrator review diff covers untracked files', async (t) => {
     }
   });
 
-  await t.test('getUntrackedSections reports an unreadable file instead of failing', async () => {
-    const { dir } = await makeTempRepo('untracked-unreadable-');
-    const locked = path.join(dir, 'locked.txt');
-    try {
-      await fs.writeFile(locked, 'cannot read me\n');
-      await fs.writeFile(path.join(dir, 'ok.txt'), 'fine\n');
-      await fs.chmod(locked, 0o000);
-      const out = await getUntrackedSections(dir);
-      assert.match(out, /=== New untracked file: locked\.txt \(could not read: EACCES; 15 bytes, mtime [\d.]+\) ===/);
-      assert.match(out, /=== New untracked file: ok\.txt \(fingerprint [0-9a-f]{64}\) ===\nfine/);
-    } finally {
-      await fs.chmod(locked, 0o644).catch(() => {});
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  });
+  // root ignores file modes, so chmod 0o000 cannot make a file unreadable there
+  const runsAsRoot = process.getuid?.() === 0;
+  await t.test(
+    'getUntrackedSections reports an unreadable file instead of failing',
+    { skip: runsAsRoot && 'file modes do not apply to root' },
+    async () => {
+      const { dir } = await makeTempRepo('untracked-unreadable-');
+      const locked = path.join(dir, 'locked.txt');
+      try {
+        await fs.writeFile(locked, 'cannot read me\n');
+        await fs.writeFile(path.join(dir, 'ok.txt'), 'fine\n');
+        await fs.chmod(locked, 0o000);
+        const out = await getUntrackedSections(dir);
+        assert.match(out, /=== New untracked file: locked\.txt \(could not read: EACCES; 15 bytes, mtime [\d.]+\) ===/);
+        assert.match(out, /=== New untracked file: ok\.txt \(fingerprint [0-9a-f]{64}\) ===\nfine/);
+      } finally {
+        await fs.chmod(locked, 0o644).catch(() => {});
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   await t.test('getUntrackedSections returns an empty string for a clean tree', async () => {
     const { dir } = await makeTempRepo('untracked-clean-');

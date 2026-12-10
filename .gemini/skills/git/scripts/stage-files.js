@@ -117,7 +117,8 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
   );
   if (blocked.length > 0) {
     const names = blocked.map((full) => `'${path.relative(cwd, full) || '.'}'`).join(', ');
-    throw new Error(`File ${names} is blocked by .aiexclude policy. Staging aborted.`);
+    const subject = blocked.length > 1 ? `Files ${names} are` : `File ${names} is`;
+    throw new Error(`${subject} blocked by .aiexclude policy. Staging aborted.`);
   }
 
   // Stage in chunks bounded by count and argv bytes so large --all/--include-untracked

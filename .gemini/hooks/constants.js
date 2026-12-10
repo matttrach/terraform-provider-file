@@ -9,6 +9,10 @@ export const DESTRUCTIVE_BINS = new Set([
   'eval',
   'unlink',
   'dd',
+  // These run a command string or script the hook cannot analyse.
+  'script',
+  'osascript',
+  'parallel',
 ]);
 
 /**

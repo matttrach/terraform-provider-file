@@ -105,7 +105,7 @@ node ./scripts/view_pr.js fix/my-branch
 node ./scripts/view_pr.js 2725 -R rancher/terraform-provider-rancher2
 ```
 
-To also list the changed files with per-file additions and deletions (instead of `gh pr view --json files` or `gh pr diff --name-only`), or to get JSON (instead of `gh pr view <n> --json url,title,state,mergeCommit,mergedAt`; the JSON includes `url`, `title`, `state`, `createdAt`, `mergedAt`, `mergedBy`, and `mergeCommitSha`):
+To also list the changed files with per-file additions and deletions (instead of `gh pr view --json files` or `gh pr diff --name-only`), or to get JSON (instead of `gh pr view <n> --json url,title,state,mergeCommit,mergedAt`; the JSON includes `url`, `title`, `state` (`OPEN`, `CLOSED`, or `MERGED`, as in gh), `isDraft`, `createdAt`, `mergedAt`, `mergedBy`, and `mergeCommitSha`):
 
 ```bash
 node ./scripts/view_pr.js 123 --files

@@ -2050,6 +2050,14 @@ test('codebase-search skill - read-lines.js', async (t) => {
     assert.match((await readLines('f', { error: 'boom' })).error, /boom/);
   });
 
+  await t.test('readLines reports the repository root as a directory when .aiexclude exists', async () => {
+    const root = await getRepoRoot();
+    await withAIExclude(root, 'nothing-matches-this/\n', async () => {
+      assert.match((await readLines('.', {})).error, /'\.' is a directory\. Use find-files\.js/);
+      assert.match((await readLines('.gemini', {})).error, /'\.gemini' is a directory/);
+    });
+  });
+
   await t.test('readLines blocks files covered by .aiexclude without reading them', async () => {
     const root = await getRepoRoot();
     const blockedDir = path.join(root, 'blocked-read-lines-dir');

@@ -575,6 +575,15 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     await expectShellDecisions(vectors.stdinInterpreterAllowedCommands, 'allow');
   });
 
+  await t.test('blocks globbed command names and commands that run code later (trap, hash -p, script)', async () => {
+    await expectShellDecisions(vectors.hiddenCommandBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.hiddenCommandAllowedCommands, 'allow');
+  });
+
+  await t.test('blocks reads of git, gh, AWS, and netrc credential stores', async () => {
+    await expectShellDecisions(vectors.credentialStoreBlockedCommands, 'deny');
+  });
+
   await t.test('blocks protected paths named through shell globs and variables', async () => {
     await expectShellDecisions(vectors.shellPathIndirectionBlockedCommands, 'deny');
     await expectShellDecisions(vectors.shellPathIndirectionAllowedCommands, 'allow');
@@ -624,6 +633,31 @@ test('block-restricted-commands.js runs when invoked through a symlink', async (
       child.on('error', reject);
       child.stdin.end(JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'rm -rf /' } }));
     });
+    assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('block-restricted-commands.js denies when constants.js cannot be loaded', async () => {
+  const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-broken-'));
+  try {
+    const copy = path.join(tmp, 'block-restricted-commands.js');
+    await fs.copyFile(hookPath, copy);
+    await fs.writeFile(path.join(tmp, 'package.json'), '{"type":"module"}');
+    await fs.writeFile(path.join(tmp, 'constants.js'), 'export const DESTRUCTIVE_BINS = new Set([;\n');
+    const res = await new Promise((resolve, reject) => {
+      const child = spawn('node', [copy]);
+      let stdout = '';
+      child.stdout.on('data', (d) => {
+        stdout += d.toString();
+      });
+      child.on('close', (code) => resolve({ code, stdout }));
+      child.on('error', reject);
+      child.stdin.end(JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'rm -rf /' } }));
+    });
+    assert.strictEqual(res.code, 0, 'the CLI ignores a hook that exits with an error');
     assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });

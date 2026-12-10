@@ -289,6 +289,27 @@ test('git skill - real repositories', async (t) => {
     }
   });
 
+  await t.test('stageFiles names every blocked file with matching grammar', async () => {
+    const dir = await makeRepo();
+    try {
+      await fs.writeFile(path.join(dir, '.aiexclude'), 'secret*\n');
+      await fs.writeFile(path.join(dir, 'secret-a.txt'), 'a\n');
+      await fs.writeFile(path.join(dir, 'secret-b.txt'), 'b\n');
+      const git = simpleGit(dir);
+      await assert.rejects(
+        stageFiles({ git, files: ['secret-a.txt', 'secret-b.txt'] }),
+        /^Error: Files 'secret-a\.txt', 'secret-b\.txt' are blocked by \.aiexclude policy\./,
+      );
+      await assert.rejects(
+        stageFiles({ git, files: ['secret-a.txt'] }),
+        /^Error: File 'secret-a\.txt' is blocked by \.aiexclude policy\./,
+      );
+      assert.strictEqual(runGit(dir, 'diff', '--cached', '--name-only').trim(), '');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('stageFiles treats paths literally, never as globs or pathspec magic', async () => {
     const dir = await makeRepo();
     try {

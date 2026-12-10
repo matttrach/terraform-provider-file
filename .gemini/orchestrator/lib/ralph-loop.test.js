@@ -825,6 +825,25 @@ test('runRalphLoop core lifecycle and control flow', async (t) => {
     },
   );
 
+  await t.test('names repeatedly declined suggestions when the no-progress breaker trips', async () => {
+    const result = await runRalphLoop({
+      captureState: async () => ({ diff: 'd', status: 'M f.go', diffHash: 'h', plan: 'p', changedFiles: ['f.go'] }),
+      detectChange: () => ({ hasChanged: false }),
+      maxIterations: 3,
+      noProgressLimit: 2,
+      iterationRunner: async () => ({
+        agentOutput: 'Inner Implementation Loop completed: 0/1 suggestions implemented, 1 declined',
+        shouldImplement: true,
+        declined: [{ id: 1, severity: 'medium', text: 'Rename the helper', reason: 'Already named well' }],
+      }),
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(result.completed, false);
+    assert.match(result.reason, /no repository changes were made\. The implementer declined 1 suggestion\(s\)/);
+    assert.match(result.reason, /#1 \[medium\] Rename the helper/);
+  });
+
   await t.test('iterates when agent makes improvements in iteration 1 and converges in iteration 2', async () => {
     let currentIteration = 0;
     const states = [

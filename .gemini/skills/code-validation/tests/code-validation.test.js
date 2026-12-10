@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 
@@ -16,7 +16,7 @@ import {
   parseLintArgs,
   runLint,
   SUPPORTED_MODES as LINT_MODES,
-  listTrackedShellScripts,
+  listShellScripts,
 } from '../scripts/lint.js';
 import { parseReviewArgs, runReview } from '../scripts/review.js';
 import {
@@ -633,14 +633,14 @@ test('code-validation skill - execution integration', async (t) => {
       });
       assert.strictEqual(gitFail.success, false);
       assert.strictEqual(gitFail.code, 128);
-      assert.match(gitFail.stderr, /Could not list tracked shell scripts with git: fatal: not a git repository/);
+      assert.match(gitFail.stderr, /Could not list shell scripts with git: fatal: not a git repository/);
 
       // git not installed
       const gitMissing = await run('shellcheck', { git: enoent });
       assert.strictEqual(gitMissing.code, 127);
       assert.match(gitMissing.stderr, /'git' is not installed/);
 
-      // No tracked shell scripts: success without running shellcheck
+      // No shell scripts: success without running shellcheck
       let scRan = false;
       const none = await run('shellcheck', {
         git: () => ({ success: true, code: 0, stdout: '', stderr: '' }),
@@ -650,7 +650,7 @@ test('code-validation skill - execution integration', async (t) => {
         },
       });
       assert.strictEqual(none.success, true);
-      assert.match(none.stdout, /No tracked shell scripts found/);
+      assert.match(none.stdout, /No shell scripts found/);
       assert.strictEqual(scRan, false);
 
       // tests mode without test/go.mod is skipped
@@ -1864,7 +1864,7 @@ test('code-validation skill - entry points', async (t) => {
   }
 });
 
-test('listTrackedShellScripts includes shebang scripts without a shell extension', async () => {
+test('listShellScripts includes shebang scripts without a shell extension', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-shebang-'));
   try {
     const files = {
@@ -1884,8 +1884,35 @@ test('listTrackedShellScripts includes shebang scripts without a shell extension
     }
     const listed = [...Object.keys(files), 'deleted.sh', 'deleted-tool'];
     const runner = async () => ({ success: true, code: 0, stdout: listed.join('\0') + '\0', stderr: '' });
-    const { files: found } = await listTrackedShellScripts(runner, dir);
+    const { files: found } = await listShellScripts(runner, dir);
     assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'bin/env-split', 'bin/tool']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('listShellScripts checks new untracked scripts but not ignored ones', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-untracked-sh-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    await fs.writeFile(path.join(dir, '.gitignore'), 'ignored.sh\nbuild/\n');
+    await fs.writeFile(path.join(dir, 'tracked.sh'), 'echo t\n');
+    execFileSync('git', ['add', '.gitignore', 'tracked.sh'], { cwd: dir });
+    await fs.writeFile(path.join(dir, 'new.sh'), 'echo n\n');
+    await fs.writeFile(path.join(dir, 'new-tool'), '#!/bin/sh\necho\n');
+    await fs.writeFile(path.join(dir, 'ignored.sh'), 'echo i\n');
+    await fs.mkdir(path.join(dir, 'build'));
+    await fs.writeFile(path.join(dir, 'build', 'gen.sh'), 'echo g\n');
+    const runner = async (cmd, args, opts) => {
+      try {
+        const stdout = execFileSync(cmd, args, { cwd: opts.cwd, encoding: 'utf8' });
+        return { success: true, code: 0, stdout, stderr: '' };
+      } catch (err) {
+        return { success: false, code: err.status ?? 1, stdout: '', stderr: String(err.stderr || err.message) };
+      }
+    };
+    const { files } = await listShellScripts(runner, dir);
+    assert.deepStrictEqual(files, ['new-tool', 'new.sh', 'tracked.sh']);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

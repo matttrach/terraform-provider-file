@@ -485,6 +485,22 @@ export function formatDeclinedSuggestions(declined = []) {
   return `🚫 The implementer declined ${declined.length} suggestion(s) without changing the code:\n${lines.join('\n')}${warning}`;
 }
 
+/**
+ * Explains why --auto-commit must stop when the implementer declined a critical suggestion: an
+ * unattended run would otherwise commit it with no human looking at the decline.
+ * Returns an empty string when auto-commit may proceed.
+ * @param {Array<{id: number, severity?: string}>} [declined]
+ * @returns {string}
+ */
+export function autoCommitBlockReason(declined = []) {
+  const critical = Array.isArray(declined) ? declined.filter((d) => d.severity === 'critical') : [];
+  if (critical.length === 0) {
+    return '';
+  }
+  const ids = critical.map((d) => `#${d.id}`).join(', ');
+  return `❌ Auto-commit skipped: the implementer declined critical suggestion(s) ${ids}. The changes are left uncommitted; review the declines above, then commit manually.`;
+}
+
 export const USAGE = `
 Usage: node orchestrator.js [options]
 
@@ -1301,6 +1317,12 @@ ${activePlanContent}
       console.log('======================================\n');
 
       if (cliOptions.autoCommit) {
+        const blockReason = autoCommitBlockReason(loopResult.declined);
+        if (blockReason) {
+          console.error(blockReason);
+          process.exitCode = 1;
+          return;
+        }
         console.log('Auto-committing changes from review loop...');
         const diffFiles = await getStagedDiffFiles(repoRoot);
         const reviewedPaths = reviewScopeFiles
@@ -1386,6 +1408,12 @@ ${activePlanContent}
     }
 
     if (cliOptions.autoCommit) {
+      const blockReason = autoCommitBlockReason(loopResult.declined);
+      if (blockReason) {
+        console.error(blockReason);
+        process.exitCode = 1;
+        return;
+      }
       console.log('Asking Gemini to generate a commit message candidate...');
       const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${diffText}`;
 

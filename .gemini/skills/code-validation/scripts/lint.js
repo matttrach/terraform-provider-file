@@ -33,7 +33,7 @@ Modes:
   terraform       Lint Terraform configurations
   actionlint      Lint GitHub Actions workflow files
   eslint          Lint JavaScript/MJS codebase files
-  shellcheck      Lint shell scripts ('make lint-shellcheck', else shellcheck on tracked *.sh/*.bash and shebang scripts)
+  shellcheck      Lint shell scripts ('make lint-shellcheck', else shellcheck on *.sh/*.bash and shebang scripts git does not ignore)
   shfmt           Verify shell script formatting
   prettier        Verify formatting of JS, JSON, and MD files
   markdownlint    Validate Markdown semantic structure
@@ -281,9 +281,10 @@ async function runNonGoFmtTargets(commandRunner, workingDir, stdio) {
 }
 
 /**
- * Extensions of the tracked shell scripts checked by the direct `shellcheck` fallback. Other
- * tracked files are included when their first line is a sh or bash shebang (like `.envrc`),
- * matching the CI lint script.
+ * Extensions of the shell scripts checked by the direct `shellcheck` fallback. Other files are
+ * included when their first line is a sh or bash shebang (like `.envrc`), matching the CI lint
+ * script. Both tracked and untracked (not ignored) files are checked, so a new script is linted
+ * before it is committed.
  */
 export const SHELL_SCRIPT_PATHSPECS = ['*.sh', '*.bash'];
 
@@ -380,14 +381,16 @@ export function explainMissingTool(result, stdio) {
 }
 
 /**
- * Lists tracked shell scripts that exist in the working tree, sorted by path: files ending in
- * .sh/.bash, plus other tracked files (except .md/.js/.mjs) whose first line is a sh/bash shebang.
+ * Lists the shell scripts that exist in the working tree and that git tracks or does not ignore,
+ * sorted by path: files ending in .sh/.bash, plus other files (except .md/.js/.mjs) whose first line
+ * is a sh/bash shebang.
  * @param {Function} commandRunner
  * @param {string} workingDir
  * @returns {Promise<{files?: Array<string>, result?: object}>} `result` is set when git failed
  */
-export async function listTrackedShellScripts(commandRunner, workingDir) {
-  const res = await commandRunner('git', ['ls-files', '-z'], {
+export async function listShellScripts(commandRunner, workingDir) {
+  // --others --exclude-standard adds new, not yet committed scripts, as CI would see them once pushed.
+  const res = await commandRunner('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
     cwd: workingDir,
     stdio: 'pipe',
   });
@@ -395,7 +398,8 @@ export async function listTrackedShellScripts(commandRunner, workingDir) {
     return { result: res };
   }
   const files = [];
-  for (const file of (res.stdout || '').split('\0').filter(Boolean)) {
+  // Unmerged paths are listed once per conflict stage; check each file once.
+  for (const file of new Set((res.stdout || '').split('\0').filter(Boolean))) {
     const full = path.join(workingDir, file);
     const ext = path.extname(file);
     const byExtension = SHELL_SCRIPT_PATHSPECS.some((spec) => spec === `*${ext}`);
@@ -412,7 +416,7 @@ export async function listTrackedShellScripts(commandRunner, workingDir) {
 }
 
 /**
- * Runs shellcheck directly on the tracked shell scripts (used when `make lint-shellcheck` is missing).
+ * Runs shellcheck directly on the repository's shell scripts (used when `make lint-shellcheck` is missing).
  * @param {Function} commandRunner
  * @param {string} workingDir
  * @param {'inherit'|'pipe'} stdio
@@ -420,20 +424,20 @@ export async function listTrackedShellScripts(commandRunner, workingDir) {
  */
 async function runShellcheckDirect(commandRunner, workingDir, stdio) {
   const note = warnFallback(
-    `make target 'lint-shellcheck' not found; running shellcheck directly on tracked ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts.`,
+    `make target 'lint-shellcheck' not found; running shellcheck directly on ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts that git does not ignore.`,
     stdio,
   );
-  const { files, result } = await listTrackedShellScripts(commandRunner, workingDir);
+  const { files, result } = await listShellScripts(commandRunner, workingDir);
   if (result) {
     const explained = explainMissingTool(result, stdio);
     if (explained !== result) {
       return withNote(explained, note);
     }
     const detail = (result.stderr || '').trim() || `exit code ${result.code}`;
-    return withNote(failure(`Could not list tracked shell scripts with git: ${detail}`, stdio, result.code || 1), note);
+    return withNote(failure(`Could not list shell scripts with git: ${detail}`, stdio, result.code || 1), note);
   }
   if (files.length === 0) {
-    return { success: true, code: 0, stdout: [note, 'No tracked shell scripts found.'].join('\n'), stderr: '' };
+    return { success: true, code: 0, stdout: [note, 'No shell scripts found.'].join('\n'), stderr: '' };
   }
   // Guard against paths that shellcheck would parse as options.
   const args = ['-x', ...files.map((f) => (f.startsWith('-') ? `./${f}` : f))];
@@ -593,7 +597,7 @@ export async function runLint({
       result = await commandRunner('terraform', ['fmt', fix ? '.' : '-check'], { cwd: workingDir, stdio });
       break;
     case 'shellcheck':
-      // Prefer the repository's own target; fall back to running shellcheck on tracked scripts.
+      // Prefer the repository's own target; fall back to running shellcheck on the shell scripts directly.
       if (await makeTargetExists('lint-shellcheck', { cwd: workingDir, commandRunner })) {
         result = await commandRunner('make', ['lint-shellcheck'], { cwd: workingDir, stdio });
       } else {

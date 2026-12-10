@@ -3698,7 +3698,11 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
     assert.strictEqual(s.milestone, 'v1');
     assert.strictEqual(s.comments, 5);
     assert.strictEqual(s.head, 'alice:feature');
-    assert.strictEqual(summarizePR({ ...basePR, draft: true }).state, 'DRAFT');
+    // An open draft keeps gh's state OPEN, so a `state === 'OPEN'` check still sees it as open
+    assert.strictEqual(summarizePR({ ...basePR, draft: true }).state, 'OPEN');
+    assert.strictEqual(summarizePR({ ...basePR, draft: true }).isDraft, true);
+    assert.strictEqual(summarizePR(basePR).isDraft, false);
+    assert.match(formatPR({ ...basePR, draft: true }), /State: {5}OPEN \(draft\)/);
     assert.strictEqual(summarizePR({ ...basePR, state: 'closed', merged: true }).state, 'MERGED');
     assert.strictEqual(summarizePR({ ...basePR, mergeable: undefined }).mergeable, null);
   });

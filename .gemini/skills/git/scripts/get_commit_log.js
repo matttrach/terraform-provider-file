@@ -189,12 +189,24 @@ export function parseCommitLogOptions(args = []) {
  */
 export async function resolveRefOrPath({ git = simpleGit(), value }) {
   if (!value.startsWith('-')) {
+    let isCommit = false;
     try {
       // No --quiet: simple-git only rejects a failed command when it writes to stderr.
       await git.raw(['rev-parse', '--verify', '--end-of-options', `${value}^{commit}`]);
-      return { branch: value };
+      isCommit = true;
     } catch {
       // Not a commit-ish, so treat it as a path.
+    }
+    if (isCommit) {
+      // A short name made of hex letters (e.g. 'face') can also be an abbreviated commit id.
+      // Like git, refuse to guess when the value names a tracked path too.
+      const tracked = await git.raw(['--literal-pathspecs', 'ls-files', '-z', '--', value]);
+      if (tracked) {
+        throw new Error(
+          `'${value}' is both a commit and a tracked path. Use -b ${value} for the commit or -- ${value} for the path.`,
+        );
+      }
+      return { branch: value };
     }
   }
   return { file: value };

@@ -1617,6 +1617,43 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
     });
   });
 
+  await t.test('listRunsPage names the available workflows when a file name or ID is not found', async () => {
+    const notFound = Object.assign(new Error('Not Found - https://docs.github.com/rest'), { status: 404 });
+    const workflows = [{ id: 22, name: 'Tests', path: '.github/workflows/test.yml' }];
+    let listingFails = false;
+    const octokit = {
+      paginate: async () => {
+        if (listingFails) {
+          throw notFound;
+        }
+        return workflows;
+      },
+      rest: {
+        actions: {
+          listRepoWorkflows: () => {},
+          listWorkflowRuns: async () => {
+            throw notFound;
+          },
+        },
+      },
+    };
+    await assert.rejects(listRuns({ octokit, owner: 'o', repo: 'r', workflow: 'relase.yml' }), (err) => {
+      assert.match(err.message, /Workflow 'relase\.yml' not found in o\/r\. Available: 'Tests' \(test\.yml\)/);
+      assert.strictEqual(err.cause, notFound);
+      return true;
+    });
+    await assert.rejects(findFailedRuns({ octokit, owner: 'o', repo: 'r', workflow: '99' }), /Workflow '99' not found/);
+    // When the workflows cannot be listed either (e.g. no such repository), the original error is kept
+    listingFails = true;
+    await assert.rejects(listRuns({ octokit, owner: 'o', repo: 'r', workflow: 'ci.yml' }), (err) => err === notFound);
+    // Other errors pass through unchanged
+    const boom = Object.assign(new Error('Server Error'), { status: 500 });
+    octokit.rest.actions.listWorkflowRuns = async () => {
+      throw boom;
+    };
+    await assert.rejects(listRuns({ octokit, owner: 'o', repo: 'r', workflow: 'ci.yml' }), (err) => err === boom);
+  });
+
   await t.test('summarizeRun keeps the fields used in --json output', () => {
     const summary = summarizeRun({
       id: 1,

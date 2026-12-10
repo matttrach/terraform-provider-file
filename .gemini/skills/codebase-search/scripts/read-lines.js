@@ -484,6 +484,11 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
   if (!(await fileExists(resolvedPath))) {
     return { ...empty, error: `File not found: ${filePath}` };
   }
+  // A directory (including the repository root, whose relative path is empty) can never be read,
+  // so say so before the .aiexclude check, which cannot evaluate an empty path.
+  if ((await fs.stat(resolvedPath).catch(() => null))?.isDirectory()) {
+    return { ...empty, error: `'${filePath}' is a directory. Use find-files.js to list its files.` };
+  }
 
   try {
     if (await isExcludedByAIExclude(resolvedPath, repoRoot)) {

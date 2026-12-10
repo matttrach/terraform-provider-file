@@ -159,6 +159,8 @@ export function buildSearchArgs(options) {
     // log.showSignature=true would mix gpg output into the parsed records
     '--no-show-signature',
     '--no-color',
+    // diff.relative=true would hide commits and files outside the working directory
+    '--no-relative',
     `--max-count=${limit}`,
     `--format=${LOG_FORMAT}`,
   ];

@@ -12,6 +12,8 @@ import { getInProgressOperations } from './status.js';
 
 /** Longest a rebase step may run before it is stopped (a stalled signing prompt, hook, or LFS download). */
 export const REBASE_TIMEOUT_MS = 10 * 60 * 1000;
+/** How long to wait for git's output pipes to close after git exits. */
+const EXIT_GRACE_MS = 2000;
 
 /** Most output kept from one git command, so a runaway command cannot exhaust memory. */
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -24,6 +26,8 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
  * stdin is /dev/null, so a hook that reads it gets end of input. A step that still stalls (a
  * signing prompt, a stuck hook or download) is stopped after timeoutMs without waiting for
  * any process it started; the rebase can then be inspected with --status or undone with --abort.
+ * Once git exits, the run settles within EXIT_GRACE_MS even if a background process a hook
+ * started still holds the output pipes.
  * @param {string} cwd
  * @param {Array<string>} args
  * @param {number} [timeoutMs]
@@ -36,6 +40,7 @@ async function runNonInteractive(cwd, args, timeoutMs = REBASE_TIMEOUT_MS) {
     let size = 0;
     let timedOut = false;
     let settled = false;
+    let graceTimer = null;
     const child = spawn('git', args, {
       cwd,
       env: { ...baseEnv, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', GIT_TERMINAL_PROMPT: '0' },
@@ -50,6 +55,10 @@ async function runNonInteractive(cwd, args, timeoutMs = REBASE_TIMEOUT_MS) {
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
     const timer = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        // git already exited; the exit handler's grace timer settles the run
+        return;
+      }
       timedOut = true;
       child.kill('SIGTERM');
       // A git that ignores SIGTERM is killed outright, so the run still settles.
@@ -61,22 +70,31 @@ async function runNonInteractive(cwd, args, timeoutMs = REBASE_TIMEOUT_MS) {
       }
       settled = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       const output = Buffer.concat(chunks).toString('utf8').trim();
       resolve({ ok, output: prefix && output ? `${prefix}\n${output}` : prefix || output });
     };
     child.on('error', (err) => finish(false, String(err.message)));
     // A process git started (a hook, gpg) may keep the output pipes open after git is
     // stopped, so a timed-out run settles on exit instead of waiting for the pipes to close.
-    child.on('exit', () => {
-      if (timedOut) {
-        child.stdout.destroy();
-        child.stderr.destroy();
-        const command = args.filter((a, i) => a !== '-c' && args[i - 1] !== '-c').join(' ');
-        finish(
-          false,
-          `git ${command} timed out after ${Math.round(timeoutMs / 1000)}s and was stopped. Run rebase.js --status to see where it is, or rebase.js --abort to undo it.`,
-        );
+    child.on('exit', (code) => {
+      if (!timedOut) {
+        // 'close' normally follows at once; wait briefly for the last output, then stop waiting
+        // for a background process (started by a hook) that keeps the pipes open.
+        graceTimer = setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish(code === 0);
+        }, EXIT_GRACE_MS);
+        return;
       }
+      child.stdout.destroy();
+      child.stderr.destroy();
+      const command = args.filter((a, i) => a !== '-c' && args[i - 1] !== '-c').join(' ');
+      finish(
+        false,
+        `git ${command} timed out after ${Math.round(timeoutMs / 1000)}s and was stopped. Run rebase.js --status to see where it is, or rebase.js --abort to undo it.`,
+      );
     });
     child.on('close', (code) => finish(code === 0));
   });
@@ -420,6 +438,11 @@ export function formatRebaseResult(result) {
       // --continue keeps the signing choice, so it would fail the same way again
       lines.push('Signing the commit failed. Fix commit signing and run rebase.js --continue,');
       lines.push('or run rebase.js --abort and start again with --no-gpg-sign.');
+    } else if (/timed out after \d+s and was stopped/.test(result.output || '')) {
+      // --continue would run the same stalled step again
+      lines.push('A rebase step stalled and was stopped (see the git output below), for example a hook or a');
+      lines.push('signing prompt that waited for input. Fix the cause, then run rebase.js --continue, or run');
+      lines.push('rebase.js --abort to give up.');
     } else if (/no changes|nothing to commit/i.test(result.output || '')) {
       lines.push('The commit has no changes left. Run rebase.js --skip to drop it, or --abort to give up.');
     } else {

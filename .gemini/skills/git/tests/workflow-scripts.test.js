@@ -539,13 +539,36 @@ test('git skill - rebase.js', async (t) => {
     }
   });
 
-  /** Installs a pre-rebase hook with the given shell body. */
-  async function addPreRebaseHook(dir, body) {
+  /** Installs a git hook with the given name and shell body. */
+  async function addHook(dir, name, body) {
     const hooks = path.join(dir, '.git', 'hooks');
     await fs.mkdir(hooks, { recursive: true });
-    await fs.writeFile(path.join(hooks, 'pre-rebase'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    await fs.writeFile(path.join(hooks, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     runGit(dir, 'config', 'core.hooksPath', hooks);
   }
+
+  /** Installs a pre-rebase hook with the given shell body. */
+  async function addPreRebaseHook(dir, body) {
+    await addHook(dir, 'pre-rebase', body);
+  }
+
+  await t.test(
+    'settles once git exits even if a hook leaves a process holding the output',
+    { timeout: 30_000 },
+    async () => {
+      const dir = await makeDivergedRepo({ conflict: false });
+      try {
+        // The background sleep inherits git's output pipes and outlives git by many seconds
+        await addHook(dir, 'post-rewrite', 'sleep 15 &');
+        const started = Date.now();
+        const result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+        assert.ok(Date.now() - started < 10_000, 'the finished run waited for the background process');
+        assert.strictEqual(result.status, 'done');
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   await t.test('stops a rebase step that stalls and says how to recover', { timeout: 30_000 }, async () => {
     const dir = await makeDivergedRepo({ conflict: false });
@@ -856,6 +879,21 @@ test('git skill - rebase.js', async (t) => {
         output,
       );
     }
+  });
+
+  await t.test('formatRebaseResult explains a stalled step instead of claiming no conflicts remain', () => {
+    const rebase = { branch: 'feature', step: 1, total: 2 };
+    const out = formatRebaseResult({
+      status: 'conflict',
+      conflicts: [],
+      unstaged: [],
+      rebase,
+      output:
+        'git rebase --continue timed out after 600s and was stopped. Run rebase.js --status to see where it stopped.',
+    });
+    assert.match(out, /stalled and was stopped/);
+    assert.match(out, /rebase\.js --abort/);
+    assert.doesNotMatch(out, /No conflicted files remain/);
   });
 
   await t.test('formatRebaseResult suggests --skip only for a commit with no changes left', () => {
