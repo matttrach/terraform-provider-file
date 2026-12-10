@@ -6,6 +6,48 @@ export const PROTECTED_BRANCHES = ['main', 'master'];
 export const CANONICAL_UPSTREAM_PATTERNS = [/[/:](rancher)\//i, /[/:](rancher-sandbox)\//i];
 
 /**
+ * Returns the default branch names recorded by every remote's `HEAD` symref (`origin/HEAD`,
+ * `upstream/HEAD`, ...), deduplicated. Empty when no remote has one (e.g. `git remote set-head`
+ * was never run); main and master stay protected regardless.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<Array<string>>}
+ */
+export async function getDefaultBranches(git) {
+  let output;
+  try {
+    output = await git.raw(['for-each-ref', '--format=%(refname)%00%(symref)', 'refs/remotes']);
+  } catch {
+    return [];
+  }
+  const branches = new Set();
+  for (const line of output.split('\n')) {
+    const [refname, symref] = line.split('\0');
+    if (!refname?.endsWith('/HEAD') || !symref) {
+      continue;
+    }
+    const remotePrefix = refname.slice(0, -'HEAD'.length);
+    if (symref.startsWith(remotePrefix) && symref.length > remotePrefix.length) {
+      branches.add(symref.slice(remotePrefix.length));
+    }
+  }
+  return [...branches];
+}
+
+/**
+ * Returns true for branches no skill script may push to, amend on, rebase, or rename to or
+ * from: any branch whose last path segment is main or master (`main`, `fix/main`), and any
+ * remote default branch. This is the single policy shared by push, amend, rebase, and rename.
+ * @param {string} branch
+ * @param {string|Array<string>|null} [defaultBranches] - One name, a list of names, or null
+ * @returns {boolean}
+ */
+export function isProtectedBranch(branch, defaultBranches = []) {
+  const leaf = branch.toLowerCase().trim().split('/').pop();
+  const defaults = Array.isArray(defaultBranches) ? defaultBranches : defaultBranches ? [defaultBranches] : [];
+  return PROTECTED_BRANCHES.includes(leaf) || defaults.includes(branch);
+}
+
+/**
  * Rejects branch arguments that git would read as a refspec or that are not valid branch
  * names. `feat:main`, `HEAD:main`, `:feature` (delete) and `+feat` (forced refspec) would
  * otherwise slip past the protected-branch checks, which only inspect the string itself.
@@ -41,22 +83,22 @@ export function assertPlainBranchName(branch) {
  * @param {string} params.remote - Target remote name
  * @param {string} params.branch - Target branch name
  * @param {Array<{name: string, refs?: {push?: string, fetch?: string}}>} [params.remotesList] - List of configured remotes
+ * @param {Array<string>} [params.defaultBranches] - Remote default branches, which are protected too
  */
-export function validatePushTarget({ remote = 'origin', branch, remotesList = [], allowedOwner = null }) {
+export function validatePushTarget({
+  remote = 'origin',
+  branch,
+  remotesList = [],
+  allowedOwner = null,
+  defaultBranches = [],
+}) {
   if (!branch || branch === 'HEAD') {
     throw new Error('Cannot push on a detached HEAD.');
   }
 
   assertPlainBranchName(branch);
 
-  const normalizedBranch = branch.toLowerCase().trim();
-  const branchLeaf = normalizedBranch.split('/').pop();
-  if (
-    PROTECTED_BRANCHES.includes(normalizedBranch) ||
-    PROTECTED_BRANCHES.includes(branchLeaf) ||
-    normalizedBranch.endsWith('/main') ||
-    normalizedBranch.endsWith('/master')
-  ) {
+  if (isProtectedBranch(branch, defaultBranches)) {
     throw new Error(
       `Pushing directly to protected branch '${branch}' is strictly prohibited. Pushes must target non-main feature or bugfix branches.`,
     );
@@ -205,7 +247,7 @@ export async function pushBranch({
     );
   }
 
-  validatePushTarget({ remote, branch: targetBranch, remotesList });
+  validatePushTarget({ remote, branch: targetBranch, remotesList, defaultBranches: await getDefaultBranches(git) });
 
   try {
     await git.raw(['check-ref-format', '--branch', targetBranch]);

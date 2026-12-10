@@ -6,8 +6,7 @@ import path from 'node:path';
 import { simpleGit } from 'simple-git';
 import { fetchRemote, nonInteractiveEnv } from './fetch.js';
 import { isMainModule } from './is-main-module.js';
-import { assertPlainBranchName } from './push.js';
-import { getDefaultBranches, isProtectedBranch } from './rename-branch.js';
+import { assertPlainBranchName, getDefaultBranches, isProtectedBranch } from './push.js';
 import { getInProgressOperations } from './status.js';
 
 /** Longest a rebase step may run before it is stopped (a stalled signing prompt, hook, or LFS download). */
@@ -93,7 +92,9 @@ async function runNonInteractive(cwd, args, timeoutMs = REBASE_TIMEOUT_MS) {
       const command = args.filter((a, i) => a !== '-c' && args[i - 1] !== '-c').join(' ');
       finish(
         false,
-        `git ${command} timed out after ${Math.round(timeoutMs / 1000)}s and was stopped. Run rebase.js --status to see where it is, or rebase.js --abort to undo it.`,
+        // The recovery advice depends on whether a rebase was left in progress, so
+        // formatRebaseResult adds it once that is known.
+        `git ${command} timed out after ${Math.round(timeoutMs / 1000)}s and was stopped.`,
       );
     });
     child.on('close', (code) => finish(code === 0));
@@ -220,6 +221,7 @@ async function summarize(git, cwd, run, onto) {
  * @property {import('./status.js').InProgressOperation} [rebase] The rebase that is still in progress.
  * @property {number} [ahead] Commits on the branch on top of the new base, after a finished rebase.
  * @property {string} [output] Output from git.
+ * @property {string} [stoppedAt] Short hash and subject of the commit the rebase stopped at (--status only).
  */
 
 /**
@@ -390,7 +392,17 @@ export async function rebaseStatus({ cwd = process.cwd() } = {}) {
     return { status: 'idle', conflicts: [] };
   }
   const { conflicts, unstaged } = await listWorkingFiles(git, cwd);
-  return { status: 'conflict', conflicts, unstaged, rebase };
+  const result = { status: 'conflict', conflicts, unstaged, rebase };
+  // The command that stopped the rebase printed why; --status can only name the commit
+  try {
+    const stoppedAt = (await git.raw(['log', '-1', '--format=%h %s', 'REBASE_HEAD', '--'])).trim();
+    if (stoppedAt) {
+      result.stoppedAt = stoppedAt;
+    }
+  } catch {
+    // No REBASE_HEAD, e.g. the rebase stopped on an exec or break line
+  }
+  return result;
 }
 
 /**
@@ -412,6 +424,9 @@ export function formatRebaseResult(result) {
   } else if (result.status === 'conflict') {
     const step = result.rebase?.step ? ` at step ${result.rebase.step}/${result.rebase.total}` : '';
     lines.push(`⚠️ Rebase of '${result.rebase?.branch}' stopped${step}.`);
+    if (result.stoppedAt) {
+      lines.push(`Stopped at: ${result.stoppedAt}`);
+    }
     if (result.conflicts.length > 0) {
       lines.push(`Conflicted files (${result.conflicts.length}):`);
       for (const file of result.conflicts) {
@@ -443,11 +458,23 @@ export function formatRebaseResult(result) {
       lines.push('A rebase step stalled and was stopped (see the git output below), for example a hook or a');
       lines.push('signing prompt that waited for input. Fix the cause, then run rebase.js --continue, or run');
       lines.push('rebase.js --abort to give up.');
-    } else if (/no changes|nothing to commit/i.test(result.output || '')) {
+    } else if (/^(?:No changes\b|nothing to commit\b)/im.test(result.output || '')) {
+      // Anchored to a line start: git prints these as their own lines ("No changes - did you
+      // forget to use 'git add'?"), while a commit subject such as "fix: no changes to X"
+      // follows a hash and must not trigger the --skip advice.
       lines.push('The commit has no changes left. Run rebase.js --skip to drop it, or --abort to give up.');
+    } else if (!result.output) {
+      // --status has no git output, so it cannot tell why the rebase stopped
+      lines.push('No conflicted files remain. The output of the command that stopped the rebase says why (for');
+      lines.push('example a signing failure or a stalled hook). Once that is fixed, run rebase.js --continue,');
+      lines.push('or run rebase.js --abort to give up.');
     } else {
       lines.push('No conflicted files remain. Run rebase.js --continue, or --abort to give up.');
     }
+  } else if (/timed out after \d+s and was stopped/.test(result.output || '')) {
+    lines.push('❌ Rebase failed: a step stalled and was stopped before the rebase began (see the git output');
+    lines.push('below), for example a pre-rebase hook waiting for input. No rebase is in progress, so there is');
+    lines.push('nothing to continue or abort. Fix the cause and run the rebase again.');
   } else {
     lines.push('❌ Rebase failed.');
   }

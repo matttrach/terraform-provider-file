@@ -110,6 +110,7 @@ function isFlagConsumingArg(wrapper, flag) {
   if (wrapper === 'xargs') {
     return (
       flag === '-I' ||
+      flag === '-J' ||
       flag === '-d' ||
       flag === '-E' ||
       flag === '-L' ||
@@ -224,6 +225,37 @@ function isFlagConsumingArg(wrapper, flag) {
     );
   }
   return false;
+}
+
+/**
+ * Stands in for words that xargs reads from stdin or that find substitutes for `{}`. As a
+ * command name it holds `$`, so it is denied like any built name; inside a `sh -c` payload it
+ * is a command substitution, so the payload is denied; as a git or gh verb it is unknown.
+ * Elsewhere it is an ordinary argument (`xargs grep -l foo`, `find -exec grep foo {} +`).
+ */
+const RUNTIME_WORDS = '$(xargs)';
+
+/**
+ * Returns the string xargs replaces with each input line (`-I {}`, `-i`, `--replace`, BSD
+ * `-J %`), or '' when xargs appends the input words to the command instead.
+ * @param {string[]} flags - The xargs options before its command
+ * @returns {string}
+ */
+function xargsReplaceString(flags) {
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === '-I' || flag === '-J') {
+      return flags[i + 1] || '{}';
+    }
+    if (flag === '-i' || flag === '--replace') {
+      return '{}';
+    }
+    const attached = flag.match(/^-[IJi](.+)$/) || flag.match(/^--replace=(.+)$/);
+    if (attached) {
+      return attached[1];
+    }
+  }
+  return '';
 }
 
 /**
@@ -524,7 +556,9 @@ function extractFlockExecutables(args, depth) {
  * Returns true when shell text holds an expansion the parser cannot follow: a command
  * substitution (backtick or `$(`), a process substitution (`<(`, `>(`), or unquoted `((`
  * arithmetic, whose `;` and `<` the statement splitter misreads (hiding a C-style
- * `for ((...)) do rm ...` body). Text inside single quotes is skipped, because the shell
+ * `for ((...)) do rm ...` body), or unquoted brace expansion (`r{m,}`, `.e{nv,}`, `{1..3}`), which
+ * turns one word into several that the tokenizer cannot see. `{}`, `${var}`, and `{ cmd; }`
+ * groups are not brace expansions. Text inside single quotes is skipped, because the shell
  * does not expand it.
  * @param {string} text
  * @returns {boolean}
@@ -560,6 +594,15 @@ export function hasUnanalyzableExpansion(text) {
       }
       if (!inDoubleQuote && char === '(' && text[i + 1] === '(') {
         return true;
+      }
+      if (!inDoubleQuote && char === '{' && text[i - 1] !== '$') {
+        let end = i + 1;
+        while (end < text.length && !/[\s{};|&<>()]/.test(text[end])) {
+          end++;
+        }
+        if (text[end] === '}' && /,|\.\./.test(text.slice(i + 1, end))) {
+          return true;
+        }
       }
     }
   }
@@ -971,7 +1014,11 @@ function extractExecutables(rawTokens, depth = 0) {
               const terminatorIdx = tokens.slice(findIdx + 1).findIndex((t) => t === ';' || t === '+');
               if (terminatorIdx !== -1) {
                 // Ensure we only process the payload up to the terminator
-                const subExecs = extractExecutables(tokens.slice(findIdx + 1, findIdx + 1 + terminatorIdx), depth + 1);
+                // find substitutes each path for `{}`, so a `{}` command or `sh -c {}` runs file names
+                const payload = tokens
+                  .slice(findIdx + 1, findIdx + 1 + terminatorIdx)
+                  .map((t) => t.split('{}').join(RUNTIME_WORDS));
+                const subExecs = extractExecutables(payload, depth + 1);
                 executables.push(...subExecs);
                 findIdx += terminatorIdx + 1;
               } else {
@@ -1076,6 +1123,19 @@ function extractExecutables(rawTokens, depth = 0) {
 
       if (payloadFoundInWrapper) {
         return executables;
+      }
+      // xargs adds words from stdin to its command: in place of the replace string, or after the
+      // last word. `echo rm | xargs -I{} {} x`, `xargs sh -c`, and `xargs env` then run a command
+      // from stdin, which the RUNTIME_WORDS marker makes visible to the rules below.
+      if (baseName === 'xargs' && idx < tokens.length) {
+        const replace = xargsReplaceString(tokens.slice(wrapperArgsStart, idx));
+        if (replace) {
+          for (let i = idx; i < tokens.length; i++) {
+            tokens[i] = tokens[i].split(replace).join(RUNTIME_WORDS);
+          }
+        } else {
+          tokens.push(RUNTIME_WORDS);
+        }
       }
       // `echo 'rm -rf x' | bash` or `bash -s`: the shell reads its commands from stdin, which
       // cannot be analysed. A script operand (`bash script.sh`) is analysed as the executable.
@@ -1390,7 +1450,12 @@ function isStatementMutatingGit(statement) {
         return true;
       }
       const mutatingSubVerbs = GIT_MUTATING_SUBVERBS.get(subCmd);
-      if (mutatingSubVerbs && subCmdArgs.some((a) => mutatingSubVerbs.has(a.toLowerCase()))) {
+      // A sub-verb that is only known at run time (`echo drop | xargs git stash`) may mutate.
+      const firstSubArg = subCmdArgs.find((a) => !a.startsWith('-'));
+      if (
+        mutatingSubVerbs &&
+        (subCmdArgs.some((a) => mutatingSubVerbs.has(a.toLowerCase())) || firstSubArg?.includes('$'))
+      ) {
         return true;
       }
       if (subCmd === 'replace' && subCmdArgs.length > 0 && !subCmdArgs.some((a) => a === '-l' || a === '--list')) {
@@ -1422,7 +1487,10 @@ function isStatementMutatingGit(statement) {
       } else if (subCmd === 'remote') {
         const subArgs = args.slice(subCmdIdx + 1);
         const firstNonFlag = subArgs.find((a) => !a.startsWith('-'));
-        if (firstNonFlag && MUTATING_REMOTE_SUBCOMMANDS.has(firstNonFlag.toLowerCase())) {
+        if (
+          firstNonFlag &&
+          (MUTATING_REMOTE_SUBCOMMANDS.has(firstNonFlag.toLowerCase()) || firstNonFlag.includes('$'))
+        ) {
           return true;
         }
       } else if (

@@ -948,6 +948,8 @@ test('github-issues skill - projects', async (t) => {
     assert.strictEqual(projects.items.length, 1);
     assert.strictEqual(projects.errors.length, 1);
     assert.match(projects.errors[0], /1 project item\(s\) are hidden/);
+    // Hidden items can also mean no access to the project, which a scope refresh cannot fix
+    assert.match(projects.errors[0], /or you may not have access to the project/);
     assert.match(projects.errors[0], /gh auth refresh -s read:project/);
   });
 
@@ -1272,6 +1274,7 @@ test('github-issues skill - list_projects', async (t) => {
     assert.strictEqual(calls, 1);
     assert.deepStrictEqual(result.projects, []);
     assert.match(result.warnings[0], /None of the 133 project\(s\) are readable/);
+    assert.match(result.warnings[0], /may lack the read:project scope, or you may not have access/);
 
     const partial = await listProjects({ octokit: { graphql: async () => page([null, node(1)]) }, owner: 'o' });
     assert.match(partial.warnings[0], /1 project\(s\) are hidden/);
@@ -1411,7 +1414,7 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.throws(() => coerceFieldValue('[WIP] title', 'title'), /Invalid JSON for -F title.*-f title=/);
   });
 
-  await t.test('gh placeholders in -F values are filled in from the repository', async () => {
+  await t.test('gh placeholders in -F values are filled in from the repository', async (tt) => {
     assert.deepStrictEqual(usedPlaceholders(['owner={owner}', 'repo={repo}', 'b={branch}', 'x={owner}', 'y=a{repo}']), [
       'owner',
       'repo',
@@ -1434,12 +1437,13 @@ test('github-issues skill - graphql_query', async (t) => {
 
     const resolved = await resolvePlaceholders(['owner', 'repo'], { getRepo: async () => ({ owner: 'o', repo: 'r' }) });
     assert.deepStrictEqual(resolved, { owner: 'o', repo: 'r' });
-    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+    // Mocks go on this subtest's context, so they are restored before the next subtest runs
+    mockMethod(tt, sys, 'execFileAsync', async (cmd, args) => {
       assert.deepStrictEqual([cmd, ...args], ['git', 'branch', '--show-current']);
       return { stdout: 'feature\n' };
     });
     assert.deepStrictEqual(await resolvePlaceholders(['branch']), { branch: 'feature' });
-    mockMethod(t, sys, 'execFileAsync', async () => ({ stdout: '\n' }));
+    mockMethod(tt, sys, 'execFileAsync', async () => ({ stdout: '\n' }));
     await assert.rejects(resolvePlaceholders(['branch']), /needs a checked-out branch/);
   });
 
@@ -1508,6 +1512,15 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.throws(() => parseGraphqlArgs(['-F', 'n=1']), /A query is required/);
     assert.throws(() => parseGraphqlArgs(['{ x }', '-f', 'query={ y }']), /given more than once/);
     assert.throws(() => parseGraphqlArgs(['{ x }', '--query-file', 'q']), /given more than once/);
+    // A repeated operation name is rejected like a repeated query, not silently overwritten
+    assert.throws(
+      () => parseGraphqlArgs(['{ x }', '-f', 'operationName=A', '-f', 'operationName=B']),
+      /operationName was given more than once/,
+    );
+    assert.throws(
+      () => parseGraphqlArgs(['{ x }', '-f', 'operationName=A', '--operation-name', 'B']),
+      /operation name was given more than once/,
+    );
     assert.throws(() => parseGraphqlArgs(['{ x }', '{ y }']), /Unexpected argument '\{ y \}'/);
     assert.throws(() => parseGraphqlArgs(['--query-file', '']), /query file path is empty/);
     assert.throws(() => parseGraphqlArgs(['--bogus']), /Unknown option/);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { describeProjectError, getGhCliOctokit, getRepoDetails, isMainModule, PROJECT_ACCESS_HINT } from './auth.js';
+import { describeProjectError, getGhCliOctokit, getRepoDetails, HIDDEN_PROJECT_HINT, isMainModule } from './auth.js';
 import { formatDate } from './list_issues.js';
 
 const PAGE_SIZE = 50;
@@ -173,10 +173,10 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
 
   if (hidden > 0 && readable === 0) {
     warnings.push(
-      `None of the ${totalCount ?? hidden} project(s) are readable with this token; ${PROJECT_ACCESS_HINT}`,
+      `None of the ${totalCount ?? hidden} project(s) are readable with this token; ${HIDDEN_PROJECT_HINT}`,
     );
   } else if (hidden > 0) {
-    warnings.push(`${hidden} project(s) are hidden because the token cannot read them; ${PROJECT_ACCESS_HINT}`);
+    warnings.push(`${hidden} project(s) are hidden because the token cannot read them; ${HIDDEN_PROJECT_HINT}`);
   }
   return { owner: login, totalCount, projects: projects.slice(0, limit), warnings };
 }

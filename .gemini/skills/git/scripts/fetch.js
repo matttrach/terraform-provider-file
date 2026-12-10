@@ -33,6 +33,13 @@ export function validateFetchOptions({ remote, branches = [], all = false }) {
     if (branch === 'tag') {
       throw new Error("'tag' is a git fetch keyword, not a branch name; fetch tags with a plain fetch of the remote.");
     }
+    // HEAD and full ref names are valid to git but never map to refs/remotes/<remote>/<branch>,
+    // so they would land only in FETCH_HEAD and look like a missing branch.
+    if (branch === 'HEAD' || branch.startsWith('refs/')) {
+      throw new Error(
+        `'${branch}' is not a short branch name; pass the short branch name, e.g. 'main' or 'fix/my-branch'.`,
+      );
+    }
   }
 }
 

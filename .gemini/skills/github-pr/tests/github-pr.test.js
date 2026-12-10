@@ -202,6 +202,26 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'missing' }, { upstream: urls.upstream }));
     assert.strictEqual(await getHeadOwner('feat'), 'org', 'falls back past missing remotes to upstream');
 
+    // `git push -u upstream feat` records the same-named branch as the merge ref
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'upstream', 'branch.feat.merge': 'refs/heads/feat' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'org', 'a branch pushed with -u is matched where it was pushed');
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'upstream', 'branch.feat.merge': 'refs/heads/main' }, urls),
+    );
+    assert.strictEqual(
+      await getHeadOwner('feat'),
+      'me',
+      'a branch created from upstream/main is still pushed to origin',
+    );
+
     mockMethod(t, sys, 'execFileAsync', mockRemotes({}, {}));
     assert.strictEqual(await getHeadOwner('feat'), '');
   });

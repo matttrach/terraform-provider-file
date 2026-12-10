@@ -601,7 +601,9 @@ export function parseSearchArgs(args = []) {
         options.limit = Number(value);
       } else if (key === 'context') {
         if (!/^\d+$/.test(value)) {
-          throw new Error(`Flag '${flag}' requires a non-negative integer, got '${value}'.`);
+          // -B is grep's "lines before"; -b is the branch, and the two are easy to mix up
+          const hint = flag === '-B' ? ` Did you mean -b ${value} (branch)?` : '';
+          throw new Error(`Flag '${flag}' requires a non-negative integer, got '${value}'.${hint}`);
         }
         options.context = Math.max(options.context ?? 0, Number(value));
       } else {
@@ -663,6 +665,9 @@ export function describeSearch(options) {
 export function formatSearchResults(commits, options) {
   const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
   const lines = [`=== ${commits.length} commit(s) matching ${describeSearch(options)} ===`];
+  // The line budget is shared by the whole search, so every commit after the cut is truncated
+  // too; explain the cut once and give later commits a one-line marker instead.
+  let truncationNoted = false;
   for (const c of commits) {
     lines.push(`${c.shortHash} ${c.date.slice(0, 10)} ${c.author}: ${c.subject}`);
     if (options.showBody && c.body) {
@@ -682,10 +687,13 @@ export function formatSearchResults(commits, options) {
           '    (Matched by git, but no changed line could be located: -G uses POSIX regex syntax that JavaScript may read differently, and an -S string can span lines.)',
         );
       }
-      if (c.matchesTruncated) {
+      if (c.matchesTruncated && !truncationNoted) {
+        truncationNoted = true;
         lines.push(
           `    (Diff lines (matches plus context) cut at ${MAX_MATCH_LINES} for the whole search. Narrow with -- <path>, -n, or lower -C.)`,
         );
+      } else if (c.matchesTruncated) {
+        lines.push('    (Matches omitted: the diff line limit was already reached.)');
       }
     }
   }

@@ -196,6 +196,19 @@ export async function getInProgressOperations({ git = simpleGit() } = {}) {
       ops.push({ type });
     }
   }
+  // A multi-commit cherry-pick or revert keeps .git/sequencer between commits. After a conflict
+  // is resolved with a plain `git commit`, CHERRY_PICK_HEAD/REVERT_HEAD are gone but the
+  // sequence is still paused, as `git status` reports. The todo list names the operation.
+  if (!ops.some((op) => op.type === 'cherry-pick' || op.type === 'revert')) {
+    const todo = await readTrimmed(path.join(gitDir, 'sequencer', 'todo'));
+    const next = todo
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line && !line.startsWith('#'));
+    if (next) {
+      ops.push({ type: /^(revert|r)\s/.test(next) ? 'revert' : 'cherry-pick' });
+    }
+  }
   return ops;
 }
 

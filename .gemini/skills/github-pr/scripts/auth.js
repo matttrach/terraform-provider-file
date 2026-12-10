@@ -275,8 +275,9 @@ async function remoteOwner(remote) {
  * then the 'origin' remote (the fork the git skill pushes to), then 'upstream'.
  * A push setting that holds a URL instead of a remote name is parsed directly.
  * `branch.<branch>.remote` is normally not used: a branch created from `upstream/main`
- * tracks upstream even though it is pushed to the fork. It is used only when `targetOwner`
- * is given, origin belongs to that owner (origin is the base repository, as in a
+ * tracks upstream even though it is pushed to the fork. It is used when the branch tracks a
+ * branch of the same name there (`branch.<branch>.merge` is `refs/heads/<branch>`, as
+ * `git push -u <remote> <branch>` sets it), and otherwise only when `targetOwner` is given, origin belongs to that owner (origin is the base repository, as in a
  * `gh repo fork` setup), and the tracking remote belongs to someone else (the fork the
  * branch was pushed to with `git push -u`).
  * @param {string} [branch] - Local branch name; enables the per-branch lookups
@@ -293,6 +294,17 @@ export async function getHeadOwner(branch, { targetOwner = '' } = {}) {
     const owner = remote ? await remoteOwner(remote) : '';
     if (owner) {
       return owner;
+    }
+  }
+
+  if (branch) {
+    const tracking = await readGitConfig(`branch.${branch}.remote`);
+    const merge = await readGitConfig(`branch.${branch}.merge`);
+    if (tracking && tracking !== '.' && merge === `refs/heads/${branch}`) {
+      const owner = await remoteOwner(tracking);
+      if (owner) {
+        return owner;
+      }
     }
   }
 

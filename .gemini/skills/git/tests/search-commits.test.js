@@ -378,6 +378,12 @@ test('git skill - search_commits --show-matches', async (t) => {
     assert.strictEqual(parsed.context, 2);
     assert.strictEqual(parseSearchArgs(['-Sx', '--show-matches', '-B', '1', '-A', '4']).context, 4);
     assert.throws(() => parseSearchArgs(['-S', 'x', '-C', '-1']), /non-negative integer/);
+    // -B (lines before) is easy to confuse with -b (branch)
+    assert.throws(() => parseSearchArgs(['-S', 'x', '-B', 'main']), /Did you mean -b main \(branch\)\?/);
+    assert.throws(
+      () => parseSearchArgs(['-S', 'x', '-A', 'main']),
+      (err) => !/Did you mean/.test(err.message),
+    );
     assert.throws(() => validateSearchOptions({ grep: ['x'], showMatches: true }), /needs -S or -G/);
     assert.throws(() => validateSearchOptions({ pickaxe: 'x', context: 2 }), /only applies with --show-matches/);
     assert.throws(() => validateSearchOptions({ pickaxe: 'x', showMatches: true, includeFiles: true }), /drop --files/);
@@ -486,6 +492,9 @@ test('git skill - search_commits --show-matches', async (t) => {
     assert.strictEqual(remaining, 15);
     const formatted = formatSearchResults(commits, { pickaxe: 'needle', showMatches: true });
     assert.match(formatted, /cut at 300 for the whole search/);
+    // The explanation appears once; later commits past the cut get only a short marker
+    assert.strictEqual(formatted.match(/cut at 300 for the whole search/g).length, 1);
+    assert.strictEqual(formatted.match(/Matches omitted: the diff line limit was already reached/g).length, 1);
   });
 
   await t.test('parseSearchOutput keeps a record separator inside diff text in its commit', () => {

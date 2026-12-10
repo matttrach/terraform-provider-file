@@ -182,7 +182,7 @@ export function formatPR(pr, { files } = {}) {
   if (s.milestone) {
     lines.push(`Milestone: ${s.milestone}`);
   }
-  if (s.state === 'OPEN' || s.state === 'DRAFT') {
+  if (s.state === 'OPEN') {
     const mergeable = s.mergeable === null ? 'unknown (GitHub is still computing it)' : s.mergeable ? 'yes' : 'no';
     lines.push(`Mergeable: ${mergeable}${s.mergeableState ? ` [${s.mergeableState}]` : ''}`);
   }

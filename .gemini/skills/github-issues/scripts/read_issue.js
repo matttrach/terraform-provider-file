@@ -7,7 +7,7 @@ import {
   getRepoDetails,
   isMainModule,
   parseIssueRef,
-  PROJECT_ACCESS_HINT,
+  HIDDEN_PROJECT_HINT,
 } from './auth.js';
 import { formatDate, summarizeIssue } from './list_issues.js';
 
@@ -481,7 +481,7 @@ export async function fetchProjects({ octokit, owner, repo, number }) {
   const total = Number.isInteger(connection?.totalCount) ? connection.totalCount : nodes.length;
   if (hidden > 0) {
     projects.errors.push(
-      `${hidden} project item(s) are hidden because the token cannot read their project; ${PROJECT_ACCESS_HINT}`,
+      `${hidden} project item(s) are hidden because the token cannot read their project; ${HIDDEN_PROJECT_HINT}`,
     );
   }
   if (total > nodes.length) {

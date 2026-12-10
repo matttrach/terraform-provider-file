@@ -223,6 +223,30 @@ test('git skill - status.js', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  await t.test('getStatus reports a paused cherry-pick sequence after a conflict is committed by hand', async () => {
+    const dir = await makeRepo('main');
+    try {
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'switch', '-q', '-c', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      await commitFile(dir, 'g.txt', 'g\n', 'second side change');
+      runGit(dir, 'switch', '-q', 'main');
+      await commitFile(dir, 'f.txt', 'main\n', 'main change');
+      assert.throws(() => runGit(dir, 'cherry-pick', 'main..side'), /conflict|could not apply/i);
+      await fs.writeFile(path.join(dir, 'f.txt'), 'side\n');
+      runGit(dir, 'add', 'f.txt');
+      runGit(dir, 'commit', '-q', '--no-edit');
+      // CHERRY_PICK_HEAD is gone, but git still has the rest of the sequence queued
+      const status = await getStatus({ git: simpleGit(dir) });
+      assert.deepStrictEqual(status.inProgress, [{ type: 'cherry-pick' }]);
+
+      await fs.writeFile(path.join(dir, '.git', 'sequencer', 'todo'), '# comment\nrevert 0123abc msg\n');
+      assert.deepStrictEqual((await getStatus({ git: simpleGit(dir) })).inProgress, [{ type: 'revert' }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test('git skill - fetch.js', async (t) => {
@@ -236,6 +260,10 @@ test('git skill - fetch.js', async (t) => {
     assert.throws(() => parseFetchArgs(['origin', '+main']), /refspecs/);
     // `tag <name>` is a fetch keyword that writes a local tag ref
     assert.throws(() => parseFetchArgs(['origin', 'tag', 'v1.2.3']), /'tag' is a git fetch keyword/);
+    // HEAD and full ref names never create a remote-tracking branch
+    assert.throws(() => parseFetchArgs(['origin', 'HEAD']), /pass the short branch name/);
+    assert.throws(() => parseFetchArgs(['origin', 'refs/heads/main']), /pass the short branch name/);
+    assert.strictEqual(parseFetchArgs(['origin', 'feature/HEAD-fix']).branches[0], 'feature/HEAD-fix');
     assert.throws(() => parseFetchArgs(['--all', 'origin']), /--all/);
     assert.throws(() => parseFetchArgs(['--depth=1']), /Unknown option/);
     assert.throws(() => parseFetchArgs(['-x']), /Unknown option/);
@@ -410,6 +438,10 @@ test('git skill - rename-branch.js', async (t) => {
     assert.strictEqual(isProtectedBranch('fix/x', 'main'), false);
     assert.strictEqual(isProtectedBranch('trunk', ['develop', 'trunk']), true);
     assert.strictEqual(isProtectedBranch('fix/x', []), false);
+    // Any branch whose last segment is main or master, as push and amend have always refused
+    assert.strictEqual(isProtectedBranch('fix/main', null), true);
+    assert.strictEqual(isProtectedBranch('Release/MASTER'), true);
+    assert.strictEqual(isProtectedBranch('main-fix'), false);
   });
 
   await t.test('protects the default branch of every remote, not only origin', async () => {
@@ -579,7 +611,11 @@ test('git skill - rebase.js', async (t) => {
       const result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir, timeoutMs: 500 });
       assert.ok(Date.now() - started < 10_000, 'the timed-out run waited for the hook');
       assert.strictEqual(result.status, 'failed');
-      assert.match(result.output, /git rebase .*timed out after 1s and was stopped\. Run rebase\.js --status/);
+      assert.match(result.output, /git rebase .*timed out after 1s and was stopped\./);
+      // The hook stalled before any rebase state existed, so --abort would only fail
+      const text = formatRebaseResult(result);
+      assert.match(text, /No rebase is in progress, so there is\nnothing to continue or abort/);
+      assert.doesNotMatch(text, /rebase\.js --abort/);
       assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'feature change');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -595,7 +631,11 @@ test('git skill - rebase.js', async (t) => {
       assert.strictEqual(result.status, 'conflict');
       assert.deepStrictEqual(result.conflicts, ['f.txt']);
       assert.match(formatRebaseResult(result), /Conflicted files \(1\):\n {2}f\.txt[\s\S]*rebase\.js --continue/);
-      assert.strictEqual((await rebaseStatus({ cwd: dir })).status, 'conflict');
+      const status = await rebaseStatus({ cwd: dir });
+      assert.strictEqual(status.status, 'conflict');
+      // --status names the commit the rebase stopped at
+      assert.match(status.stoppedAt, /^[0-9a-f]{7,} feature change$/);
+      assert.match(formatRebaseResult(status), /Stopped at: [0-9a-f]{7,} feature change/);
 
       result = await continueRebase({ cwd: dir });
       assert.strictEqual(result.status, 'conflict');
@@ -900,6 +940,27 @@ test('git skill - rebase.js', async (t) => {
     const rebase = { branch: 'feature', step: 1, total: 1 };
     const empty = formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase, output: 'No changes' });
     assert.match(empty, /no changes left\. Run rebase\.js --skip/);
+    const realEmpty = formatRebaseResult({
+      status: 'conflict',
+      conflicts: [],
+      unstaged: [],
+      rebase,
+      output: "Applying: feat: x\nNo changes - did you forget to use 'git add'?\nIf there is nothing left to stage...",
+    });
+    assert.match(realEmpty, /no changes left\. Run rebase\.js --skip/);
+    // --status has no git output, so it must not claim --continue is all that is left
+    const fromStatus = formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase });
+    assert.match(fromStatus, /The output of the command that stopped the rebase says why/);
+    // The phrase inside a commit subject is not git saying the commit is empty
+    const subject = formatRebaseResult({
+      status: 'conflict',
+      conflicts: [],
+      unstaged: [],
+      rebase,
+      output: 'error: could not apply abc1234... fix: no changes to the signup page',
+    });
+    assert.doesNotMatch(subject, /--skip/);
+    assert.match(subject, /No conflicted files remain/);
     const other = formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase, output: 'error' });
     assert.match(other, /Run rebase\.js --continue/);
     assert.doesNotMatch(other, /--skip/);

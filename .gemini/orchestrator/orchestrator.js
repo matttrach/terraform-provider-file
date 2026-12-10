@@ -1317,7 +1317,7 @@ ${activePlanContent}
       console.log('======================================\n');
 
       if (cliOptions.autoCommit) {
-        const blockReason = autoCommitBlockReason(loopResult.declined);
+        const blockReason = autoCommitBlockReason(loopResult.unresolvedDeclined ?? loopResult.declined);
         if (blockReason) {
           console.error(blockReason);
           process.exitCode = 1;
@@ -1408,7 +1408,7 @@ ${activePlanContent}
     }
 
     if (cliOptions.autoCommit) {
-      const blockReason = autoCommitBlockReason(loopResult.declined);
+      const blockReason = autoCommitBlockReason(loopResult.unresolvedDeclined ?? loopResult.declined);
       if (blockReason) {
         console.error(blockReason);
         process.exitCode = 1;

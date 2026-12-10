@@ -80,6 +80,7 @@ function makeRepoMock({
   hasParent = true,
   behind = '0',
   root = MOCK_REPO_ROOT,
+  defaultBranch = null,
 } = {}) {
   const calls = { raw: [], diff: [], commit: [], gitCommit: [], push: [], fetch: [] };
   const nul = (list) => list.map((f) => `${f}\0`).join('');
@@ -119,6 +120,9 @@ function makeRepoMock({
       }
       if (args[0] === 'rev-list') {
         return behind;
+      }
+      if (args[0] === 'for-each-ref') {
+        return defaultBranch ? `refs/remotes/origin/HEAD\0refs/remotes/origin/${defaultBranch}\n` : '';
       }
       if (args[0] === 'commit') {
         calls.commit.push(args);
@@ -853,6 +857,23 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
         reason: 'Spellcheck input was not fully read',
       },
     );
+  });
+
+  await t.test('fails when cspell exits but its stdin never finishes, errors, or closes', async (tt) => {
+    tt.mock.timers.enable({ apis: ['setTimeout'] });
+    // stdin emits nothing, so only the settle timeout can end the check
+    const hungStdin = (_cmd, _args, _opts, callback) => {
+      const stdin = new EventEmitter();
+      stdin.end = () => setImmediate(() => callback(null, '', ''));
+      return { stdin };
+    };
+    const pending = checkSpelling('fix: x', '/repo', hungStdin);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    tt.mock.timers.tick(2000);
+    const res = await pending;
+    assert.strictEqual(res.valid, false);
+    assert.match(res.reason, /stdin was still open after cspell exited/);
   });
 
   await t.test('validateCommit validates format and spell check together', async () => {
@@ -2618,11 +2639,22 @@ test('git skill - pushBranch unit tests', async (t) => {
     assert.deepStrictEqual(calls.push, [
       { remote: 'origin', ref: 'refs/heads/feature/safe-branch:refs/heads/feature/safe-branch', flags: [] },
     ]);
-    assert.deepStrictEqual(calls.raw[0], ['check-ref-format', '--branch', 'feature/safe-branch']);
+    assert.deepStrictEqual(
+      calls.raw.find((a) => a[0] === 'check-ref-format'),
+      ['check-ref-format', '--branch', 'feature/safe-branch'],
+    );
     assert.deepStrictEqual(
       calls.raw.find((a) => a[0] === 'rev-list'),
       ['rev-list', '--count', 'refs/heads/feature/safe-branch..refs/remotes/origin/feature/safe-branch'],
     );
+  });
+
+  await t.test('refuses to push to a remote default branch, the same policy rename and rebase use', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'develop', defaultBranch: 'develop' });
+    await assert.rejects(pushBranch({ git }), /protected branch 'develop'/);
+    assert.deepStrictEqual(calls.push, []);
+    const other = makeRepoMock({ branch: 'feature/x', defaultBranch: 'develop' });
+    assert.strictEqual((await pushBranch({ git: other.git })).pushed, true);
   });
 
   await t.test('force pushes with a lease and --force-if-includes, without fetching first', async () => {
@@ -2985,6 +3017,11 @@ test('git skill - amendCommit unit tests', async (t) => {
     await assert.rejects(async () => {
       await amendCommit({ git: mockGit });
     }, /Amending commits directly on protected branch 'main' is strictly prohibited/);
+  });
+
+  await t.test('throws on a remote default branch, the same policy push, rename, and rebase use', async () => {
+    const { git } = makeRepoMock({ branch: 'develop', defaultBranch: 'develop' });
+    await assert.rejects(amendCommit({ git, ...builtinChecks }), /protected branch 'develop'/);
   });
 
   await t.test('throws when branch argument does not match current checked out branch', async () => {

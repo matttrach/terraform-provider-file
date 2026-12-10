@@ -580,6 +580,11 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     await expectShellDecisions(vectors.hiddenCommandAllowedCommands, 'allow');
   });
 
+  await t.test('blocks brace expansion and commands whose words arrive at runtime (xargs, find -exec {})', async () => {
+    await expectShellDecisions(vectors.braceAndRuntimeBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.braceAndRuntimeAllowedCommands, 'allow');
+  });
+
   await t.test('blocks reads of git, gh, AWS, and netrc credential stores', async () => {
     await expectShellDecisions(vectors.credentialStoreBlockedCommands, 'deny');
   });

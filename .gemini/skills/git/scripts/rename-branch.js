@@ -1,48 +1,10 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
-import { assertPlainBranchName, PROTECTED_BRANCHES } from './push.js';
+import { assertPlainBranchName, getDefaultBranches, isProtectedBranch } from './push.js';
 
-/**
- * Returns the default branch names recorded by every remote's `HEAD` symref (`origin/HEAD`,
- * `upstream/HEAD`, ...), deduplicated. Empty when no remote has one (e.g. `git remote set-head`
- * was never run); main and master stay protected regardless.
- * @param {import('simple-git').SimpleGit} git
- * @returns {Promise<Array<string>>}
- */
-export async function getDefaultBranches(git) {
-  let output;
-  try {
-    output = await git.raw(['for-each-ref', '--format=%(refname)%00%(symref)', 'refs/remotes']);
-  } catch {
-    return [];
-  }
-  const branches = new Set();
-  for (const line of output.split('\n')) {
-    const [refname, symref] = line.split('\0');
-    if (!refname?.endsWith('/HEAD') || !symref) {
-      continue;
-    }
-    const remotePrefix = refname.slice(0, -'HEAD'.length);
-    if (symref.startsWith(remotePrefix) && symref.length > remotePrefix.length) {
-      branches.add(symref.slice(remotePrefix.length));
-    }
-  }
-  return [...branches];
-}
-
-/**
- * Returns true for branches that must not be renamed or created by rename: main, master,
- * and any remote default branch.
- * @param {string} branch
- * @param {string|Array<string>|null} defaultBranches - One name, a list of names, or null
- * @returns {boolean}
- */
-export function isProtectedBranch(branch, defaultBranches) {
-  const normalized = branch.toLowerCase();
-  const defaults = Array.isArray(defaultBranches) ? defaultBranches : defaultBranches ? [defaultBranches] : [];
-  return PROTECTED_BRANCHES.includes(normalized) || defaults.includes(branch);
-}
+// The protected-branch policy lives in push.js so rename, rebase, push, and amend agree.
+export { getDefaultBranches, isProtectedBranch } from './push.js';
 
 /**
  * Renames a local branch without ever overwriting an existing one (`git branch -m`, never `-M`).

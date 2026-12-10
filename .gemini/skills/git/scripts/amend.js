@@ -2,7 +2,7 @@
 import { simpleGit } from 'simple-git';
 import { checkSpelling, getRepoRoot, listDiffPaths, parseCommitArgs, validateCommit } from './commit.js';
 import { fileAffectsProduct, resolveProductRoots } from './product-roots.js';
-import { PROTECTED_BRANCHES, pushBranch, validatePushTarget } from './push.js';
+import { getDefaultBranches, isProtectedBranch, pushBranch, validatePushTarget } from './push.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
@@ -134,14 +134,8 @@ export async function amendCommit({
     throw new Error('Cannot amend on a detached HEAD.');
   }
 
-  const normalizedBranch = currentBranch.toLowerCase().trim();
-  const branchLeaf = normalizedBranch.split('/').pop();
-  if (
-    PROTECTED_BRANCHES.includes(normalizedBranch) ||
-    PROTECTED_BRANCHES.includes(branchLeaf) ||
-    normalizedBranch.endsWith('/main') ||
-    normalizedBranch.endsWith('/master')
-  ) {
+  const defaultBranches = await getDefaultBranches(git);
+  if (isProtectedBranch(currentBranch, defaultBranches)) {
     throw new Error(`Amending commits directly on protected branch '${currentBranch}' is strictly prohibited.`);
   }
 
@@ -168,7 +162,7 @@ export async function amendCommit({
         "No configured git remotes found. Pushes must target your personal non-rancher fork remote ('origin').",
       );
     }
-    validatePushTarget({ remote, branch: targetBranch, remotesList });
+    validatePushTarget({ remote, branch: targetBranch, remotesList, defaultBranches });
   }
 
   const lastCommitLog = await git.log({ maxCount: 1 });

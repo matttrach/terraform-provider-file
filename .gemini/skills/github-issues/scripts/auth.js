@@ -245,6 +245,16 @@ export function projectAccessHint(scope) {
 export const PROJECT_ACCESS_HINT = projectAccessHint('read:project');
 
 /**
+ * Hint for project items GitHub hid by returning `null` nodes. That happens both when the token
+ * lacks read:project and when the user cannot see the project at all (for example another
+ * organization's private project), and a scope refresh only fixes the first case.
+ */
+export const HIDDEN_PROJECT_HINT =
+  'the token may lack the read:project scope, or you may not have access to the project ' +
+  "(for example another organization's private project). If the scope is missing, " +
+  PROJECT_ACCESS_HINT;
+
+/**
  * Parses an `owner/repo` string.
  * @param {string} value
  * @returns {{owner: string, repo: string}|null}

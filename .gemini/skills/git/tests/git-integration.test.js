@@ -202,7 +202,8 @@ test('git skill - real repositories', async (t) => {
     try {
       const bare = path.join(tmp, 'owner', 'repo.git');
       await fs.mkdir(bare, { recursive: true });
-      runGit(bare, 'init', '-q', '--bare', '-b', 'feature');
+      // The remote's default branch is protected, so the pushed branch must be a different one
+      runGit(bare, 'init', '-q', '--bare', '-b', 'trunk');
 
       const a = path.join(tmp, 'a');
       runGit(tmp, 'clone', '-q', bare, a);

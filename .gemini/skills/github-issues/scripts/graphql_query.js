@@ -242,7 +242,8 @@ export function coerceFieldValue(value, key = 'field', placeholders = {}) {
     return null;
   }
   if (/^-?\d+$/.test(value)) {
-    // Like gh api -F, keep integers exact: one beyond Number's safe range stays a string
+    // Keep integers exact: one beyond Number's safe range stays a string rather than losing
+    // digits (gh api -F would send it as an int64 number instead)
     return Number.isSafeInteger(Number(value)) ? Number(value) : value;
   }
   if (/^[[{]/.test(value)) {
@@ -299,6 +300,9 @@ export function buildVariables({ rawFields = [], fields = [], placeholders = {} 
       continue;
     }
     if (key === 'operationName') {
+      if (result.operationName !== undefined) {
+        throw new Error('The operationName was given more than once.');
+      }
       result.operationName = value;
       continue;
     }
@@ -378,6 +382,9 @@ export function parseGraphqlArgs(argv, { placeholders } = {}) {
       throw new Error('The query file path is empty.');
     }
     options.queryFile = queryFile;
+  }
+  if (values['operation-name'] !== undefined && built.operationName !== undefined) {
+    throw new Error('The operation name was given more than once (--operation-name and -f operationName=).');
   }
   const operationName = values['operation-name'] ?? built.operationName;
   if (operationName !== undefined) {

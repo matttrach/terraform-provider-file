@@ -234,6 +234,22 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
       },
     );
   });
+  await t.test('fails when cspell exits but its stdin never finishes, errors, or closes', async (tt) => {
+    tt.mock.timers.enable({ apis: ['setTimeout'] });
+    // stdin emits nothing, so only the settle timeout can end the check
+    const hungStdin = (_cmd, _args, _opts, callback) => {
+      const stdin = new EventEmitter();
+      stdin.end = () => setImmediate(() => callback(null, '', ''));
+      return { stdin };
+    };
+    const pending = checkSpelling('fix: x', '/repo', hungStdin);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    tt.mock.timers.tick(2000);
+    const res = await pending;
+    assert.strictEqual(res.valid, false);
+    assert.match(res.reason, /stdin was still open after cspell exited/);
+  });
 });
 
 test('tools/validate-commit.js - commit file list (COMMIT_FILES_FILE)', async (t) => {
