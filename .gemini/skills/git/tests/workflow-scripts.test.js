@@ -673,6 +673,41 @@ test('git skill - rebase.js', async (t) => {
     }
   });
 
+  await t.test('--status names the stopped commit without signature output when log.showSignature is set', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      assert.strictEqual((await startRebase({ gpgSign: false, onto: 'side', cwd: dir })).status, 'conflict');
+      // Point REBASE_HEAD at a signed commit and make every signature check print a gpg line
+      const fakeGpg = path.join(dir, '.git', 'fake-gpg.sh');
+      await fs.writeFile(fakeGpg, '#!/bin/sh\necho "gpg: Signature made FAKE" >&2\nexit 1\n', { mode: 0o755 });
+      const tree = runGit(dir, 'rev-parse', 'HEAD^{tree}').trim();
+      const signed = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+        cwd: dir,
+        encoding: 'utf8',
+        input: [
+          `tree ${tree}`,
+          'author a <a@example.com> 1 +0000',
+          'committer a <a@example.com> 1 +0000',
+          'gpgsig -----BEGIN PGP SIGNATURE-----',
+          ' ',
+          ' abc',
+          ' -----END PGP SIGNATURE-----',
+          '',
+          'signed subject',
+          '',
+        ].join('\n'),
+      }).trim();
+      runGit(dir, 'update-ref', 'REBASE_HEAD', signed);
+      runGit(dir, 'config', 'log.showSignature', 'true');
+      runGit(dir, 'config', 'gpg.program', fakeGpg);
+      assert.match(runGit(dir, 'log', '-1', '--format=%s', 'REBASE_HEAD'), /gpg: Signature made FAKE/);
+      const status = await rebaseStatus({ cwd: dir });
+      assert.match(status.stoppedAt, /^[0-9a-f]{7,} signed subject$/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('stops on conflicts, refuses --continue until resolved, then continues without an editor', async () => {
     const dir = await makeDivergedRepo();
     try {
@@ -1081,6 +1116,24 @@ test('git skill - rebase.js', async (t) => {
 
       runGit(dir, 'switch', '-q', '-c', 'main');
       await assert.rejects(startRebase({ gpgSign: false, onto: 'side', cwd: dir }), /protected branch 'main'/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('--continue and --skip refuse to finish a rebase of a protected branch started elsewhere', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      runGit(dir, 'branch', '-m', 'main');
+      // A plain git rebase, not rebase.js, stops on the conflict
+      assert.throws(() => runGit(dir, '-c', 'commit.gpgsign=false', 'rebase', 'side'));
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      runGit(dir, 'add', 'f.txt');
+      await assert.rejects(continueRebase({ cwd: dir }), /protected branch 'main'[\s\S]*--abort/);
+      await assert.rejects(continueRebase({ cwd: dir, skip: true }), /protected branch 'main'/);
+      // --abort stays available
+      await abortRebase({ cwd: dir });
+      assert.strictEqual(runGit(dir, 'log', '-1', '--format=%s').trim(), 'feature change');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

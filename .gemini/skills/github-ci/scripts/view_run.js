@@ -235,6 +235,7 @@ export function parseViewRunArgs(args = []) {
     timestamps: false,
   };
   let contextSet = false;
+  let limitSet = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -264,8 +265,10 @@ export function parseViewRunArgs(args = []) {
       contextSet = true;
     } else if (a === '-n' || a === '--limit') {
       opts.limit = requirePositiveInt(a, requireOptionValue(args, i++));
+      limitSet = true;
     } else if (a.startsWith('-n=') || a.startsWith('--limit=')) {
       opts.limit = requirePositiveInt(a.slice(0, a.indexOf('=')), requireEqualsValue(a));
+      limitSet = true;
     } else if (a === '-i' || a === '--ignore-case') {
       opts.ignoreCase = true;
     } else if (a === '-F' || a === '--fixed-strings') {
@@ -298,6 +301,9 @@ export function parseViewRunArgs(args = []) {
   }
   if (opts.grep === undefined && (opts.ignoreCase || opts.fixedStrings || contextSet)) {
     throw new Error('-i, -F, and -C only apply with --grep <pattern>');
+  }
+  if (!opts.log && opts.grep === undefined && (limitSet || opts.timestamps)) {
+    throw new Error('-n and --timestamps only apply with --log or --grep <pattern>');
   }
   if (opts.grep !== undefined) {
     opts.log = true;

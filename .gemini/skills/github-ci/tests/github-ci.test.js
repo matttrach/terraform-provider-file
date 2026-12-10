@@ -1147,6 +1147,46 @@ test('github-ci skill - restored failure-handling regressions', async (t) => {
     assert.ok(call >= 6);
   });
 
+  await t.test('downloadLogs removes the temp directory it created when no log was saved', async (tc) => {
+    const noLogs = {
+      paginate: async () => [{ id: 41, name: 'gone', conclusion: 'failure' }],
+      rest: {
+        actions: {
+          downloadJobLogsForWorkflowRun: async () => {
+            throw authError(410);
+          },
+        },
+      },
+    };
+    const fsDefault = fsp.default;
+    const realMkdtemp = fsDefault.mkdtemp;
+    const madeDirs = [];
+    tc.mock.method(fsDefault, 'mkdtemp', async (...args) => {
+      const dir = await realMkdtemp(...args);
+      madeDirs.push(dir);
+      return dir;
+    });
+    let result;
+    try {
+      result = await downloadLogs({ octokit: noLogs, owner: 'o', repo: 'r', runId: 1 });
+    } finally {
+      tc.mock.restoreAll();
+    }
+    assert.deepStrictEqual(result, { outputDir: null, jobsCount: 0, skippedJobIds: [41] });
+    assert.strictEqual(madeDirs.length, 1);
+    await assert.rejects(fsp.access(madeDirs[0]), { code: 'ENOENT' });
+
+    // A caller-supplied directory is kept even when it stays empty
+    const own = await fsp.mkdtemp(path.join(os.tmpdir(), 'ci-own-empty-'));
+    try {
+      const kept = await downloadLogs({ octokit: noLogs, owner: 'o', repo: 'r', runId: 1, outputDir: own });
+      assert.strictEqual(kept.outputDir, own);
+      await fsp.access(own);
+    } finally {
+      await fsp.rm(own, { recursive: true, force: true });
+    }
+  });
+
   await t.test('getFailedLog includes cancelled jobs', async () => {
     const mockOctokit = {
       rest: {
@@ -1357,11 +1397,17 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
       mkdtempCalls.push(prefix);
       return `${prefix}abc123`;
     });
+    const rmCalls = [];
+    mockMethod(tc, fsp.default, 'rm', async (dir) => {
+      rmCalls.push(dir);
+    });
     const octokit = { paginate: async () => [], rest: { actions: { listJobsForWorkflowRun: () => {} } } };
     const result = await downloadLogs({ octokit, owner: 'o', repo: 'r', runId: '#77' });
     const prefix = path.join(tmpdir(), 'ci-logs-77-');
     assert.deepStrictEqual(mkdtempCalls, [prefix]);
-    assert.strictEqual(result.outputDir, `${prefix}abc123`);
+    // No job log was saved, so the fresh directory is removed again rather than returned empty
+    assert.deepStrictEqual(rmCalls, [`${prefix}abc123`]);
+    assert.strictEqual(result.outputDir, null);
     assert.deepStrictEqual(mkdirCalls, [], 'the shared default path must not be created with mkdir');
   });
 
@@ -1897,6 +1943,20 @@ test('github-ci skill - view_run', async (t) => {
     assert.throws(() => parseViewRunArgs(['1', '-j']), /Missing value for -j/);
   });
 
+  await t.test('parseViewRunArgs rejects -n and --timestamps without --log or --grep', () => {
+    for (const extra of [['-n', '50'], ['-n=50'], ['--limit', '50'], ['--limit=50'], ['--timestamps']]) {
+      assert.throws(
+        () => parseViewRunArgs(['1', ...extra]),
+        /-n and --timestamps only apply with --log or --grep/,
+        extra.join(' '),
+      );
+      assert.throws(() => parseViewRunArgs(['1', '--json', ...extra]), /only apply with --log or --grep/);
+      assert.strictEqual(parseViewRunArgs(['1', '--log', ...extra]).log, true);
+      assert.strictEqual(parseViewRunArgs(['1', ...extra, '--grep', 'x']).log, true);
+    }
+    assert.strictEqual(parseViewRunArgs(['1', '--log', '-n', '7']).limit, 7);
+  });
+
   await t.test('resolveRunTarget takes the repo and job from a URL and rejects conflicts', () => {
     assert.deepStrictEqual(resolveRunTarget('5'), { runId: 5, repoSpec: undefined });
     assert.deepStrictEqual(resolveRunTarget('5', 'o/r'), { runId: 5, repoSpec: 'o/r' });
@@ -2268,6 +2328,23 @@ test('github-ci skill - getOctokit GraphQL token fallback', async (t) => {
     await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
     assert.strictEqual(calls, 1);
   });
+});
+
+test('every script entrypoint runs through async main().catch', async () => {
+  // system.md: wrap script execution in an async main() so failures set exitCode 1 the same way everywhere.
+  const fsp = await import('node:fs/promises');
+  const dir = new URL('../scripts/', import.meta.url);
+  const checked = [];
+  for (const name of (await fsp.readdir(dir)).filter((n) => n.endsWith('.js') && n !== 'utils.js')) {
+    const src = await fsp.readFile(new URL(name, dir), 'utf8');
+    if (!src.includes('isMainModule(import.meta.url)')) {
+      continue;
+    }
+    checked.push(name);
+    assert.match(src, /async function main\(/, `${name} defines async main()`);
+    assert.match(src, /isMainModule\(import\.meta\.url\)\) \{\s*main\(\)\.catch\(/, `${name} calls main().catch()`);
+  }
+  assert.ok(checked.includes('view_run.js') && checked.includes('download_logs.js'), checked.join(', '));
 });
 
 test('earlier tests leave no mocks installed', () => {

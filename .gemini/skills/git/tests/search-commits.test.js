@@ -415,6 +415,10 @@ test('git skill - search_commits --show-matches', async (t) => {
     assert.strictEqual(parsed.showMatches, true);
     assert.strictEqual(parsed.context, 2);
     assert.strictEqual(parseSearchArgs(['-Sx', '--show-matches', '-B', '1', '-A', '4']).context, 4);
+    // -n takes an attached count like git log -n5
+    assert.strictEqual(parseSearchArgs(['--grep', 'x', '-n5']).limit, 5);
+    assert.strictEqual(parseSearchArgs(['--grep', 'x', '-n=5']).limit, 5);
+    assert.throws(() => parseSearchArgs(['--grep', 'x', '-nx']), /positive integer/);
     assert.throws(() => parseSearchArgs(['-S', 'x', '-C', '-1']), /non-negative integer/);
     // -B (lines before) is easy to confuse with -b (branch)
     assert.throws(() => parseSearchArgs(['-S', 'x', '-B', 'main']), /Did you mean -b main \(branch\)\?/);

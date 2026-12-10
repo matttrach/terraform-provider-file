@@ -804,12 +804,16 @@ export function normalizeShellSource(src) {
   let wordStart = true;
   // Here-documents whose bodies start after the current line
   let pending = [];
+  // Unquoted, unescaped `$` characters directly before the current one. An odd count means
+  // the previous `$` is unpaired, so `$'` here is `$$` (the PID) followed by a plain quote.
+  let dollarRun = 0;
 
   for (let i = 0; i < src.length; i++) {
     const char = src[i];
     if (escape) {
       out += char;
       escape = false;
+      dollarRun = 0;
       continue;
     }
     if (inSingleQuote) {
@@ -826,13 +830,14 @@ export function normalizeShellSource(src) {
       }
       continue;
     }
+    // Bash separates words only on space, tab and newline, so `#` after \r or NBSP is not a comment
     if (char === '#' && wordStart) {
       while (i + 1 < src.length && src[i + 1] !== '\n') {
         i++;
       }
       continue;
     }
-    if (char === '$' && src[i + 1] === "'") {
+    if (char === '$' && src[i + 1] === "'" && dollarRun % 2 === 0) {
       let end = i + 2;
       while (end < src.length && src[end] !== "'") {
         end += src[end] === '\\' ? 2 : 1;
@@ -845,12 +850,14 @@ export function normalizeShellSource(src) {
         .join("'\\''")}'`;
       i = end;
       wordStart = false;
+      dollarRun = 0;
       continue;
     }
     if (char === '<' && src[i + 1] === '<' && src[i + 2] === '<') {
       out += '<<<';
       i += 2;
       wordStart = true;
+      dollarRun = 0;
       continue;
     }
     if (char === '<' && src[i + 1] === '<') {
@@ -874,7 +881,7 @@ export function normalizeShellSource(src) {
           quote = c;
         } else if (c === '\\') {
           j++;
-        } else if (/[\s;&|()<>]/.test(c)) {
+        } else if (/[ \t\n;&|()<>]/.test(c)) {
           break;
         }
       }
@@ -882,11 +889,16 @@ export function normalizeShellSource(src) {
       if (!word || quote) {
         throw new UnanalyzableShellError('Here-document without a delimiter');
       }
+      if (/[$`]/.test(word)) {
+        // Bash removes $'…'/$"…" quoting from the delimiter; rather than mirror that, refuse it
+        throw new UnanalyzableShellError('Here-document delimiter with an expansion');
+      }
       const delimiter = word.replace(/\\(.)|['"]/gs, '$1');
       pending.push({ delimiter, stripTabs, expands: !/['"\\]/.test(word) });
       out += `<<< ${word}`;
       i = j - 1;
       wordStart = false;
+      dollarRun = 0;
       continue;
     }
     if (char === '\n' && pending.length > 0) {
@@ -894,15 +906,21 @@ export function normalizeShellSource(src) {
       let lineStart = i + 1;
       for (const doc of pending) {
         let body = '';
+        let closed = false;
         while (lineStart < src.length) {
           const newline = src.indexOf('\n', lineStart);
           const lineEnd = newline === -1 ? src.length : newline;
           const line = src.slice(lineStart, lineEnd);
           lineStart = lineEnd + 1;
           if ((doc.stripTabs ? line.replace(/^\t+/, '') : line) === doc.delimiter) {
+            closed = true;
             break;
           }
           body += `${line}\n`;
+        }
+        if (!closed) {
+          // Bash may close the body somewhere this scan did not, and run what follows unchecked
+          throw new UnanalyzableShellError('Here-document without its closing delimiter');
         }
         if (doc.expands && /`|\$\(/.test(body.replace(/\\[\s\S]/g, ''))) {
           throw new UnanalyzableShellError('Command substitution in a here-document');
@@ -912,9 +930,11 @@ export function normalizeShellSource(src) {
       // Continue with the newline that ends the last delimiter line, which ends the statement
       i = lineStart - 2;
       wordStart = true;
+      dollarRun = 0;
       continue;
     }
     out += char;
+    dollarRun = char === '$' ? dollarRun + 1 : 0;
     if (char === '\\') {
       escape = true;
       wordStart = false;
@@ -925,7 +945,7 @@ export function normalizeShellSource(src) {
       inDoubleQuote = true;
       wordStart = false;
     } else {
-      wordStart = /[\s;&|()<>]/.test(char);
+      wordStart = /[ \t\n;&|()<>]/.test(char);
     }
   }
   if (inSingleQuote || inDoubleQuote) {
@@ -2158,10 +2178,11 @@ function evaluateRules(tool_name, tool_input) {
   if (tool_name === 'run_shell_command' && tool_input && typeof tool_input.command === 'string') {
     cmdStr = tool_input.command.trim();
   }
-  // Read comments, ANSI-C strings and here-documents the way bash does before any check
+  // Read comments, ANSI-C strings and here-documents the way bash does before any check.
+  // Normalize the untrimmed text: trimming first would drop the \r of a final `EOF\r` delimiter line.
   if (cmdStr) {
     try {
-      cmdStr = normalizeShellSource(cmdStr).trim();
+      cmdStr = normalizeShellSource(tool_input.command).trim();
     } catch {
       return 'deny';
     }

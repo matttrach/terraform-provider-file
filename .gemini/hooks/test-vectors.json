@@ -1235,7 +1235,15 @@
     "bash <<EOF\nrm -rf x\nEOF",
     "cat <<",
     "echo 'unterminated",
-    "echo \"unterminated"
+    "echo \"unterminated",
+    "cat <<EOF\r\nbody\r\nEOF\r\nrm -rf /tmp/zz",
+    "cat <<$'EOF'\nbody\nEOF\nrm -rf /tmp/zz",
+    "cat <<$\"EOF\"\nbody\nEOF\nrm -rf /tmp/zz",
+    "cat <<$'EOF'\nEOF\nrm -rf /tmp/zz\n$EOF",
+    "echo x\r# ; rm -rf /tmp/zz",
+    "echo x # ; rm -rf /tmp/zz",
+    "echo $$'\\' ; rm -rf /tmp/zz ; echo '\\'",
+    "cat <<EOF\nx\nrm -rf y"
   ],
   "shellCommentAllowedCommands": [
     "# we're on main\ngit status",
@@ -1251,6 +1259,11 @@
     "cat <<EOF > notes.md\nit's $HOME\nEOF",
     "cat <<'EOF' > notes.md\nDon't run `rm -rf x` or $(rm -rf x).\nEOF",
     "cat <<A <<B\nfirst's\nA\nsecond's\nB\nls",
-    "cat <<-EOF\n\tit's\n\tEOF\ngit status"
+    "cat <<-EOF\n\tit's\n\tEOF\ngit status",
+    "cat <<EOF\r\nx\r\nEOF\r\n",
+    "echo $$",
+    "echo $$$'a\\tb'",
+    "echo a$'b'$'c'",
+    "cat <<EOF"
   ]
 }

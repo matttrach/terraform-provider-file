@@ -739,6 +739,14 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
     ["cat <<EOF >x\nit's\nEOF\nls", 'cat <<< EOF >x\n\nls'],
     ["cat <<-'E'\n\tit's\n\tE\nls", "cat <<< 'E'\n\nls"],
     ['cat <<<word', 'cat <<<word'],
+    // Bash splits words only on space, tab and newline, so these `#` do not start comments
+    ['echo x\r# ; ls', 'echo x\r# ; ls'],
+    ['echo x\u00a0# ; ls', 'echo x\u00a0# ; ls'],
+    // `$$` is the PID; the quote after it is a plain single quote
+    ["echo $$'\\' ; ls ; echo '\\'", "echo $$'\\' ; ls ; echo '\\'"],
+    ["echo $$$'a\\tb'", "echo $$'a\tb'"],
+    // A CRLF here-document's delimiter includes the \r, as in bash
+    ['cat <<EOF\r\nx\r\nEOF\r\nls', 'cat <<< EOF\r\n\nls'],
   ];
   for (const [input, expected] of cases) {
     const normalized = normalizeShellSource(input);
@@ -752,6 +760,13 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
     'cat <<',
     'cat <<EOF\n$(rm x)\nEOF',
     'cat <<EOF\n`rm x`\nEOF',
+    // Here-documents whose end bash may find somewhere this scan does not
+    'cat <<EOF\nx\nls',
+    'cat <<EOF\r\nx\r\nEOF',
+    'cat <<EOF\nx\nEOF\ncat <<END\ny',
+    "cat <<$'EOF'\nx\nEOF",
+    'cat <<$"EOF"\nx\nEOF',
+    'cat <<`x`\nx\n`x`',
   ]) {
     assert.throws(() => normalizeShellSource(input), undefined, input);
   }

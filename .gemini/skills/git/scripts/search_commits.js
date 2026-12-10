@@ -594,8 +594,8 @@ export function parseSearchArgs(args = []) {
 
     let flag = arg;
     let inline;
-    if (/^-[SG]./.test(arg) || /^-[CAB][^=]/.test(arg)) {
-      // git-style attached value: -Sneedle, -G'regex', -C2. Like git, -S=x searches for "=x";
+    if (/^-[SG]./.test(arg) || /^-[CABn][^=]/.test(arg)) {
+      // git-style attached value: -Sneedle, -G'regex', -C2, -n5. Like git, -S=x searches for "=x";
       // use --pickaxe=x or --diff-regex=x for the long form.
       flag = arg.slice(0, 2);
       inline = arg.slice(2);

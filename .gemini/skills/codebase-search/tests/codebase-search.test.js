@@ -2070,6 +2070,33 @@ test('codebase-search skill - read-lines.js', async (t) => {
     assert.match((await readLines('f', { error: 'boom' })).error, /boom/);
   });
 
+  await t.test('readLines refuses a FIFO instead of blocking on it', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const repoRoot = await getRepoRoot();
+    const baseTmpDir = path.join(repoRoot, '.gemini', 'tmp');
+    await fs.mkdir(baseTmpDir, { recursive: true });
+    const testTmpDir = await fs.mkdtemp(path.join(baseTmpDir, 'readLines-fifo-'));
+    try {
+      const fifoPath = path.join(testTmpDir, 'pipe');
+      execFileSync('mkfifo', [fifoPath]);
+      let readCalled = false;
+      const res = await readLines(
+        path.relative(repoRoot, fifoPath),
+        {},
+        {
+          fsRead: async () => {
+            readCalled = true;
+            throw new Error('a FIFO must not be opened');
+          },
+        },
+      );
+      assert.match(res.error, /is not a regular file/);
+      assert.strictEqual(readCalled, false);
+    } finally {
+      await fs.rm(testTmpDir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('readLines reports the repository root as a directory when .aiexclude exists', async () => {
     const root = await getRepoRoot();
     await withAIExclude(root, 'nothing-matches-this/\n', async () => {

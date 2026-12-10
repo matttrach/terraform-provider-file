@@ -182,13 +182,19 @@ export function assertReadOnly(query, { quoteTokens = true } = {}) {
 export const PLACEHOLDER_RE = /\{(owner|repo|branch)\}/g;
 
 /**
- * Lists the gh placeholders (`{owner}`, `{repo}`, `{branch}`) used in `-F` values.
+ * Lists the gh placeholders (`{owner}`, `{repo}`, `{branch}`) used in `-F` values. The
+ * `query` and `operationName` values are skipped: buildVariables never fills placeholders in
+ * them, so a `{repo}` inside query text must not trigger repository detection.
  * @param {string[]} [fields] - The `-F key=value` pairs
  * @returns {string[]} Placeholder names, without duplicates
  */
 export function usedPlaceholders(fields = []) {
   const names = new Set();
   for (const pair of fields) {
+    const key = pair.slice(0, Math.max(pair.indexOf('='), 0));
+    if (key === 'query' || key === 'operationName') {
+      continue;
+    }
     for (const match of pair.slice(pair.indexOf('=') + 1).matchAll(PLACEHOLDER_RE)) {
       names.add(match[1]);
     }

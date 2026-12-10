@@ -331,6 +331,12 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
   if (!rebase) {
     throw new Error('No rebase is in progress.');
   }
+  // A rebase of a protected branch started outside this script must not be finished by it either
+  if (rebase.branch && isProtectedBranch(rebase.branch, await getDefaultBranches(git))) {
+    throw new Error(
+      `Rebasing the protected branch '${rebase.branch}' is not allowed. Run rebase.js --abort to restore it.`,
+    );
+  }
   if (!skip) {
     const conflicts = await getConflictedFiles(git);
     if (conflicts.length > 0) {
@@ -404,7 +410,9 @@ export async function rebaseStatus({ cwd = process.cwd() } = {}) {
   const result = { status: 'conflict', conflicts, unstaged, rebase };
   // The command that stopped the rebase printed why; --status can only name the commit
   try {
-    const stoppedAt = (await git.raw(['log', '-1', '--format=%h %s', 'REBASE_HEAD', '--'])).trim();
+    const stoppedAt = (
+      await git.raw(['log', '-1', '--no-show-signature', '--format=%h %s', 'REBASE_HEAD', '--'])
+    ).trim();
     if (stoppedAt) {
       result.stoppedAt = stoppedAt;
     }

@@ -501,6 +501,10 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile, 
   } catch (err) {
     return { ...empty, error: `Security policy check failed for '${filePath}': ${err.message}` };
   }
+  if (stat && !stat.isFile()) {
+    // A FIFO, socket, or device would block or stream forever instead of returning lines
+    return { ...empty, error: `'${filePath}' is not a regular file, so read-lines.js cannot read it.` };
+  }
   if (stat && stat.size > maxFileBytes) {
     return {
       ...empty,

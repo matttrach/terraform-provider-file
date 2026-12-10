@@ -1440,6 +1440,12 @@ test('github-issues skill - graphql_query', async (t) => {
     ]);
     // gh fills placeholders anywhere in a -F value, not only whole values
     assert.deepStrictEqual(usedPlaceholders(['q=repo:{owner}/{repo} is:open']), ['owner', 'repo']);
+    // The query text and operation name are never filled in, so they need no repository detection
+    assert.deepStrictEqual(usedPlaceholders(['query=query { x } # {repo}', 'operationName={owner}']), []);
+    const queryOnly = parseGraphqlArgs(['-F', 'query=query { x } # {repo}', '-F', 'operationName=Q{branch}']);
+    assert.strictEqual(queryOnly.needsPlaceholders, undefined);
+    assert.strictEqual(queryOnly.query, 'query { x } # {repo}');
+    assert.strictEqual(queryOnly.operationName, 'Q{branch}');
     const filled = { owner: 'rancher', repo: 'tf' };
     assert.strictEqual(coerceFieldValue('repo:{owner}/{repo} is:open', 'q', filled), 'repo:rancher/tf is:open');
     assert.strictEqual(coerceFieldValue('{owner}/{repo}', 'x', filled), 'rancher/tf');

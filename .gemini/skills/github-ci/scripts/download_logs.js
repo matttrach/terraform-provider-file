@@ -37,7 +37,8 @@ export function defaultOutputPrefix(runId) {
  * @param {number|string} params.runId
  * @param {string} [params.outputDir] - Defaults to a new <tmpdir>/ci-logs-<run_id>-XXXXXX directory
  * @param {boolean} [params.failedOnly=false]
- * @returns {Promise<{outputDir: string, jobsCount: number, skippedJobIds: Array<number>}>}
+ * @returns {Promise<{outputDir: string|null, jobsCount: number, skippedJobIds: Array<number>}>}
+ *   `outputDir` is null when no log was saved and the temp directory this call created was removed.
  */
 export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outputDir, failedOnly = false }) {
   const runId = parseRunId(rawRunId);
@@ -87,6 +88,11 @@ export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outp
       savedCount++;
     }
 
+    if (createdDir && savedCount === 0) {
+      // Nothing was saved, so do not leave an empty temp directory behind
+      await fs.rm(createdDir, { recursive: true, force: true });
+      return { outputDir: null, jobsCount: 0, skippedJobIds: skipped };
+    }
     return { outputDir, jobsCount: savedCount, skippedJobIds: skipped };
   } catch (err) {
     // Do not leave a half-filled temp directory behind when this call created it
@@ -247,7 +253,11 @@ async function main() {
       outputDir,
       failedOnly,
     });
-    console.log(`✅ Successfully saved ${result.jobsCount} job log(s) to: ${result.outputDir}`);
+    if (result.outputDir === null) {
+      console.log('No job logs were saved.');
+    } else {
+      console.log(`✅ Successfully saved ${result.jobsCount} job log(s) to: ${result.outputDir}`);
+    }
     if (result.skippedJobIds.length > 0) {
       console.log(`⚠️  Logs not yet available for job(s): ${result.skippedJobIds.join(', ')}`);
     }
