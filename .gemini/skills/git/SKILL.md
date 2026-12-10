@@ -7,7 +7,7 @@ description: Execute safe Git operations and workflows including repository stat
 
 ## Overview
 
-The `git` skill provides a safe, curated, and standardized set of Git utilities for agents written in JavaScript using `simple-git`. It protects against accidental state corruption, prevents commits directly to `main`/`master`, ensures commit messages comply with Conventional Commits and product boundaries, allows amending commits with developer signatures and signoff, allows reading gitignored files (unless excluded by `.aiexclude`), and prevents unintended staging. It also enforces remote safety guardrails (only pushing to personal non-rancher fork remotes like `origin` and strictly blocking pushes to `main`/`master` or `rancher/*` repositories).
+The `git` skill provides a safe, curated, and standardized set of Git utilities for agents written in JavaScript using `simple-git`. It protects against accidental state corruption, prevents commits directly to protected branches (`main`, `master`, any `*/main` or `*/master`, and any remote's default branch), ensures commit messages comply with Conventional Commits and product boundaries, allows amending commits with developer signatures and signoff, allows reading gitignored files (unless excluded by `.aiexclude`), and prevents unintended staging. It also enforces remote safety guardrails (only pushing to personal non-rancher fork remotes like `origin` and strictly blocking pushes to those protected branches or to `rancher/*` repositories).
 
 **Rule:** You should always prefer using the scripts in this skill over running raw, direct `git` commands (such as `git status`, `git diff`, `git log -p | grep`, `git fetch`, `git rebase`, `git branch -m`, `git commit`, `git commit --amend`, `git checkout`, `git push`, etc.) to interact with repository state. The scripts take one call, print plain output with no pager or color codes, never open an editor, and refuse operations that would lose work.
 
@@ -115,7 +115,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```
 
 - **Rename Branch (replaces `git branch -m`)**:
-  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename `main`, `master`, or the default branch of any remote (`origin/HEAD`, `upstream/HEAD`, ...), and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u` (the old remote branch is left in place):
+  With one argument the current branch is renamed; with two, `<old-name>` is renamed. It never overwrites an existing branch, refuses to rename `main`, `master`, or the default branch of any remote (`origin/HEAD`, `upstream/HEAD`, ...), and validates the new name. The branch keeps its upstream setting; to publish it under the new name run `push.js -u`, or `push.js -u -b <new-name>` when the renamed branch is not checked out (the old remote branch is left in place):
 
   ```bash
   node ./scripts/rename-branch.js [old-name] <new-name>
@@ -186,7 +186,7 @@ node ./scripts/unstage-files.js --all
 
 ### 6. Create Compliant Commits
 
-To create a commit that blocks commits to `main`/`master`, validates against Conventional Commits, verifies product boundary semver rules (changes outside the product roots cannot use `feat` or `!`), and runs spell checks:
+To create a commit that blocks commits to protected branches, validates against Conventional Commits, verifies product boundary semver rules (changes outside the product roots cannot use `feat` or `!`), and runs spell checks:
 
 ```bash
 node ./scripts/commit.js -m "fix: your commit message"
@@ -315,7 +315,7 @@ Modifiers:
 - `--all-match` requires every message pattern to match. `--invert-grep` returns commits whose message does not match.
 - `-b <ref>` searches history reachable from a branch, tag, or SHA instead of `HEAD`. `--all` searches every ref, including remotes.
 - `-n <count>` limits results (default 20). The output says when the limit was reached.
-- `--body` prints full commit bodies, `--files` lists every file each commit changed (even with `-S`/`-G`), and `--json` prints structured results with the full body.
+- `--body` prints full commit bodies, `--files` lists every file each commit changed (even with `-S`/`-G`), and `--json` prints `{ "commits": [...], "moreAvailable": bool }` with full bodies; `moreAvailable` is true when `--limit` cut the results short.
 - `-p, --show-matches` (with `-S` or `-G`) prints the changed lines that match in each commit, with file names, line numbers, and diff context. `-C <lines>` sets the context (default 3; `-A`/`-B` are accepted and the larger value is used). Output is capped at 300 diff lines (matches plus context) for the whole search. This replaces `git log -p | grep -C N`.
 
 Examples:

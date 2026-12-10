@@ -111,12 +111,29 @@ Guardrails:
   - Names are checked with 'git check-ref-format --branch'; refspecs are rejected.
 
 The branch keeps its upstream setting, and the branch on the remote keeps its old name.
-To publish under the new name, run: push.js -u
+To publish under the new name, run: push.js -u (add -b <new-name> if the branch is not checked out)
 That leaves the old remote branch in place; delete it on GitHub if nothing uses it.
 
 Options:
   -h, --help   Show this help message
 `);
+}
+
+/**
+ * Formats the outcome of renameBranch, including how to publish the branch under its new name.
+ * @param {{oldName: string, newName: string, upstream: string|null, current: boolean}} result
+ * @returns {string}
+ */
+export function formatRenameResult(result) {
+  const lines = [`✅ Renamed branch '${result.oldName}' to '${result.newName}'.`];
+  if (result.upstream) {
+    // push.js pushes the checked-out branch unless -b names another one
+    const push = result.current ? 'push.js -u' : `push.js -u -b ${result.newName}`;
+    lines.push(
+      `ℹ️ It still tracks '${result.upstream}'. Run ${push} to publish '${result.newName}' and track it instead.`,
+    );
+  }
+  return lines.join('\n');
 }
 
 async function main() {
@@ -132,13 +149,7 @@ async function main() {
     printHelp();
     return;
   }
-  const result = await renameBranch(options);
-  console.log(`✅ Renamed branch '${result.oldName}' to '${result.newName}'.`);
-  if (result.upstream) {
-    console.log(
-      `ℹ️ It still tracks '${result.upstream}'. Run push.js -u to publish '${result.newName}' and track it instead.`,
-    );
-  }
+  console.log(formatRenameResult(await renameBranch(options)));
 }
 
 if (isMainModule(import.meta.url)) {

@@ -782,7 +782,7 @@ Output:
       --body                  Include the full commit message body
       --files                 List every file changed by each commit (with -S/-G too, not only
                               the files that matched)
-      --json                  Output results as JSON (always includes the body)
+      --json                  Output {commits, moreAvailable} as JSON (bodies included)
   -h, --help                  Show this help message
 
 Examples:
@@ -814,7 +814,7 @@ async function main() {
   try {
     const { commits, moreAvailable } = await searchCommitsWithMeta(searchOptions);
     if (json) {
-      console.log(JSON.stringify(commits, null, 2));
+      console.log(JSON.stringify({ commits, moreAvailable }, null, 2));
       return;
     }
     if (commits.length === 0) {

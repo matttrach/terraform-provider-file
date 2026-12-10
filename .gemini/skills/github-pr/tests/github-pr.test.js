@@ -210,6 +210,17 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       mockRemotes({ 'branch.feat.remote': 'upstream', 'branch.feat.merge': 'refs/heads/feat' }, urls),
     );
     assert.strictEqual(await getHeadOwner('feat'), 'org', 'a branch pushed with -u is matched where it was pushed');
+    // switch-branch.js tracks upstream/feat, but push.js only ever pushes to the fork origin
+    assert.strictEqual(
+      await getHeadOwner('feat', { targetOwner: 'org' }),
+      'me',
+      'a fork origin wins over a same-named branch of the target repository',
+    );
+    assert.strictEqual(
+      await getHeadOwner('feat', { targetOwner: 'someone-else' }),
+      'org',
+      'a same-named branch of a non-target remote is still where it was pushed',
+    );
     mockMethod(
       t,
       sys,
@@ -304,6 +315,43 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     };
     assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 31);
     assert.strictEqual(capturedParams.head, 'me:feat');
+  });
+
+  await t.test('getCurrentPRNumber follows a refs/pull/<n>/head tracking ref from gh pr checkout', async () => {
+    const config = { 'branch.pr-branch.remote': 'upstream', 'branch.pr-branch.merge': 'refs/pull/77/head' };
+    const urls = { origin: 'git@github.com:me/repo.git', upstream: 'https://github.com/org/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'pr-branch\n' };
+      }
+      return mockRemotes(config, urls)(cmd, args);
+    });
+    let state = 'open';
+    const requested = [];
+    const mockOctokit = {
+      paginate: async () => [],
+      rest: {
+        pulls: {
+          list: async () => ({ data: [] }),
+          get: async (params) => {
+            requested.push(params);
+            return { data: { number: params.pull_number, state } };
+          },
+        },
+      },
+    };
+    // The local branch name matches no PR head, so only the tracking ref can find it
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 77);
+    assert.deepStrictEqual(requested[0], { owner: 'org', repo: 'repo', pull_number: 77 });
+
+    state = 'closed';
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+
+    // A pull ref of some other repository says nothing about PRs on the target
+    state = 'open';
+    requested.length = 0;
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'other', repo: 'repo' }), null);
+    assert.strictEqual(requested.length, 0);
   });
 
   await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {
@@ -3857,6 +3905,14 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
       repo: 'y',
     });
     assert.deepStrictEqual(await resolveFindRepo({ target: '9' }, detect), { owner: 'detected', repo: 'repo' });
+    await assert.rejects(
+      resolveFindRepo({ repo: 'a/b', target: 'https://github.com/x/y/pull/9' }, detect),
+      /--repo a\/b conflicts with the PR URL's repository x\/y/,
+    );
+    assert.deepStrictEqual(await resolveFindRepo({ repo: 'X/Y', target: 'https://github.com/x/y/pull/9' }, detect), {
+      owner: 'X',
+      repo: 'Y',
+    });
   });
 
   await t.test('summarizePR and formatPR include merge details for merged PRs only', () => {

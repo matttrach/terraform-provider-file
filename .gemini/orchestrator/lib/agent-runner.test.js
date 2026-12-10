@@ -628,6 +628,8 @@ test('runAgentSession maxTurns override integration', async (t) => {
       const result = await runAgentSession({
         initialPrompt: 'Long tool test',
         isolate: true,
+        // The requested tool must be registered: requests for tools that cannot run are not counted
+        allowedTools: ['read_file'],
         streamIdleTimeoutMs: 50,
         toolTimeoutMs: 1000,
       });
@@ -652,6 +654,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
         runAgentSession({
           initialPrompt: 'Tool timeout test',
           isolate: true,
+          allowedTools: ['read_file'],
           streamIdleTimeoutMs: 20,
           toolTimeoutMs: 60,
         }),
@@ -743,6 +746,34 @@ test('runAgentSession maxTurns override integration', async (t) => {
 
     watchdog.stop();
     assert.strictEqual(active().length, 0);
+  });
+
+  await t.test('StreamIdleWatchdog does not count requests for tools that cannot run', () => {
+    const timers = [];
+    const watchdog = new StreamIdleWatchdog({
+      idleTimeoutMs: 10,
+      toolTimeoutMs: 1000,
+      setTimer: (fn, ms) => {
+        const timer = { fn, ms, cleared: false };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimer: (timer) => {
+        timer.cleared = true;
+      },
+      isRunnableTool: (name) => name === 'read_file',
+    });
+    const active = () => timers.filter((tm) => !tm.cleared);
+    watchdog.start();
+    // An unknown or blocked tool is refused without running, so silence after it is the model's
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'run_shell_command' } });
+    assert.strictEqual(watchdog.toolsInFlight, 0);
+    assert.strictEqual(watchdog.activeTimeoutMs, 10);
+    assert.strictEqual(active().at(-1).ms, 10);
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'read_file' } });
+    assert.strictEqual(watchdog.toolsInFlight, 1);
+    assert.strictEqual(active().at(-1).ms, 1000);
+    watchdog.stop();
   });
 
   await t.test('tool execution timeouts are not quota errors', () => {

@@ -270,15 +270,24 @@ export function parseFindArgs(args = []) {
 /**
  * Resolves the target repository: -R/--repo first, then the repository of a
  * PR URL target, then the workspace detection (GH_REPO, remotes, Go path).
+ * A -R/--repo that names a different repository than a PR URL target is an error.
  * @param {{repo?: string, target?: string}} options
  * @param {() => Promise<{owner: string, repo: string}>} detect
  * @returns {Promise<{owner: string, repo: string}>}
  */
 export async function resolveFindRepo(options, detect) {
-  if (options.repo) {
-    return parseRepoOption(options.repo);
-  }
   const fromUrl = parsePrUrl(options.target);
+  if (options.repo) {
+    const chosen = parseRepoOption(options.repo);
+    const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+    // The generic URL check would suggest GH_REPO, which -R overrides anyway
+    if (fromUrl && !(same(fromUrl.owner, chosen.owner) && same(fromUrl.repo, chosen.repo))) {
+      throw new Error(
+        `--repo ${chosen.owner}/${chosen.repo} conflicts with the PR URL's repository ${fromUrl.owner}/${fromUrl.repo}. Drop --repo or pass a matching URL.`,
+      );
+    }
+    return chosen;
+  }
   if (fromUrl) {
     return { owner: fromUrl.owner, repo: fromUrl.repo };
   }

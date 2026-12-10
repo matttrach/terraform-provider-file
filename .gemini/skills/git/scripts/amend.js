@@ -281,7 +281,8 @@ Options:
   -h, --help             Show this help message
 
 Guardrails:
-  - Amending directly on 'main' or 'master' is strictly prohibited.
+  - Amending on protected branches is strictly prohibited: main, master, any branch whose last segment is main or master (fix/main), and the
+    default branch of any remote (origin/HEAD, upstream/HEAD).
   - Pushing amended commits to 'upstream' or canonical rancher repositories is strictly prohibited.
   - Force-pushes use '--force-with-lease --force-if-includes' without fetching first, so remote commits
     that were never integrated locally are not overwritten.

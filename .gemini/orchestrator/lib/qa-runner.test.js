@@ -416,6 +416,42 @@ test('orchestrator review diff covers untracked files', async (t) => {
     },
   );
 
+  await t.test('getUntrackedSections names the commit of a nested repository', async () => {
+    const { dir } = await makeTempRepo('untracked-nested-');
+    const nested = path.join(dir, 'vendored');
+    const inNested = (...args) => execFileSync('git', args, { cwd: nested, encoding: 'utf8' });
+    try {
+      await fs.mkdir(nested);
+      inNested('init', '-q');
+      let out = await getUntrackedSections(dir);
+      assert.match(out, /=== New untracked entry: vendored\/ \(nested repository without a commit\) ===/);
+
+      const commit = (msg) =>
+        inNested(
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@t',
+          'commit',
+          '-q',
+          '--allow-empty',
+          '--no-gpg-sign',
+          '-m',
+          msg,
+        );
+      commit('one');
+      const first = inNested('rev-parse', 'HEAD').trim();
+      out = await getUntrackedSections(dir);
+      assert.ok(out.includes(`=== New untracked entry: vendored/ (nested repository at ${first}) ===`), out);
+
+      // git add would record the new commit, so the reviewed text (and its hash) must change
+      commit('two');
+      assert.notStrictEqual(hash(await getUntrackedSections(dir)), hash(out));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('getUntrackedSections returns an empty string for a clean tree', async () => {
     const { dir } = await makeTempRepo('untracked-clean-');
     try {

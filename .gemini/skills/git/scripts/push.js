@@ -16,7 +16,10 @@ export async function getDefaultBranches(git) {
   let output;
   try {
     output = await git.raw(['for-each-ref', '--format=%(refname)%00%(symref)', 'refs/remotes']);
-  } catch {
+  } catch (err) {
+    console.warn(
+      `⚠️ Could not read the remotes' default branches, so only main/master are protected: ${String(err?.message || err).trim()}`,
+    );
     return [];
   }
   const branches = new Set();
@@ -392,7 +395,8 @@ Options:
 
 Guardrails:
   - Pushes directly to 'upstream' or canonical upstream repositories are strictly blocked.
-  - Pushes directly to 'main' or 'master' on any remote are strictly blocked.
+  - Pushes to protected branches are strictly blocked: main, master, any branch whose last segment is main or master (fix/main), and the
+    default branch of any remote (origin/HEAD, upstream/HEAD).
   - Pushes from detached HEAD are strictly blocked.
   - Refspecs ('src:dst', ':branch', '+branch') and invalid branch names are rejected; the
     branch is always pushed as 'refs/heads/<branch>:refs/heads/<branch>'.

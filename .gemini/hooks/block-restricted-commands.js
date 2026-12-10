@@ -398,6 +398,54 @@ function isUnsafeGitConfigPair(pair) {
 /** Shells that run a -c string, a script operand, or else commands read from stdin. */
 const SHELL_BASE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'fish', 'ksh']);
 
+/**
+ * Whether a script operand is really stdin or another open file descriptor
+ * (`echo 'rm -rf x' | bash /dev/stdin`), whose contents cannot be analysed.
+ * @param {string|undefined} word - The operand
+ * @returns {boolean}
+ */
+function isFileDescriptorPath(word) {
+  if (!word) {
+    return false;
+  }
+  const normalized = path.posix.normalize(word.replace(/\\/g, '/'));
+  return /^\/dev\/(?:stdin|fd\/\d+)$/.test(normalized) || /^\/proc\/[^/]+\/fd\/\d+$/.test(normalized);
+}
+
+/** Shell options whose value is the next word (`bash --rcfile x`). */
+const SHELL_LONG_OPTIONS_WITH_VALUE = new Set(['--rcfile', '--init-file']);
+
+/**
+ * Finds the command string of a POSIX-style shell given a short-option cluster with `c`.
+ * `-c` only switches the mode: the command string is the first word after all the options,
+ * so `bash -ce 'x'`, `bash -c -- 'x'` and `bash -c -o errexit 'x'` all run `x`. Each `o`/`O`
+ * in a cluster takes the next word as its value.
+ * @param {string[]} tokens - The words of the statement
+ * @param {number} flagIdx - Index of the cluster that contains `c`
+ * @returns {number} Index of the command string, or -1 when there is none
+ */
+function shellCommandStringIndex(tokens, flagIdx) {
+  const optionValues = (word) => (word.slice(1).match(/[oO]/g) || []).length;
+  let idx = flagIdx + optionValues(tokens[flagIdx]) + 1;
+  while (idx < tokens.length) {
+    const word = tokens[idx];
+    if (word === '--' || word === '-') {
+      idx++;
+      break;
+    }
+    if (/^[-+][A-Za-z]+$/.test(word)) {
+      idx += optionValues(word) + 1;
+      continue;
+    }
+    if (/^--[A-Za-z][\w-]*$/.test(word)) {
+      idx += SHELL_LONG_OPTIONS_WITH_VALUE.has(word) ? 2 : 1;
+      continue;
+    }
+    break;
+  }
+  return idx < tokens.length ? idx : -1;
+}
+
 /** Interpreters whose code cannot be analysed, whether it comes from -c/-e or from stdin. */
 const NON_SHELL_INTERPRETERS = new Set(['node', 'python', 'python2', 'python3', 'ruby', 'perl']);
 
@@ -833,15 +881,7 @@ function tokenize(statement) {
         tokens.push(STDIN_REDIRECT);
         continue;
       }
-      if (
-        /\s/.test(char) ||
-        char === '(' ||
-        char === ')' ||
-        char === '>' ||
-        char === '{' ||
-        char === '}' ||
-        char === ','
-      ) {
+      if (/\s/.test(char) || char === '(' || char === ')' || char === '>' || char === '{' || char === '}') {
         if (current) {
           tokens.push(current);
           current = '';
@@ -1012,6 +1052,19 @@ function extractExecutables(rawTokens, depth = 0) {
             // Short-option clusters that contain the eval option: `perl -ne`, `perl -E`, `python3 -Bc`.
             clusterHasEvalOption(baseName, flag));
         const isEnvSplit = baseName === 'env' && (flag.startsWith('-S') || flag.startsWith('--split-string'));
+        // su and fish take the command as the value of -c; the other shells read it after all the options.
+        if (shellClusterMatch && baseName !== 'su' && baseName !== 'fish') {
+          const commandIdx = shellCommandStringIndex(tokens, idx);
+          if (commandIdx === -1) {
+            executables.push(denyMarker());
+            return executables;
+          }
+          for (const stmt of splitStatements(tokens[commandIdx])) {
+            executables.push(...parseStatement(stmt, depth + 1));
+          }
+          payloadFoundInWrapper = true;
+          break;
+        }
         if (Boolean(shellClusterMatch) || isNonShellEval || isEnvSplit || isSuCommand) {
           const isAttached = shellClusterMatch
             ? shellClusterMatch[1].length > 0
@@ -1204,7 +1257,9 @@ function extractExecutables(rawTokens, depth = 0) {
       // cannot be analysed. A script operand (`bash script.sh`) is analysed as the executable.
       if (
         SHELL_BASE_NAMES.has(baseName) &&
-        (idx >= tokens.length || tokens.slice(wrapperArgsStart, idx).some((t) => /^-[A-Za-z]*s/.test(t) || t === '-'))
+        (idx >= tokens.length ||
+          isFileDescriptorPath(tokens[idx]) ||
+          tokens.slice(wrapperArgsStart, idx).some((t) => /^-[A-Za-z]*s/.test(t) || t === '-'))
       ) {
         executables.push(denyMarker());
         return executables;
@@ -1215,6 +1270,7 @@ function extractExecutables(rawTokens, depth = 0) {
         const interpreterFlags = tokens.slice(wrapperArgsStart, idx);
         if (
           interpreterFlags.includes('-') ||
+          isFileDescriptorPath(tokens[idx]) ||
           (idx >= tokens.length && !interpreterFlags.some((t) => interpreterFlagSkipsStdin(baseName, t)))
         ) {
           executables.push(denyMarker());
@@ -1257,6 +1313,11 @@ function extractExecutables(rawTokens, depth = 0) {
     }
     // `hash -p /bin/rm ls` makes a later `ls` run rm.
     if (baseName === 'hash' && args.some((arg) => /^-[A-Za-z]*p/.test(arg))) {
+      executables.push(denyMarker());
+      return executables;
+    }
+    // `echo 'rm -rf x' | source /dev/stdin` runs commands read from stdin in the current shell.
+    if ((baseName === 'source' || baseName === '.') && isFileDescriptorPath(args.find((arg) => arg !== '--'))) {
       executables.push(denyMarker());
       return executables;
     }
@@ -1659,6 +1720,11 @@ function isStatementMutatingGit(statement) {
 function isPathBlacklisted(target) {
   if (!target) {
     return false;
+  }
+  // git names a file in a commit or the index as `<rev>:<path>` (`git show HEAD:.gemini/hooks/x.js`).
+  const revisionPath = target.match(/^[^:]*:(.+)$/);
+  if (revisionPath && isPathBlacklisted(revisionPath[1])) {
+    return true;
   }
   // `.agents/` is a symlink farm into `.gemini/`, so check `.agents/x` as `.gemini/x`.
   const canonicalTarget = path.posix.normalize(target).replace(/(?<=^|\/)\.agents\//g, '.gemini/');

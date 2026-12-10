@@ -889,6 +889,10 @@ test('github-ci skill - timed_out jobs and stateless searchLogs', async (t) => {
 test('github-ci skill - parseRunArgs and parseDownloadArgs CLI parsing unit tests', async (t) => {
   await t.test('parseRunArgs handles defaults and various flag formats', () => {
     assert.deepStrictEqual(parseRunArgs([]), { branchTarget: 'current', limit: 10, status: undefined });
+    // An empty repository must not silently fall back to the workspace repository
+    assert.throws(() => parseRunArgs(['-R', '']), /Missing value for -R/);
+    assert.throws(() => parseRunArgs(['--repo=']), /Missing value for --repo/);
+    assert.throws(() => parseRunArgs(['-w', '']), /Missing value for -w/);
     assert.deepStrictEqual(parseRunArgs(['20']), { branchTarget: 'current', limit: 20, status: undefined });
     assert.deepStrictEqual(parseRunArgs(['-n', '25']), { branchTarget: 'current', limit: 25, status: undefined });
     assert.deepStrictEqual(parseRunArgs(['--limit', '15']), { branchTarget: 'current', limit: 15, status: undefined });

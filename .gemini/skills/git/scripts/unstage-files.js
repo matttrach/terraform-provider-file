@@ -52,10 +52,11 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
     throw new Error('No files specified to unstage.');
   }
 
+  // Paths are file names, not pathspecs, as in stage-files.js: '*.go' must not unstage every Go file
   try {
-    await git.reset(['HEAD', '--', ...files]);
+    await git.raw(['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...files]);
   } catch {
-    await git.raw(['rm', '--cached', '--', ...files]);
+    await git.raw(['--literal-pathspecs', 'rm', '--cached', '-q', '--', ...files]);
   }
   return files;
 }

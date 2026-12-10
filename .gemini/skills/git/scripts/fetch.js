@@ -117,6 +117,43 @@ export async function nonInteractiveEnv(git) {
 }
 
 /**
+ * Turns a failed git fetch into an error that says what went wrong and what to do next.
+ * @param {any} err The execFile rejection.
+ * @param {{source: string, target: string, timeoutMs: number}} context
+ * @returns {Error}
+ */
+export function explainFetchError(err, { source, target, timeoutMs }) {
+  // execFile kills the child when output passes maxBuffer, so this must be checked before
+  // `killed`, which would otherwise report it as a timeout
+  if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return new Error(
+      `git fetch from '${source}' printed more output than fetch.js can buffer and was stopped. Fetch fewer branches at a time.`,
+      { cause: err },
+    );
+  }
+  if (err?.killed) {
+    return new Error(
+      `git fetch from '${source}' timed out after ${Math.round(timeoutMs / 1000)}s. Check the network and that the remote does not need interactive authentication.`,
+      { cause: err },
+    );
+  }
+  const message = `${err?.stderr || ''}`.trim() || String(err?.message || err).trim();
+  if (/couldn't find remote ref/i.test(message)) {
+    return new Error(
+      `${message}\nThe branch does not exist on '${target}'. Check the name (find_pr.js shows a PR's head branch).`,
+      { cause: err },
+    );
+  }
+  if (/terminal prompts disabled/i.test(message)) {
+    return new Error(
+      `${message}\n'${target}' needs credentials. Configure a git credential helper or SSH key; fetch.js never prompts.`,
+      { cause: err },
+    );
+  }
+  return new Error(message, { cause: err });
+}
+
+/**
  * Fetches from a remote (default `origin`) or from every remote, updating remote-tracking
  * branches only. Local branches and the working tree are never touched.
  * @param {object} [params]
@@ -172,26 +209,7 @@ export async function fetchRemote({
       killSignal: 'SIGTERM',
     });
   } catch (err) {
-    if (err?.killed) {
-      throw new Error(
-        `git fetch from '${all ? remotes.join(', ') : target}' timed out after ${Math.round(timeoutMs / 1000)}s. Check the network and that the remote does not need interactive authentication.`,
-        { cause: err },
-      );
-    }
-    const message = `${err?.stderr || ''}`.trim() || String(err?.message || err).trim();
-    if (/couldn't find remote ref/i.test(message)) {
-      throw new Error(
-        `${message}\nThe branch does not exist on '${target}'. Check the name (find_pr.js shows a PR's head branch).`,
-        { cause: err },
-      );
-    }
-    if (/terminal prompts disabled/i.test(message)) {
-      throw new Error(
-        `${message}\n'${target}' needs credentials. Configure a git credential helper or SSH key; fetch.js never prompts.`,
-        { cause: err },
-      );
-    }
-    throw new Error(message, { cause: err });
+    throw explainFetchError(err, { source: all ? remotes.join(', ') : target, target, timeoutMs });
   }
   const after = await listRemoteRefs(git, remotes);
   const requested = branches.map((b) => `${target}/${b}`);

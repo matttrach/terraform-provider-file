@@ -554,6 +554,10 @@ export function toolExecutionTimeoutError(timeoutMs, cause) {
  * the SDK already ran the tools. Missing completion signals only keep the longer timeout armed;
  * they never cause an early abort.
  *
+ * Only requests for tools that can run are counted (`isRunnableTool`): a call to an unknown or
+ * blocked (unregistered) tool is refused without reaching the registry wrapper, so it would never
+ * report completion and would keep the long tool timeout armed while the model is silent.
+ *
  * The tool timeout is armed from the first `tool_call_request`, not from `finished`: the SDK runs
  * the requested tools when the model stream ends, whether or not a `finished` chunk was yielded, so
  * waiting for `finished` could abort a long tool run under the short idle timeout. The trade-off is
@@ -567,6 +571,7 @@ export class StreamIdleWatchdog {
   #setTimer;
   #clearTimer;
   #isCancelled;
+  #isRunnableTool;
   #timer = null;
   #inFlight = 0;
   #responseFinished = false;
@@ -582,6 +587,8 @@ export class StreamIdleWatchdog {
    * @param {Function} [options.setTimer] - Injected setTimeout (tests)
    * @param {Function} [options.clearTimer] - Injected clearTimeout (tests)
    * @param {() => boolean} [options.isCancelled] - When true, the timer is not re-armed
+   * @param {(name: string|undefined) => boolean} [options.isRunnableTool] - Whether a requested
+   *   tool will actually execute; requests for other tools are not counted as in flight
    */
   constructor({
     idleTimeoutMs,
@@ -590,6 +597,7 @@ export class StreamIdleWatchdog {
     setTimer = setTimeout,
     clearTimer = clearTimeout,
     isCancelled = () => false,
+    isRunnableTool = () => true,
   }) {
     this.#idleTimeoutMs = idleTimeoutMs;
     this.#toolTimeoutMs = toolTimeoutMs;
@@ -597,6 +605,7 @@ export class StreamIdleWatchdog {
     this.#setTimer = setTimer;
     this.#clearTimer = clearTimer;
     this.#isCancelled = isCancelled;
+    this.#isRunnableTool = isRunnableTool;
   }
 
   /** @returns {number} Tool calls requested but not yet known to be complete */
@@ -626,7 +635,7 @@ export class StreamIdleWatchdog {
 
   /**
    * Records a stream chunk and re-arms the timer for the resulting state.
-   * @param {{type?: string}} chunk
+   * @param {{type?: string, value?: {name?: string}}} chunk
    */
   onChunk(chunk) {
     const type = chunk?.type;
@@ -636,7 +645,9 @@ export class StreamIdleWatchdog {
         this.#inFlight = 0;
       }
       this.#responseFinished = false;
-      this.#inFlight += 1;
+      if (this.#isRunnableTool(chunk.value?.name)) {
+        this.#inFlight += 1;
+      }
     } else if (type === 'tool_call_result' || type === 'tool_call_response') {
       this.#inFlight = Math.max(0, this.#inFlight - 1);
     } else if (type === 'finished') {
@@ -1077,6 +1088,11 @@ export async function runAgentSession({
               idleTimeoutMs: streamIdleTimeoutMs,
               toolTimeoutMs,
               isCancelled: () => controller.signal.aborted,
+              // Blocked tools are unregistered and unknown tools never were; neither executes
+              isRunnableTool: (name) => {
+                const registry = session.config?.toolRegistry;
+                return typeof registry?.getTool !== 'function' || Boolean(registry.getTool(name));
+              },
               onTimeout: ({ kind, timeoutMs }) => {
                 streamTimedOut = true;
                 const timeoutSec = Math.round(timeoutMs / 1000);

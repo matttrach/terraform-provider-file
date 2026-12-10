@@ -7,7 +7,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
-import { diffRefs, fetchRemote, formatFetchResult, nonInteractiveEnv, parseFetchArgs } from '../scripts/fetch.js';
+import {
+  diffRefs,
+  explainFetchError,
+  fetchRemote,
+  formatFetchResult,
+  nonInteractiveEnv,
+  parseFetchArgs,
+} from '../scripts/fetch.js';
 import {
   abortRebase,
   continueRebase,
@@ -16,7 +23,13 @@ import {
   rebaseStatus,
   startRebase,
 } from '../scripts/rebase.js';
-import { getDefaultBranches, isProtectedBranch, parseRenameArgs, renameBranch } from '../scripts/rename-branch.js';
+import {
+  formatRenameResult,
+  getDefaultBranches,
+  isProtectedBranch,
+  parseRenameArgs,
+  renameBranch,
+} from '../scripts/rename-branch.js';
 import { formatStatus, getStatus, parsePorcelainV2, parseStatusArgs } from '../scripts/status.js';
 
 // Real-repository tests for status.js, fetch.js, rename-branch.js, and rebase.js. Every
@@ -195,6 +208,16 @@ test('git skill - status.js', async (t) => {
 
       const { stdout } = await execFileAsync('node', [path.join(SCRIPTS, 'status.js'), '--json'], { cwd: dir });
       assert.strictEqual(JSON.parse(stdout).inProgress[0].type, 'rebase');
+
+      // git records "detached HEAD" rather than a ref when a detached HEAD is rebased
+      runGit(dir, 'rebase', '--abort');
+      runGit(dir, 'switch', '-q', '--detach', 'feature');
+      assert.throws(() => runGit(dir, 'rebase', 'side'), /conflict/i);
+      status = await getStatus({ git });
+      assert.strictEqual(status.inProgress[0].type, 'rebase');
+      assert.strictEqual(status.inProgress[0].branch, null);
+      assert.match(formatStatus(status), /In progress: rebase of a detached HEAD .*rebase\.js --continue/);
+      runGit(dir, 'rebase', '--abort');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -372,6 +395,19 @@ test('git skill - fetch.js', async (t) => {
     }
   });
 
+  await t.test('explainFetchError tells an output overflow apart from a timeout', () => {
+    const ctx = { source: 'origin', target: 'origin', timeoutMs: 120_000 };
+    // execFile sets killed on both, since it kills the child when maxBuffer is exceeded
+    const overflow = explainFetchError({ killed: true, code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, ctx);
+    assert.match(overflow.message, /more output than fetch\.js can buffer/);
+    assert.doesNotMatch(overflow.message, /timed out/);
+    assert.match(explainFetchError({ killed: true, signal: 'SIGTERM' }, ctx).message, /timed out after 120s/);
+    assert.match(
+      explainFetchError({ stderr: "fatal: couldn't find remote ref nope" }, ctx).message,
+      /does not exist on 'origin'/,
+    );
+  });
+
   await t.test('gives up on a fetch that stalls instead of blocking forever', async () => {
     const http = await import('node:http');
     // Accept the request and never answer
@@ -423,6 +459,17 @@ test('git skill - fetch.js', async (t) => {
 });
 
 test('git skill - rename-branch.js', async (t) => {
+  await t.test('formatRenameResult names the branch to push when it is not checked out', () => {
+    const base = { oldName: 'old', newName: 'new', upstream: 'origin/old' };
+    assert.match(formatRenameResult({ ...base, current: true }), /Run push\.js -u to publish 'new'/);
+    // push.js -u alone would push the checked-out branch instead
+    assert.match(formatRenameResult({ ...base, current: false }), /Run push\.js -u -b new to publish 'new'/);
+    assert.strictEqual(
+      formatRenameResult({ ...base, upstream: null, current: false }),
+      "✅ Renamed branch 'old' to 'new'.",
+    );
+  });
+
   await t.test('parseRenameArgs mirrors git branch -m positionals', () => {
     assert.deepStrictEqual(parseRenameArgs(['new']), { help: false, newName: 'new' });
     assert.deepStrictEqual(parseRenameArgs(['old', 'new']), { help: false, oldName: 'old', newName: 'new' });

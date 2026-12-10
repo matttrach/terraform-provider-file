@@ -7,7 +7,7 @@ import { simpleGit } from 'simple-git';
 import { fetchRemote, nonInteractiveEnv } from './fetch.js';
 import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName, getDefaultBranches, isProtectedBranch } from './push.js';
-import { getInProgressOperations } from './status.js';
+import { getInProgressOperations, rebaseSubject } from './status.js';
 
 /** Longest a rebase step may run before it is stopped (a stalled signing prompt, hook, or LFS download). */
 export const REBASE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -427,12 +427,14 @@ export function formatRebaseResult(result) {
     lines.push(`✅ Rebase complete${target}${ahead}.`);
     lines.push('ℹ️ History was rewritten. If the branch was already pushed, publish it with push.js -f.');
   } else if (result.status === 'aborted') {
-    lines.push(`✅ Rebase aborted. '${result.rebase.branch}' is back where it was before the rebase.`);
+    lines.push(
+      `✅ Rebase aborted. The rebase of ${rebaseSubject(result.rebase)} was undone; it is back where it was before.`,
+    );
   } else if (result.status === 'idle') {
     lines.push('No rebase is in progress.');
   } else if (result.status === 'conflict') {
     const step = result.rebase?.step ? ` at step ${result.rebase.step}/${result.rebase.total}` : '';
-    lines.push(`⚠️ Rebase of '${result.rebase?.branch}' stopped${step}.`);
+    lines.push(`⚠️ Rebase of ${rebaseSubject(result.rebase)} stopped${step}.`);
     if (result.stoppedAt) {
       lines.push(`Stopped at: ${result.stoppedAt}`);
     }

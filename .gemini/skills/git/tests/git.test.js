@@ -8,6 +8,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { setImmediate } from 'node:timers';
 import { promisify } from 'node:util';
+import { simpleGit } from 'simple-git';
 import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
 import {
   checkSpelling,
@@ -714,17 +715,35 @@ test('git skill - unstageFiles unit tests', async (t) => {
     }, /No files specified to unstage/);
   });
 
-  await t.test('unstages specified files with git.reset', async () => {
+  await t.test('unstages specified files with a literal-pathspec git reset', async () => {
     let capturedReset = null;
     const mockGit = {
-      reset: async (args) => {
+      raw: async (args) => {
         capturedReset = args;
       },
     };
 
     const unstaged = await unstageFiles({ git: mockGit, files: ['package.json'] });
     assert.deepStrictEqual(unstaged, ['package.json']);
-    assert.deepStrictEqual(capturedReset, ['HEAD', '--', 'package.json']);
+    assert.deepStrictEqual(capturedReset, ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', 'package.json']);
+  });
+
+  await t.test('treats a path that looks like a glob as a file name', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'unstage-literal-'));
+    try {
+      const run = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+      run('init', '-q');
+      run('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', 'init');
+      await fs.writeFile(path.join(dir, 'a.go'), 'a\n');
+      await fs.writeFile(path.join(dir, 'b.go'), 'b\n');
+      run('add', 'a.go', 'b.go');
+      await unstageFiles({ git: simpleGit(dir), files: ['*.go'] });
+      assert.deepStrictEqual(run('diff', '--cached', '--name-only').trim().split('\n'), ['a.go', 'b.go']);
+      await unstageFiles({ git: simpleGit(dir), files: ['a.go'] });
+      assert.deepStrictEqual(run('diff', '--cached', '--name-only').trim().split('\n'), ['b.go']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('unstages all staged files when all is true', async () => {
@@ -755,17 +774,17 @@ test('git skill - unstageFiles unit tests', async (t) => {
   await t.test('falls back to git rm --cached when HEAD reset throws', async () => {
     let capturedRaw = null;
     const mockGit = {
-      reset: async () => {
-        throw new Error('fatal: ambiguous argument HEAD');
-      },
       raw: async (args) => {
+        if (args.includes('reset')) {
+          throw new Error('fatal: ambiguous argument HEAD');
+        }
         capturedRaw = args;
       },
     };
 
     const unstaged = await unstageFiles({ git: mockGit, files: ['package.json'] });
     assert.deepStrictEqual(unstaged, ['package.json']);
-    assert.deepStrictEqual(capturedRaw, ['rm', '--cached', '--', 'package.json']);
+    assert.deepStrictEqual(capturedRaw, ['--literal-pathspecs', 'rm', '--cached', '-q', '--', 'package.json']);
   });
 
   await t.test('falls back to ls-files when diff throws on unborn branch during unstage all', async () => {
@@ -1023,7 +1042,6 @@ test('git skill - get_staged_files unit tests', async (t) => {
         await fs.writeFile(path.join(dir, name), 'x');
       }
       execFileSync('git', ['add', '--', ...names], { cwd: dir });
-      const { simpleGit } = await import('simple-git');
       const git = simpleGit(dir);
       // Unborn branch: unstage --all falls back to ls-files --stage
       assert.deepStrictEqual((await getStagedFiles({ git })).paths.sort(), [...names].sort());
@@ -1736,7 +1754,6 @@ test('git skill - getCommitLog unit tests', async (t) => {
   await t.test('resolveRefOrPath refuses a value that is both a commit and a tracked path', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gcl-ambiguous-'));
     try {
-      const { simpleGit } = await import('simple-git');
       const run = (...args) => execFileAsync('git', args, { cwd: dir });
       await run('init', '-q');
       await run('config', 'user.name', 'Test');
@@ -2123,14 +2140,30 @@ test('git skill - createCommit unit tests', async (t) => {
     };
     await assert.rejects(async () => {
       await createCommit({ git: mockGitMain, message: 'fix: test message' });
-    }, /Commits directly to the 'main' branch are not allowed/);
+    }, /Commits directly to the protected 'main' branch are not allowed/);
 
     const mockGitMaster = {
       branch: async () => ({ current: 'master' }),
     };
     await assert.rejects(async () => {
       await createCommit({ git: mockGitMaster, message: 'fix: test message' });
-    }, /Commits directly to the 'master' branch are not allowed/);
+    }, /Commits directly to the protected 'master' branch are not allowed/);
+
+    // Commit must refuse every branch push.js refuses, or --push strands the commit
+    const defaultRefs = 'refs/remotes/upstream/HEAD\0refs/remotes/upstream/develop\nrefs/remotes/upstream/develop\0\n';
+    const mockGitDevelop = {
+      branch: async () => ({ current: 'develop' }),
+      raw: async (args) => (args[0] === 'for-each-ref' ? defaultRefs : ''),
+    };
+    await assert.rejects(
+      createCommit({ git: mockGitDevelop, message: 'fix: test message' }),
+      /Commits directly to the protected 'develop' branch are not allowed/,
+    );
+    const mockGitLeaf = { branch: async () => ({ current: 'fix/main' }), raw: async () => '' };
+    await assert.rejects(
+      createCommit({ git: mockGitLeaf, message: 'fix: test message' }),
+      /protected 'fix\/main' branch/,
+    );
   });
 
   await t.test('throws when staging area is empty', async () => {
@@ -3200,7 +3233,6 @@ test('git skill - getCommitFiles unit tests', async (t) => {
 });
 
 test('git skill - listDiffPaths lists repository-wide paths from a subdirectory with diff.relative', async () => {
-  const { simpleGit } = await import('simple-git');
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-list-diff-')));
   try {
     const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });

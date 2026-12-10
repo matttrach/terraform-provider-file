@@ -365,7 +365,13 @@ test('git skill - searchCommits against a real repository', async (t) => {
         /=== 1 commit\(s\) matching message ~ "gamma"; ref: HEAD ===\n[0-9a-f]+ \S+ Test: fix: gamma/,
       );
       const json = JSON.parse((await execFileAsync('node', [SCRIPT, '-S', 'NEEDLE', '--json'], { cwd: dir })).stdout);
-      assert.strictEqual(json[0].subject, 'docs: add beta');
+      assert.strictEqual(json.commits[0].subject, 'docs: add beta');
+      assert.strictEqual(json.moreAvailable, false);
+      const limited = JSON.parse(
+        (await execFileAsync('node', [SCRIPT, '--grep', 'a', '--limit', '1', '--json'], { cwd: dir })).stdout,
+      );
+      assert.strictEqual(limited.commits.length, 1);
+      assert.strictEqual(limited.moreAvailable, true);
       const none = await execFileAsync('node', [SCRIPT, 'zzz-no-match'], { cwd: dir });
       assert.match(none.stdout, /No commits found matching message ~ "zzz-no-match"/);
       const byPath = await execFileAsync('node', [SCRIPT, '--', 'docs'], { cwd: dir });

@@ -22,9 +22,11 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
  * skipped; string and block-string contents are reduced to a single `string`
  * token so keywords inside them are never mistaken for operations.
  * @param {string} source
+ * @param {{quoteTokens?: boolean}} [options] - quoteTokens: false reports an unexpected
+ *   character by position instead of quoting it
  * @returns {Array<{type: 'name'|'punct'|'number'|'string', value?: string}>}
  */
-export function tokenizeGraphql(source) {
+export function tokenizeGraphql(source, { quoteTokens = true } = {}) {
   const tokens = [];
   const n = source.length;
   let i = 0;
@@ -109,7 +111,9 @@ export function tokenizeGraphql(source) {
       i += number[0].length;
       continue;
     }
-    throw new Error(`Unexpected character '${ch}' in the query.`);
+    throw new Error(
+      quoteTokens ? `Unexpected character '${ch}' in the query.` : `Unexpected character at offset ${i} in the query.`,
+    );
   }
   return tokens;
 }
@@ -123,7 +127,7 @@ export function tokenizeGraphql(source) {
  *   error messages, so a query file that holds a secret instead of a query is not printed
  */
 export function assertReadOnly(query, { quoteTokens = true } = {}) {
-  const tokens = tokenizeGraphql(String(query ?? ''));
+  const tokens = tokenizeGraphql(String(query ?? ''), { quoteTokens });
   if (tokens.length === 0) {
     throw new Error('The query is empty.');
   }
@@ -171,19 +175,21 @@ export function assertReadOnly(query, { quoteTokens = true } = {}) {
   }
 }
 
-/** A whole `-F` value that `gh api graphql` fills in from the current repository. */
-export const PLACEHOLDER_RE = /^\{(owner|repo|branch)\}$/;
+/**
+ * A placeholder that `gh api graphql` fills in from the current repository anywhere in a `-F`
+ * value (`{owner}`, or `repo:{owner}/{repo}`). Global: use it only with matchAll/replace.
+ */
+export const PLACEHOLDER_RE = /\{(owner|repo|branch)\}/g;
 
 /**
- * Lists the gh placeholders (`{owner}`, `{repo}`, `{branch}`) used as whole `-F` values.
+ * Lists the gh placeholders (`{owner}`, `{repo}`, `{branch}`) used in `-F` values.
  * @param {string[]} [fields] - The `-F key=value` pairs
  * @returns {string[]} Placeholder names, without duplicates
  */
 export function usedPlaceholders(fields = []) {
   const names = new Set();
   for (const pair of fields) {
-    const match = PLACEHOLDER_RE.exec(pair.slice(pair.indexOf('=') + 1));
-    if (match) {
+    for (const match of pair.slice(pair.indexOf('=') + 1).matchAll(PLACEHOLDER_RE)) {
       names.add(match[1]);
     }
   }
@@ -217,23 +223,25 @@ export async function resolvePlaceholders(names, { getRepo = getRepoDetails } = 
 
 /**
  * Converts a `-F key=value` value like `gh api graphql` does: true, false,
- * null, and integers become typed values. A whole value of `{owner}`, `{repo}`,
- * or `{branch}` is replaced from `placeholders`. Values starting with `[` or `{` are
- * parsed as JSON (for list and input-object variables). Everything else stays
- * a string.
+ * null, and integers become typed values. A value containing `{owner}`, `{repo}`,
+ * or `{branch}` is a string with each placeholder replaced from `placeholders`. Other values
+ * starting with `[` or `{` are parsed as JSON (for list and input-object variables).
+ * Everything else stays a string.
  * @param {string} value
  * @param {string} [key] - Field name used in error messages
  * @param {Record<string, string>} [placeholders] - Values for gh placeholders
  * @returns {unknown}
  */
 export function coerceFieldValue(value, key = 'field', placeholders = {}) {
-  const placeholder = PLACEHOLDER_RE.exec(value);
-  if (placeholder) {
-    const filled = placeholders[placeholder[1]];
-    if (filled === undefined) {
-      throw new Error(`No value for the {${placeholder[1]}} placeholder in -F ${key}.`);
-    }
-    return filled;
+  if (/\{(owner|repo|branch)\}/.test(value)) {
+    // A string even when it starts with '{', so '{owner}/{repo}' is not read as JSON
+    return value.replace(PLACEHOLDER_RE, (_, name) => {
+      const filled = placeholders[name];
+      if (filled === undefined) {
+        throw new Error(`No value for the {${name}} placeholder in -F ${key}.`);
+      }
+      return filled;
+    });
   }
   if (value === 'true') {
     return true;

@@ -118,6 +118,8 @@ node ./scripts/list_projects.js terraform --owner rancher --json   # filter by t
 
 Without `--owner`, `list_projects.js` uses the owner of the detected (or `-R`) repository.
 
+`read_issue.js --projects` shows up to 50 projects per issue and the first 50 field values of each project item, which covers Status and the usual planning fields. For a project with more fields, query the item with `graphql_query.js`.
+
 Projects are always read with the `gh` CLI login: the scripts run `gh auth token` with `GITHUB_TOKEN` and `GH_TOKEN` set to `""`, so environment tokens (often fine-grained tokens without project access) are ignored. The login needs the `read:project` scope, which `gh auth login` does not grant by default. When it is missing, the scripts print "The gh CLI token lacks the 'read:project' scope"; ask the user to run `gh auth refresh -s read:project` (it is interactive) and then retry. Do not retry with `gh api graphql` or another token.
 
 ### 5. Read-only GraphQL Queries

@@ -251,22 +251,36 @@ async function readGitConfig(key) {
 }
 
 /**
- * Resolves the owner part of a remote's push URL, or of a URL given in place of a remote name.
+ * Resolves the owner and repository of a remote's push URL, or of a URL given in place of a
+ * remote name.
  * @param {string} remote - Remote name or URL
- * @returns {Promise<string>} The owner, or '' when the remote is missing or not a GitHub-style URL
+ * @returns {Promise<{owner: string, repo: string}|null>} null when the remote is missing or not a
+ *   GitHub-style URL
  */
-async function remoteOwner(remote) {
+async function remoteRepo(remote) {
+  if (!remote || remote === '.') {
+    return null;
+  }
   try {
     // git accepts a URL in place of a remote name for pushRemote/pushDefault
     const isUrl = remote.includes('/') || remote.includes(':');
     const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', '--push', remote])).stdout;
     const url = raw.trim().replace(/\.git$/, '');
     const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
-    return match ? match[1] : '';
+    return match ? { owner: match[1], repo: match[2] } : null;
   } catch {
     // Remote does not exist or git failed
-    return '';
+    return null;
   }
+}
+
+/**
+ * Resolves the owner part of a remote's push URL, or of a URL given in place of a remote name.
+ * @param {string} remote - Remote name or URL
+ * @returns {Promise<string>} The owner, or '' when the remote is missing or not a GitHub-style URL
+ */
+async function remoteOwner(remote) {
+  return (await remoteRepo(remote))?.owner || '';
 }
 
 /**
@@ -277,7 +291,10 @@ async function remoteOwner(remote) {
  * `branch.<branch>.remote` is normally not used: a branch created from `upstream/main`
  * tracks upstream even though it is pushed to the fork. It is used when the branch tracks a
  * branch of the same name there (`branch.<branch>.merge` is `refs/heads/<branch>`, as
- * `git push -u <remote> <branch>` sets it), and otherwise only when `targetOwner` is given, origin belongs to that owner (origin is the base repository, as in a
+ * `git push -u <remote> <branch>` sets it), unless that remote is the target repository and
+ * origin is a fork: switch-branch.js tracks `upstream/<branch>` while push.js pushes to
+ * origin, so origin is where the PR head lives. Otherwise the tracking remote is used only when
+ * `targetOwner` is given, origin belongs to that owner (origin is the base repository, as in a
  * `gh repo fork` setup), and the tracking remote belongs to someone else (the fork the
  * branch was pushed to with `git push -u`).
  * @param {string} [branch] - Local branch name; enables the per-branch lookups
@@ -297,19 +314,20 @@ export async function getHeadOwner(branch, { targetOwner = '' } = {}) {
     }
   }
 
+  const originOwner = await remoteOwner('origin');
+  const sameOwner = (a, b) => a.toLowerCase() === b.toLowerCase();
   if (branch) {
     const tracking = await readGitConfig(`branch.${branch}.remote`);
     const merge = await readGitConfig(`branch.${branch}.merge`);
     if (tracking && tracking !== '.' && merge === `refs/heads/${branch}`) {
       const owner = await remoteOwner(tracking);
-      if (owner) {
+      const forkOrigin = originOwner && !sameOwner(originOwner, targetOwner);
+      if (owner && !(targetOwner && sameOwner(owner, targetOwner) && forkOrigin)) {
         return owner;
       }
     }
   }
 
-  const originOwner = await remoteOwner('origin');
-  const sameOwner = (a, b) => a.toLowerCase() === b.toLowerCase();
   if (branch && targetOwner && (!originOwner || sameOwner(originOwner, targetOwner))) {
     const tracking = await readGitConfig(`branch.${branch}.remote`);
     const trackingOwner = tracking && tracking !== '.' ? await remoteOwner(tracking) : '';
@@ -322,6 +340,8 @@ export async function getHeadOwner(branch, { targetOwner = '' } = {}) {
 
 /**
  * Resolves current pull request number from branch via GitHub API.
+ * A branch that tracks `refs/pull/<n>/head` of the target repository (as `gh pr checkout` sets up
+ * for a fork PR) resolves to PR <n> while it is open.
  * When the head owner is known the lookup is filtered server-side (`head=owner:branch`);
  * otherwise a branch-name match is only accepted when it is unambiguous. When several
  * open PRs match, a warning is printed and null is returned without guessing.
@@ -350,6 +370,20 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
     target = target || (await getRepoDetails());
     const { owner, repo } = target;
     headOwner = headOwner || (await getHeadOwner(branch, { targetOwner: owner }));
+
+    // `gh pr checkout` of a fork PR (with no remote for the fork) tracks refs/pull/<n>/head of
+    // the base repository, and the local branch name need not match the PR's head branch
+    const pullRef = (await readGitConfig(`branch.${branch}.merge`)).match(/^refs\/pull\/(\d+)\/head$/);
+    if (pullRef) {
+      const tracked = await remoteRepo(await readGitConfig(`branch.${branch}.remote`));
+      const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+      if (tracked && same(tracked.owner, owner) && same(tracked.repo, repo)) {
+        const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number: Number(pullRef[1]) });
+        if (data?.state === 'open' && Number.isInteger(data.number)) {
+          return data.number;
+        }
+      }
+    }
 
     const matches = (p) => {
       if (p.head?.ref !== branch) {

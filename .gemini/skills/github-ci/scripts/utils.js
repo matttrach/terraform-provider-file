@@ -93,7 +93,9 @@ export function requireEqualsValue(arg) {
  */
 export function requireOptionValue(args, index) {
   const value = args[index + 1];
-  if (value === undefined || (value.startsWith('-') && value !== '-')) {
+  // An empty value (`-R ""`) is missing too, as it is for the --opt= form; otherwise a falsy
+  // check later would silently drop it and fall back to a default
+  if (value === undefined || value === '' || (value.startsWith('-') && value !== '-')) {
     throw new Error(`Missing value for ${args[index]}`);
   }
   return value;

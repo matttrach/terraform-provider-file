@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { DEFAULT_PRODUCT_ROOTS, fileAffectsProduct, resolveProductRoots } from './product-roots.js';
-import { pushBranch } from './push.js';
+import { getDefaultBranches, isProtectedBranch, pushBranch } from './push.js';
 import { chunkPaths } from './chunk-paths.js';
 import { isMainModule } from './is-main-module.js';
 import { findAIExcludedPaths } from './path-policy.js';
@@ -411,7 +411,8 @@ async function commitPaths({ git, message, files, gpgSign }) {
 }
 
 /**
- * Creates a validated commit, blocking main/master branch commits and enforcing all checks.
+ * Creates a validated commit, blocking commits on protected branches (see isProtectedBranch) and
+ * enforcing all checks.
  * Commits are signed off and GPG-signed by default; pass `gpgSign: false` to opt out.
  * @param {object} params
  * @param {import('simple-git').SimpleGit} [params.git]
@@ -439,8 +440,10 @@ export async function createCommit({
     throw new Error('Cannot commit on a detached HEAD.');
   }
 
-  if (currentBranch === 'main' || currentBranch === 'master') {
-    throw new Error(`Commits directly to the '${currentBranch}' branch are not allowed.`);
+  // The same policy push.js and amend.js enforce, so --push can never strand a commit on a
+  // branch that cannot be pushed or amended
+  if (isProtectedBranch(currentBranch, await getDefaultBranches(git))) {
+    throw new Error(`Commits directly to the protected '${currentBranch}' branch are not allowed.`);
   }
 
   const scoped = Array.isArray(files) && files.length > 0;

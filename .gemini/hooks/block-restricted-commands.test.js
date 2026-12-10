@@ -590,6 +590,21 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     await expectShellDecisions(vectors.interpreterOptionAllowedCommands, 'allow');
   });
 
+  await t.test('finds the -c command string of a shell after all its options', async () => {
+    await expectShellDecisions(vectors.shellCommandStringBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.shellCommandStringAllowedCommands, 'allow');
+  });
+
+  await t.test('keeps commas inside a word (awk -F, and git -c values)', async () => {
+    await expectShellDecisions(vectors.commaWordBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.commaWordAllowedCommands, 'allow');
+  });
+
+  await t.test('checks the path of a <rev>:<path> argument', async () => {
+    await expectShellDecisions(vectors.revisionPathBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.revisionPathAllowedCommands, 'allow');
+  });
+
   await t.test('a deny for a huge tool input still reaches the CLI as complete JSON', async () => {
     // stdout to a pipe is asynchronous: exiting right after the write used to cut the deny off
     // at the pipe buffer, and the CLI treats unparseable output as allow

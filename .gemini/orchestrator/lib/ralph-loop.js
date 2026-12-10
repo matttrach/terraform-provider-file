@@ -162,6 +162,28 @@ async function runGitDiffWithUnbornFallback(
  * @param {string[]} [fileArgs] - Optional '--' followed by pathspecs
  * @returns {Promise<string>} Hex digest, or '' when nothing is untracked
  */
+/**
+ * Reads the HEAD commit of a nested repository, which git lists as an untracked `dir/` and
+ * `git add` records as a gitlink at that commit.
+ * @param {Function} runner - execFile-like function
+ * @param {string} dir - Absolute path of the directory
+ * @returns {Promise<string|null>} The commit, '' for a repository without a commit, or null when
+ *   the directory has no .git of its own (so git would not resolve the enclosing repository)
+ */
+export async function nestedRepoHead(runner, dir) {
+  try {
+    await fs.lstat(path.join(dir, '.git'));
+  } catch {
+    return null;
+  }
+  try {
+    const { stdout } = await runner('git', ['-C', dir, 'rev-parse', '--verify', '-q', 'HEAD^{commit}'], {});
+    return String(stdout || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export async function hashUntrackedFiles(runner, root, fileArgs = []) {
   let stdout;
   try {
@@ -193,6 +215,10 @@ export async function hashUntrackedFiles(runner, root, fileArgs = []) {
           fileHash.update(chunk);
         }
         hash.update(`file:${fileHash.digest('hex')}`);
+      } else if (stats.isDirectory()) {
+        // A nested repository: a new commit there changes what `git add` would record
+        const head = await nestedRepoHead(runner, full);
+        hash.update(head === null ? 'dir' : `repo:${head}`);
       } else {
         hash.update('other');
       }

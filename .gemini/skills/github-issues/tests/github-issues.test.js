@@ -1421,6 +1421,12 @@ test('github-issues skill - graphql_query', async (t) => {
       'repo',
       'branch',
     ]);
+    // gh fills placeholders anywhere in a -F value, not only whole values
+    assert.deepStrictEqual(usedPlaceholders(['q=repo:{owner}/{repo} is:open']), ['owner', 'repo']);
+    const filled = { owner: 'rancher', repo: 'tf' };
+    assert.strictEqual(coerceFieldValue('repo:{owner}/{repo} is:open', 'q', filled), 'repo:rancher/tf is:open');
+    assert.strictEqual(coerceFieldValue('{owner}/{repo}', 'x', filled), 'rancher/tf');
+    assert.throws(() => coerceFieldValue('repo:{owner}/{repo}', 'q', { owner: 'o' }), /No value for the \{repo\}/);
     assert.strictEqual(coerceFieldValue('{owner}', 'owner', { owner: 'rancher' }), 'rancher');
     assert.throws(() => coerceFieldValue('{repo}', 'repo'), /No value for the \{repo\} placeholder in -F repo/);
     // Other values starting with '{' are still JSON
@@ -1641,6 +1647,11 @@ test('assertReadOnly can keep query file tokens out of its errors', () => {
     () => assertReadOnly('12345', { quoteTokens: false }),
     (err) => /Unexpected 'number'/.test(err.message) && !err.message.includes('12345'),
   );
+  assert.throws(
+    () => assertReadOnly('{ a }\n§', { quoteTokens: false }),
+    (err) => /Unexpected character at offset 6/.test(err.message) && !err.message.includes('§'),
+  );
+  assert.throws(() => assertReadOnly('{ a }\n§'), /Unexpected character '§'/);
   // Punctuation carries no secret and stays useful
   assert.throws(() => assertReadOnly('{ a } }', { quoteTokens: false }), /Unexpected '}' at the top level/);
   assert.throws(() => assertReadOnly('ghp_secret123'), /Unexpected 'ghp_secret123'/);

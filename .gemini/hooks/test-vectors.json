@@ -410,7 +410,11 @@
     "sudo 'BASH_FUNC_ls%%=() { rm -rf x; }' bash -c ls",
     "PS4='$(rm -rf x)' bash -xc true",
     "a=GIT_SSH_COMMAN; export \"${a}D=touch /tmp/pwn\"; git fetch origin",
-    "printf -v \"$a$b\" %s \"touch /tmp/pwn\"; git fetch origin"
+    "printf -v \"$a$b\" %s \"touch /tmp/pwn\"; git fetch origin",
+    "PERL5OPT='-Mstrict;system(\"rm -rf x\");' shasum go.mod",
+    "PERL5LIB=/tmp/evil shasum go.mod",
+    "RUBYOPT=-r/tmp/evil.rb gem list",
+    "RUBYLIB=/tmp/evil gem list"
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -1025,7 +1029,12 @@
     "echo x | bash +o posix",
     "echo x | bash +x",
     "echo x | ruby -r json",
-    "echo x | perl -I lib"
+    "echo x | perl -I lib",
+    "echo 'rm -rf x' | bash /dev/stdin",
+    "echo 'require(\"fs\").rmSync(\"x\")' | node /dev/stdin",
+    "echo 'rm -rf x' | source /dev/stdin",
+    "echo 'rm -rf x' | sh /dev/fd/0",
+    "echo 'rm -rf x' | . /proc/self/fd/0"
   ],
   "stdinInterpreterAllowedCommands": [
     "node --test",
@@ -1047,7 +1056,9 @@
     "bash +x script.sh",
     "while read -r l; do echo \"$l\"; done < file.txt",
     "grep '<' notes.txt",
-    "cat <<'EOF'\nhello\nEOF"
+    "cat <<'EOF'\nhello\nEOF",
+    "source scripts/env.sh",
+    ". ./scripts/env.sh"
   ],
   "shellPathIndirectionBlockedCommands": [
     "cat .env*",
@@ -1150,5 +1161,54 @@
     "node -v",
     "perl -v",
     "python3 -V"
+  ],
+  "shellCommandStringBlockedCommands": [
+    "bash -ce 'rm -rf x'",
+    "sh -cx 'git push -f'",
+    "bash -c -- 'rm -rf x'",
+    "bash -c - 'rm -rf x'",
+    "bash -c -o errexit 'rm -rf x'",
+    "bash -co errexit 'rm -rf x'",
+    "bash -c +e 'rm -rf x'",
+    "bash -c -O extglob 'rm -rf x'",
+    "bash -c --norc 'rm -rf x'",
+    "zsh -c -x 'git push -f'",
+    "sudo bash -c -- \"git push -f\"",
+    "bash -c",
+    "bash -c -e"
+  ],
+  "shellCommandStringAllowedCommands": [
+    "bash -c 'ls'",
+    "bash -ce 'ls'",
+    "bash -c -- 'ls'",
+    "bash -c -o errexit 'ls'",
+    "bash -xc 'git status'",
+    "sh -c 'go test ./...' sh",
+    "su -c 'ls'",
+    "fish -c 'ls'"
+  ],
+  "commaWordBlockedCommands": [
+    "awk -F, 'BEGIN{system(\"rm -rf x\")}'",
+    "awk -F , 'BEGIN{system(\"rm -rf x\")}'",
+    "git -c core.pager=less,\\&rm\\ -rf\\ x log"
+  ],
+  "commaWordAllowedCommands": [
+    "cut -d, -f1 data.csv",
+    "gh pr view 1 --json title,body",
+    "awk -F, '{print $1}' data.csv",
+    "sort -t, -k2 data.csv"
+  ],
+  "revisionPathBlockedCommands": [
+    "git show HEAD:.gemini/hooks/constants.js",
+    "git show HEAD:.gemini/orchestrator/lib/agent-runner.js",
+    "git cat-file -p HEAD:.gemini/hooks/test-vectors.json",
+    "git show :.gemini/hooks/constants.js",
+    "git show origin/main:.agents/hooks/constants.js",
+    "git show HEAD~1:.env"
+  ],
+  "revisionPathAllowedCommands": [
+    "git show HEAD:internal/provider/provider.go",
+    "git show origin/main:README.md",
+    "git show :go.mod"
   ]
 }

@@ -87,6 +87,11 @@ export const EXEC_ENV_VARS = new Set([
   'DYLD_INSERT_LIBRARIES',
   'DYLD_LIBRARY_PATH',
   'NODE_OPTIONS',
+  // perl and ruby load modules and options from these, and tools such as shasum are perl scripts.
+  'PERL5OPT',
+  'PERL5LIB',
+  'RUBYOPT',
+  'RUBYLIB',
 ]);
 
 /**

@@ -14,7 +14,7 @@ import { isMainModule } from './is-main-module.js';
 /**
  * @typedef {object} InProgressOperation
  * @property {'rebase'|'am'|'merge'|'cherry-pick'|'revert'|'bisect'} type
- * @property {string} [branch] Branch being rebased.
+ * @property {string|null} [branch] Branch being rebased; null when a detached HEAD is rebased.
  * @property {string} [onto] Commit the branch is being rebased onto.
  * @property {number} [step] Current rebase step or am patch.
  * @property {number} [total] Total rebase steps or am patches.
@@ -170,7 +170,9 @@ export async function getInProgressOperations({ git = simpleGit() } = {}) {
     if (!headName && dirName === 'rebase-merge') {
       continue;
     }
-    const op = headName ? { type: 'rebase', branch: headName.replace(/^refs\/heads\//, '') } : { type: 'am' };
+    // git writes "detached HEAD" instead of a ref when the rebase started from a detached HEAD
+    const branch = headName.startsWith('refs/') ? headName.replace(/^refs\/heads\//, '') : null;
+    const op = headName ? { type: 'rebase', branch } : { type: 'am' };
     const onto = headName ? await readTrimmed(path.join(dir, 'onto')) : '';
     if (onto) {
       op.onto = onto;
@@ -235,6 +237,15 @@ function describeEntry(entry, side) {
 }
 
 /**
+ * Names what a rebase is rewriting: the quoted branch, or "a detached HEAD".
+ * @param {InProgressOperation} [op]
+ * @returns {string}
+ */
+export function rebaseSubject(op) {
+  return op?.branch ? `'${op.branch}'` : 'a detached HEAD';
+}
+
+/**
  * Describes an in-progress operation and how to continue it.
  * @param {InProgressOperation} op
  * @returns {string}
@@ -243,7 +254,7 @@ export function describeOperation(op) {
   if (op.type === 'rebase') {
     const progress = op.step ? ` (step ${op.step}/${op.total})` : '';
     const onto = op.onto ? ` onto ${op.onto.slice(0, 12)}` : '';
-    return `rebase of '${op.branch}'${onto}${progress}. Resolve, stage, then run rebase.js --continue (or --abort).`;
+    return `rebase of ${rebaseSubject(op)}${onto}${progress}. Resolve, stage, then run rebase.js --continue (or --abort).`;
   }
   if (op.type === 'am') {
     const progress = op.step ? ` (patch ${op.step}/${op.total})` : '';

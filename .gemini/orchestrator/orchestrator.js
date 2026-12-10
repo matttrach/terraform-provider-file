@@ -23,7 +23,12 @@ import { stripDiffMetadata, validateMessage } from './lib/git-release.js';
 import { getPRComments } from './lib/github-context.js';
 import { DEFAULT_QA_COMMANDS, runQAPipeline } from './lib/qa-runner.js';
 import { isMainModule } from './lib/is-main-module.js';
-import { DEFAULT_IMPLEMENTER_INSTRUCTIONS, captureGitState, runReviewRalphLoop } from './lib/ralph-loop.js';
+import {
+  DEFAULT_IMPLEMENTER_INSTRUCTIONS,
+  captureGitState,
+  nestedRepoHead,
+  runReviewRalphLoop,
+} from './lib/ralph-loop.js';
 import { exists, getRepoRoot, loadAgentInstructions, savePlanFromJSON, validateAgentOutput } from './lib/utils.js';
 
 const execFileAsync = promisify(execFile);
@@ -125,8 +130,19 @@ export async function getUntrackedSections(
         );
         continue;
       }
+      if (stat.isDirectory()) {
+        // A nested repository, which git lists as `dir/` and `git add` records as a gitlink at
+        // its HEAD, so the commit is part of the reviewed state
+        const head = await nestedRepoHead(execFileAsync, fullPath);
+        const kind = head
+          ? `nested repository at ${head}`
+          : head === ''
+            ? 'nested repository without a commit'
+            : 'directory';
+        sections.push(`=== New untracked entry: ${file} (${kind}) ===`);
+        continue;
+      }
       if (!stat.isFile()) {
-        // For example a nested repository, which git lists as `dir/`
         sections.push(`=== New untracked entry: ${file} (not a regular file) ===`);
         continue;
       }

@@ -1,9 +1,10 @@
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 
 import { autoCommitBlockReason } from '../orchestrator.js';
 
@@ -24,6 +25,7 @@ import {
   GIT_EMPTY_TREE_HASH,
   hasCodeChange,
   hashUntrackedFiles,
+  nestedRepoHead,
   parseIndividualSuggestions,
   parseSuggestionCounts,
   runImplementationRalphLoop,
@@ -178,6 +180,43 @@ test('captureGitState untracked files', async (t) => {
       // Ignored files are not part of the state.
       await fs.writeFile(path.join(dir, 'ignored.txt'), 'x\n');
       assert.strictEqual(detectGitStateChange(edited, await captureGitState(opts)).hasChanged, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('hashUntrackedFiles changes when a nested repository gets a new commit', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ralph-nested-')));
+    const nested = path.join(dir, 'vendored');
+    const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+    const commit = (msg) =>
+      run(
+        nested,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        'commit',
+        '-q',
+        '--allow-empty',
+        '--no-gpg-sign',
+        '-m',
+        msg,
+      );
+    const runner = promisify(execFile);
+    try {
+      run(dir, 'init', '-q', '-b', 'feature');
+      await fs.mkdir(nested);
+      run(nested, 'init', '-q');
+      const empty = await hashUntrackedFiles(runner, dir);
+      commit('one');
+      const one = await hashUntrackedFiles(runner, dir);
+      assert.notStrictEqual(one, empty);
+      assert.strictEqual(await hashUntrackedFiles(runner, dir), one);
+      commit('two');
+      assert.notStrictEqual(await hashUntrackedFiles(runner, dir), one);
+      assert.strictEqual(await nestedRepoHead(runner, nested), run(nested, 'rev-parse', 'HEAD').trim());
+      assert.strictEqual(await nestedRepoHead(runner, dir + '-missing'), null);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
