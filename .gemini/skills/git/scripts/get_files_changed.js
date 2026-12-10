@@ -74,7 +74,7 @@ export async function getFilesChanged({ git = simpleGit({ config: ['core.quotepa
  * Parses command-line arguments for get_files_changed.js.
  * Supports:
  * - [-b base_branch] or [--base base_branch] or [--base=base_branch]
- * - [base_branch] (only for standard branches like main, master, dev, trunk or remote tracking refs)
+ * - [base_branch] (any single positional; an unknown ref fails when the diff runs)
  * @param {Array<string>} [args]
  * @returns {{baseBranch?: string}}
  */

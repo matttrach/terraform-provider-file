@@ -88,9 +88,22 @@ export const PAGER_VARS = new Set(['GIT_PAGER', 'PAGER', 'MANPAGER']);
 export const SAFE_PAGER_VALUE = /^(?:cat|less|more)?(?:\s+-[A-Za-z]+)*$/;
 
 /**
- * Builtins that assign variables from their arguments (`export GIT_PAGER=...`).
+ * Builtins that set variables from their arguments (`export GIT_PAGER=...`, `read EDITOR`,
+ * `printf -v PAGER ...`, `declare -n ref=GIT_SSH_COMMAND`).
  */
-export const ASSIGNING_BUILTINS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
+export const VAR_SETTING_BUILTINS = new Set([
+  'export',
+  'declare',
+  'typeset',
+  'readonly',
+  'local',
+  'read',
+  'mapfile',
+  'readarray',
+  'printf',
+  'getopts',
+  'let',
+]);
 
 /**
  * Git config keys that are safe to override with `git -c key=value`. Any other key is
@@ -340,6 +353,26 @@ export const GH_FLAGS_CONSUMING_ARG = new Set([
   '--reviewer',
   '-F',
   '--body-file',
+  '-S',
+  '--search',
+  '--json',
+  '-q',
+  '--jq',
+  '-L',
+  '--limit',
+  '--state',
+  '-A',
+  '--author',
+  '-T',
+  '--template',
+  '--branch',
+  '--workflow',
+  '--status',
+  '--event',
+  '--commit',
+  '--user',
+  '--created',
+  '--app',
 ]);
 
 export const BLACKLIST_PATHS = [

@@ -1314,6 +1314,34 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.deepStrictEqual(mkdirCalls, [], 'the shared default path must not be created with mkdir');
   });
 
+  await t.test('downloadLogs removes the temp directory it created when the download fails', async () => {
+    const failing = {
+      paginate: async () => [{ id: 1, name: 'job', conclusion: 'failure' }],
+      rest: {
+        actions: {
+          listJobsForWorkflowRun: () => {},
+          downloadJobLogsForWorkflowRun: async () => {
+            throw Object.assign(new Error('HTTP 401'), { status: 401 });
+          },
+        },
+      },
+    };
+    const runId = 900000000 + Math.floor(Math.random() * 99999999);
+    const prefix = path.basename(path.join(tmpdir(), `ci-logs-${runId}-`));
+    await assert.rejects(downloadLogs({ octokit: failing, owner: 'o', repo: 'r', runId }), (err) => err.status === 401);
+    const leftovers = (await fsp.readdir(tmpdir())).filter((name) => name.startsWith(prefix));
+    assert.deepStrictEqual(leftovers, [], 'the created temp directory must be removed');
+
+    // A caller-supplied directory is never deleted
+    const own = await fsp.mkdtemp(path.join(tmpdir(), 'ci-own-'));
+    try {
+      await assert.rejects(downloadLogs({ octokit: failing, owner: 'o', repo: 'r', runId, outputDir: own }));
+      await fsp.access(own);
+    } finally {
+      await fsp.rm(own, { recursive: true, force: true });
+    }
+  });
+
   await t.test('safeJobFileName truncates to 100 characters to prevent ENAMETOOLONG errors', () => {
     const name = safeJobFileName({ id: 1, name: 'x'.repeat(400) });
     assert.strictEqual(name.length, MAX_JOB_FILE_NAME_LENGTH);
@@ -1447,6 +1475,18 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
     assert.throws(() => parseRunArgs(['-R', '-n', '3']), /Missing value for -R/);
   });
 
+  await t.test('parseRunArgs defaults the branch to all for another repository', () => {
+    // The local branch name means nothing in another repository
+    assert.deepStrictEqual(parseRunArgs(['-R', 'o/r', '-s', 'failure']), {
+      branchTarget: 'all',
+      limit: 10,
+      status: 'failure',
+      repo: 'o/r',
+    });
+    assert.strictEqual(parseRunArgs(['--repo=o/r', 'main']).branchTarget, 'main');
+    assert.strictEqual(parseRunArgs(['-R', 'o/r', '-b', 'current']).branchTarget, 'current');
+  });
+
   await t.test('parseRunRef accepts IDs and run URLs', () => {
     assert.deepStrictEqual(parseRunRef('123'), { runId: 123 });
     assert.deepStrictEqual(parseRunRef('#123'), { runId: 123 });
@@ -1461,6 +1501,7 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
       runId: 55,
       owner: 'o',
       repo: 'r',
+      attempt: 2,
     });
     for (const bad of ['abc', '12abc', 'https://github.com/o/r/pull/5', '', undefined]) {
       assert.strictEqual(parseRunRef(bad), null, String(bad));
@@ -1691,6 +1732,52 @@ test('github-ci skill - view_run', async (t) => {
       repoSpec: 'o/r',
     });
     assert.throws(() => resolveRunTarget('https://github.com/o/r/actions/runs/5', 'x/y'), /Conflicting repositories/);
+    assert.deepStrictEqual(resolveRunTarget('https://github.com/o/r/actions/runs/5/attempts/3'), {
+      runId: 5,
+      repoSpec: 'o/r',
+      attempt: 3,
+    });
+  });
+
+  await t.test('viewRun reads the requested attempt from the attempt endpoints', async () => {
+    const calls = [];
+    const attemptRun = { id: 9, name: 'CI', run_number: 1, run_attempt: 1 };
+    const listAttempt = () => {};
+    const octokit = {
+      paginate: async (fn, params) => {
+        calls.push(['jobs', fn === listAttempt, params]);
+        return [{ id: 1, name: 'unit', conclusion: 'failure' }];
+      },
+      rest: {
+        actions: {
+          getWorkflowRun: async () => {
+            throw new Error('latest run must not be read');
+          },
+          getWorkflowRunAttempt: async (params) => {
+            calls.push(['run', params]);
+            return { data: attemptRun };
+          },
+          listJobsForWorkflowRun: () => {},
+          listJobsForWorkflowRunAttempt: listAttempt,
+        },
+      },
+    };
+    const result = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, attempt: 1 });
+    assert.strictEqual(result.run, attemptRun);
+    assert.deepStrictEqual(calls, [
+      ['run', { owner: 'o', repo: 'r', run_id: 9, attempt_number: 1 }],
+      ['jobs', true, { owner: 'o', repo: 'r', run_id: 9, attempt_number: 1, per_page: 100 }],
+    ]);
+  });
+
+  await t.test('viewRun searches every attempt for a numeric job ID but only the latest for names', async () => {
+    const calls = [];
+    const octokit = makeOctokit(calls);
+    await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: '2' });
+    await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: 'Unit' });
+    await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9 });
+    const filters = calls.filter((c) => c[0] === 'jobs').map((c) => c[1].filter);
+    assert.deepStrictEqual(filters, ['all', 'latest', 'latest']);
   });
 
   await t.test('cleanLogLine strips the BOM, ANSI codes, CR, and timestamps unless asked to keep them', () => {

@@ -154,7 +154,8 @@ export function parseRunArgs(args = []) {
     }
   }
 
-  if (workflow && !branchExplicit) {
+  // Another repository has no relationship to the local branch, so list all of its branches
+  if ((workflow || repo) && !branchExplicit) {
     branchTarget = 'all';
   }
   const parsed = { branchTarget, limit, status };
@@ -194,7 +195,7 @@ export function printHelp() {
 
 Arguments:
   branch                       Target branch (e.g. 'main', 'all', 'current') (default: 'current',
-                               or 'all' when --workflow is given)
+                               or 'all' when --workflow or --repo is given)
   limit                        Maximum number of runs to list (default: 10)
 
 Options:

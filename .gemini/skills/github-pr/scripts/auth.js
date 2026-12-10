@@ -237,11 +237,40 @@ export async function getCurrentBranch() {
 }
 
 /**
- * Resolves the owner of the current head repository (from origin remote).
+ * Reads a git config value, returning '' when it is unset or git fails.
+ * @param {string} key - Config key, e.g. 'remote.pushDefault'
  * @returns {Promise<string>}
  */
-export async function getHeadOwner() {
-  for (const remote of ['origin', 'upstream']) {
+async function readGitConfig(key) {
+  try {
+    const { stdout } = await sys.execFileAsync('git', ['config', '--get', key]);
+    return stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolves the owner of the repository the branch is pushed to.
+ * Explicit push configuration wins (`branch.<branch>.pushRemote`, then `remote.pushDefault`),
+ * then the 'origin' remote (the fork the git skill pushes to), then 'upstream'.
+ * `branch.<branch>.remote` is deliberately not used: a branch created from `upstream/main`
+ * tracks upstream even though it is pushed to the fork.
+ * @param {string} [branch] - Local branch name; enables the per-branch pushRemote lookup
+ * @returns {Promise<string>}
+ */
+export async function getHeadOwner(branch) {
+  const remotes = [];
+  if (branch) {
+    remotes.push(await readGitConfig(`branch.${branch}.pushRemote`));
+  }
+  remotes.push(await readGitConfig('remote.pushDefault'), 'origin', 'upstream');
+  const tried = new Set();
+  for (const remote of remotes) {
+    if (!remote || tried.has(remote)) {
+      continue;
+    }
+    tried.add(remote);
     try {
       const { stdout } = await sys.execFileAsync('git', ['remote', 'get-url', remote]);
       const url = stdout.trim().replace(/\.git$/, '');
@@ -283,7 +312,7 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
     const octokit = octokitInstance || (await getOctokit());
     target = target || (await getRepoDetails());
     const { owner, repo } = target;
-    headOwner = headOwner || (await getHeadOwner());
+    headOwner = headOwner || (await getHeadOwner(branch));
 
     const matches = (p) => {
       if (p.head?.ref !== branch) {
@@ -477,6 +506,20 @@ Environment Variables:
 `);
 }
 
+/**
+ * Runs a PR lookup for the diagnostic output, turning a failure into a message instead of an exit.
+ * @param {() => Promise<number|null>} lookup - Resolves the current PR number
+ * @returns {Promise<string>} '#<n>', 'None detected', or 'Lookup failed (<reason>)'
+ */
+export async function describePrLookup(lookup) {
+  try {
+    const prNumber = await lookup();
+    return prNumber ? `#${prNumber}` : 'None detected';
+  } catch (err) {
+    return `Lookup failed (${err?.message || err})`;
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) {
@@ -488,10 +531,11 @@ async function main() {
     const { owner, repo } = await getRepoDetails();
     const branch = await getCurrentBranch();
     const token = await getAuthToken();
-    const prNumber = await getCurrentPRNumber();
+    // The diagnostic should still print the repository and token status when the PR lookup fails
+    const prLine = await describePrLookup(() => getCurrentPRNumber());
     console.log(`Repository: ${owner}/${repo}`);
     console.log(`Branch:     ${branch || '(detached/unknown)'}`);
-    console.log(`PR Number:  ${prNumber ? `#${prNumber}` : 'None detected'}`);
+    console.log(`PR Number:  ${prLine}`);
     console.log(`Auth Token: ${token ? 'Detected' : 'Not found'}`);
   } catch (err) {
     console.error(`❌ ${err.message}`);

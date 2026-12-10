@@ -592,6 +592,98 @@ test('code-validation skill - execution integration', async (t) => {
     }
   });
 
+  await t.test('runLint fallbacks report failures clearly', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-lint-fallback-fail-'));
+    const noMake = { success: false, code: 2, stdout: '', stderr: "make: *** No rule to make target 'x'." };
+    const enoent = (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    // Builds a runner where `make` reports a missing target and `overrides[cmd]` decides other results.
+    const runnerWith = (overrides) => async (cmd, args) => {
+      if (cmd === 'make') {
+        return noMake;
+      }
+      if (overrides[cmd]) {
+        return overrides[cmd](cmd, args);
+      }
+      return { success: true, code: 0, stdout: '', stderr: '' };
+    };
+    const run = (mode, overrides) => runLint({ mode, cwd: dir, stdio: 'pipe', commandRunner: runnerWith(overrides) });
+    try {
+      await fs.writeFile(path.join(dir, 'a.sh'), '#!/bin/sh\n');
+      const listed = () => ({ success: true, code: 0, stdout: 'a.sh\0', stderr: '' });
+
+      // shellcheck not installed: exit 127 with an actionable message, keeping the fallback note
+      const missingSc = await run('shellcheck', { git: listed, shellcheck: enoent });
+      assert.strictEqual(missingSc.success, false);
+      assert.strictEqual(missingSc.code, 127);
+      assert.match(missingSc.stderr, /'shellcheck' is not installed or not on PATH/);
+      assert.doesNotMatch(missingSc.stderr, /ENOENT/);
+      assert.match(missingSc.stdout, /lint-shellcheck' not found/);
+
+      // git ls-files failure
+      const gitFail = await run('shellcheck', {
+        git: () => ({ success: false, code: 128, stdout: '', stderr: 'fatal: not a git repository' }),
+      });
+      assert.strictEqual(gitFail.success, false);
+      assert.strictEqual(gitFail.code, 128);
+      assert.match(gitFail.stderr, /Could not list tracked shell scripts with git: fatal: not a git repository/);
+
+      // git not installed
+      const gitMissing = await run('shellcheck', { git: enoent });
+      assert.strictEqual(gitMissing.code, 127);
+      assert.match(gitMissing.stderr, /'git' is not installed/);
+
+      // No tracked shell scripts: success without running shellcheck
+      let scRan = false;
+      const none = await run('shellcheck', {
+        git: () => ({ success: true, code: 0, stdout: '', stderr: '' }),
+        shellcheck: () => {
+          scRan = true;
+          return { success: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.strictEqual(none.success, true);
+      assert.match(none.stdout, /No tracked shell scripts found/);
+      assert.strictEqual(scRan, false);
+
+      // tests mode without test/go.mod is skipped
+      const skipped = await run('tests', {});
+      assert.strictEqual(skipped.success, true);
+      assert.match(skipped.stdout, /Skipping tests lint: no make target 'lint-tests' and no test\/go\.mod/);
+
+      await fs.mkdir(path.join(dir, 'test'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'test', 'go.mod'), 'module test\n');
+
+      // gofmt failure (not a formatting finding)
+      const fmtFail = await run('tests', {
+        gofmt: () => ({ success: false, code: 2, stdout: '', stderr: 'x.go:1:1: expected package' }),
+      });
+      assert.strictEqual(fmtFail.success, false);
+      assert.strictEqual(fmtFail.code, 2);
+      assert.match(fmtFail.stderr, /gofmt failed in test\/: x\.go:1:1: expected package/);
+
+      // golangci-lint not installed: its 127 takes precedence and gofmt still runs
+      let gofmtRan = false;
+      const lintMissing = await run('tests', {
+        'golangci-lint': enoent,
+        gofmt: () => {
+          gofmtRan = true;
+          return { success: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.strictEqual(lintMissing.success, false);
+      assert.strictEqual(lintMissing.code, 127);
+      assert.match(lintMissing.stderr, /'golangci-lint' is not installed/);
+      assert.strictEqual(gofmtRan, true);
+
+      // gofmt not installed
+      const gofmtMissing = await run('tests', { gofmt: enoent });
+      assert.strictEqual(gofmtMissing.code, 127);
+      assert.match(gofmtMissing.stderr, /'gofmt' is not installed/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('runLint mode all executes make lint', async () => {
     const executed = [];
     const mockRunner = async (cmd, args) => {
@@ -1388,6 +1480,37 @@ test('code-validation skill - downstream layout support', async (t) => {
     const { runner } = makeTargetRunner(['testacc']);
     assert.strictEqual(await makeTargetExists('testacc', { cwd: '/x', commandRunner: runner }), true);
     assert.strictEqual(await makeTargetExists('acc', { cwd: '/x', commandRunner: runner }), false);
+  });
+
+  await t.test('makeTargetExists reports false when make is not installed', async () => {
+    const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    assert.strictEqual(await makeTargetExists('lint-shellcheck', { cwd: '/x', commandRunner: missingMake }), false);
+    // An unrelated make failure (e.g. a recipe error under -n) still means the target exists
+    const recipeError = async () => ({ success: false, code: 2, stdout: '', stderr: 'make: *** [x] Error 1' });
+    assert.strictEqual(await makeTargetExists('lint-shellcheck', { cwd: '/x', commandRunner: recipeError }), true);
+  });
+
+  await t.test('runLint shellcheck falls back to shellcheck when make is not installed', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-no-make-'));
+    try {
+      await fs.writeFile(path.join(dir, 'a.sh'), '#!/bin/sh\n');
+      const executed = [];
+      const runner = async (cmd) => {
+        executed.push(cmd);
+        if (cmd === 'make') {
+          return { success: false, code: 1, stdout: '', stderr: 'spawn make ENOENT' };
+        }
+        if (cmd === 'git') {
+          return { success: true, code: 0, stdout: 'a.sh\0', stderr: '' };
+        }
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+      const res = await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, true);
+      assert.deepStrictEqual(executed, ['make', 'git', 'shellcheck']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('makeTargetExists works against a real makefile', async () => {

@@ -143,10 +143,10 @@ export function parseRunId(value) {
 /**
  * Parses a workflow run reference: a run ID (`12345`, `#12345`) or a run URL
  * such as `https://github.com/<owner>/<repo>/actions/runs/<id>[/job/<jobId>]`
- * (an `/attempts/<n>` suffix is ignored). A URL also yields the owner, repo,
- * and optional job ID.
+ * or `.../runs/<id>/attempts/<n>`. A URL also yields the owner, repo, and
+ * optional job ID and attempt number.
  * @param {string|number} value
- * @returns {{runId: number, owner?: string, repo?: string, jobId?: number}|null}
+ * @returns {{runId: number, owner?: string, repo?: string, jobId?: number, attempt?: number}|null}
  */
 export function parseRunRef(value) {
   const runId = parseRunId(value);
@@ -159,7 +159,7 @@ export function parseRunRef(value) {
   const match = value
     .trim()
     .match(
-      /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/actions\/runs\/(\d+)(?:\/job\/(\d+))?(?:\/attempts\/\d+)?\/?(?:[?#].*)?$/,
+      /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/actions\/runs\/(\d+)(?:\/job\/(\d+))?(?:\/attempts\/(\d+))?\/?(?:[?#].*)?$/,
     );
   if (!match) {
     return null;
@@ -170,6 +170,12 @@ export function parseRunRef(value) {
   }
   if (match[4]) {
     ref.jobId = parseRunId(match[4]);
+  }
+  if (match[5]) {
+    ref.attempt = parseRunId(match[5]);
+    if (ref.attempt === null) {
+      return null;
+    }
   }
   return ref;
 }

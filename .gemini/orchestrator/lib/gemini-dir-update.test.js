@@ -301,7 +301,21 @@ test('gemini-dir-update unit tests', async (t) => {
         assert.strictEqual(await pathExists(path.join(targetDir, rel)), true);
       }
       assert.ok(logs.some((m) => m.includes('Skipping possibly user-owned path: agent-scripts')));
-      assert.ok(cleaned.includes('package.json:scripts.test'));
+      // compile-docs.js was kept, so the test script that runs it must not be rewritten
+      assert.ok(!cleaned.includes('package.json:scripts.test'));
+      assert.ok(logs.some((m) => m.includes('Keeping compile-docs.js in root package.json test script')));
+      assert.strictEqual(
+        JSON.parse(await fs.readFile(path.join(targetDir, 'package.json'), 'utf8')).scripts.test,
+        'node compile-docs.js && node --test',
+      );
+
+      // Once compile-docs.js is gone, the dangling reference is stripped
+      await fs.rm(path.join(targetDir, 'compile-docs.js'));
+      const cleanedAfterRemoval = await cleanObsoleteFiles(targetDir, {
+        log: () => {},
+        managed: new Set(),
+      });
+      assert.ok(cleanedAfterRemoval.includes('package.json:scripts.test'));
 
       // Without a manifest nothing is deleted
       const noManifestSkipped = [];

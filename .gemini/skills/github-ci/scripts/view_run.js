@@ -304,7 +304,7 @@ export function parseViewRunArgs(args = []) {
  * conflicts with the repository in a run URL.
  * @param {string} runRef
  * @param {string} [repoOverride]
- * @returns {{runId: number, repoSpec?: string, jobId?: number}}
+ * @returns {{runId: number, repoSpec?: string, jobId?: number, attempt?: number}}
  */
 export function resolveRunTarget(runRef, repoOverride) {
   const ref = parseRunRef(runRef);
@@ -326,6 +326,9 @@ export function resolveRunTarget(runRef, repoOverride) {
   if (ref.jobId) {
     target.jobId = ref.jobId;
   }
+  if (ref.attempt) {
+    target.attempt = ref.attempt;
+  }
   return target;
 }
 
@@ -346,6 +349,7 @@ export function resolveRunTarget(runRef, repoOverride) {
  * @param {number} [params.context]
  * @param {number} [params.limit]
  * @param {boolean} [params.timestamps]
+ * @param {number} [params.attempt] - Show this run attempt instead of the latest one
  * @returns {Promise<{run: object, jobs: Array<object>, totalJobs: number, logs?: Array<object>}>}
  */
 export async function viewRun({
@@ -362,20 +366,34 @@ export async function viewRun({
   context = 0,
   limit = DEFAULT_LOG_LIMIT,
   timestamps = false,
+  attempt,
 }) {
   // Validate the pattern before any API call.
   const matcher = grep !== undefined ? buildLogMatcher(grep, { fixed: fixedStrings, ignoreCase }) : null;
 
-  const { data: run } = await octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+  let run;
+  let jobsEndpoint;
+  let jobsParams;
+  if (attempt) {
+    ({ data: run } = await octokit.rest.actions.getWorkflowRunAttempt({
+      owner,
+      repo,
+      run_id: runId,
+      attempt_number: attempt,
+    }));
+    jobsEndpoint = octokit.rest.actions.listJobsForWorkflowRunAttempt;
+    jobsParams = { owner, repo, run_id: runId, attempt_number: attempt, per_page: 100 };
+  } else {
+    ({ data: run } = await octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: runId }));
+    jobsEndpoint = octokit.rest.actions.listJobsForWorkflowRun;
+    // A numeric job ID may belong to an earlier attempt (e.g. a job URL from before a re-run),
+    // so search every attempt for it; names match only the latest attempt's jobs.
+    const byJobId = job !== undefined && /^\d+$/.test(String(job).trim());
+    jobsParams = { owner, repo, run_id: runId, per_page: 100, filter: byJobId ? 'all' : 'latest' };
+  }
   const allJobs = octokit.paginate
-    ? await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
-        owner,
-        repo,
-        run_id: runId,
-        per_page: 100,
-      })
-    : (await octokit.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, per_page: 100 })).data.jobs ||
-      [];
+    ? await octokit.paginate(jobsEndpoint, jobsParams)
+    : (await jobsEndpoint(jobsParams)).data.jobs || [];
   const jobs = selectJobs(allJobs, { job, failed });
   const result = { run, jobs, totalJobs: allJobs.length };
   if (!log && !matcher) {
@@ -579,7 +597,7 @@ async function main() {
   const job = opts.job ?? (target.jobId ? String(target.jobId) : undefined);
 
   try {
-    const result = await viewRun({ ...opts, octokit, owner, repo, runId: target.runId, job });
+    const result = await viewRun({ ...opts, octokit, owner, repo, runId: target.runId, job, attempt: target.attempt });
     if (opts.json) {
       console.log(JSON.stringify(toJsonResult(result), null, 2));
     } else {

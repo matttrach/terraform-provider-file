@@ -56,7 +56,7 @@ To check runs on a specific branch or across all branches, pass them as argument
 node ./scripts/list_runs.js [branch_name_or_all_or_current] [-n limit] [--status status]
 ```
 
-To list the runs of one workflow (by name, file name, or ID; this defaults to all branches), in another repository, or as JSON:
+To list the runs of one workflow (by name, file name, or ID), in another repository, or as JSON (`-w` and `-R` default to all branches; pass a branch to narrow them):
 
 ```bash
 node ./scripts/list_runs.js -w "Release Branch Merge" -R rancher/terraform-provider-rancher2 -n 3
@@ -83,7 +83,7 @@ All run scripts reject unknown flags, options without a value, limits that are n
 
 ### 3. View a Run, Its Jobs, and Its Logs
 
-To see a run's status, jobs, and failed steps (replaces `gh run view`). The argument is a run ID or a run URL; a URL also sets the repository, and a `/job/<id>` URL selects that job:
+To see a run's status, jobs, and failed steps (replaces `gh run view`). The argument is a run ID or a run URL; a URL also sets the repository, a `/job/<id>` URL selects that job (even from an earlier attempt), and an `/attempts/<n>` URL shows that attempt instead of the latest one:
 
 ```bash
 node ./scripts/view_run.js 48398384061 -R rancher/terraform-provider-rancher2

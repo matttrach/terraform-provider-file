@@ -1858,6 +1858,9 @@ export async function runImplementationRalphLoop(options = {}) {
 
   // maxIterations regular attempts + 1 final exhaustion fallback attempt using the Pro thinking model
   const maxTotalAttempts = maxIterations + 1;
+  // State when suggestions were last accepted (or the loop started). A change made in an
+  // attempt whose validation failed still counts as evidence when a later attempt claims it.
+  let acceptedBaseline = null;
 
   while (remaining.length > 0 && innerIteration < maxTotalAttempts) {
     innerIteration++;
@@ -1891,6 +1894,7 @@ export async function runImplementationRalphLoop(options = {}) {
       planPath: resolvedPlanPath,
       stageBeforeIteration: false,
     });
+    acceptedBaseline ??= attemptStateBefore;
 
     const prompt = buildBatchSuggestionImplementationPrompt({
       remainingSuggestions: remaining,
@@ -1937,6 +1941,9 @@ export async function runImplementationRalphLoop(options = {}) {
     });
     const changeResult = detectFn(attemptStateBefore, stateAfter);
     const stateChanged = typeof changeResult === 'boolean' ? changeResult : Boolean(changeResult?.hasChanged);
+    const pendingResult = stateChanged ? true : detectFn(acceptedBaseline, stateAfter);
+    const changedSinceAccepted =
+      typeof pendingResult === 'boolean' ? pendingResult : Boolean(pendingResult?.hasChanged);
 
     // Deterministic Backpressure: validate after each suggestion
     let validationResult = sessionError
@@ -1969,13 +1976,14 @@ export async function runImplementationRalphLoop(options = {}) {
     lastValidation = validationResult;
 
     if (validationResult.success) {
-      if (attemptedIds.length > 0 && !stateChanged) {
+      if (attemptedIds.length > 0 && !changedSinceAccepted) {
         // The agent's claim alone is not evidence: without a repository change the claimed
         // suggestions stay pending so they are retried instead of silently dropped.
         logger(
           `⚠️ [Inner Loop] Implementer claimed suggestion ID(s) ${attemptedIds.join(', ')} but made no repository changes. Keeping them pending.`,
         );
       } else if (attemptedIds.length > 0) {
+        acceptedBaseline = stateAfter;
         for (const attemptedId of attemptedIds) {
           const completedIdx = remaining.findIndex((s) => s.id === attemptedId);
           if (completedIdx !== -1) {
@@ -1986,8 +1994,9 @@ export async function runImplementationRalphLoop(options = {}) {
             );
           }
         }
-      } else if (stateChanged && remaining.length > 0) {
-        // Fallback only if the repository state actually changed during this attempt and validation passed
+      } else if (changedSinceAccepted && remaining.length > 0) {
+        // Fallback only if the repository state changed since the last accepted suggestion and validation passed
+        acceptedBaseline = stateAfter;
         const removed = remaining.shift();
         implementedCount++;
         logger(
@@ -2041,6 +2050,19 @@ export async function runImplementationRalphLoop(options = {}) {
     iterations: innerIteration,
     ...(stagingError ? { stagingError } : {}),
   };
+}
+
+/**
+ * Builds the error message for a failed inner implementation loop. A staging failure is
+ * reported as such, because every suggestion may have been implemented.
+ * @param {{implementedCount: number, totalSuggestions: number, stagingError?: Error}} innerResult
+ * @returns {string}
+ */
+export function describeInnerLoopFailure(innerResult) {
+  if (innerResult?.stagingError) {
+    return `Inner implementation loop could not stage the implemented changes: ${innerResult.stagingError.message || innerResult.stagingError}`;
+  }
+  return `Inner implementation loop failed: only ${innerResult?.implementedCount ?? 0}/${innerResult?.totalSuggestions ?? 0} suggestions implemented.`;
 }
 
 export const DEFAULT_REVIEWER_INSTRUCTIONS =
@@ -2243,9 +2265,7 @@ export async function runReviewRalphLoop(options = {}) {
     });
 
     const isSuccess = Boolean(innerResult?.success);
-    const failureMsg = !isSuccess
-      ? `Inner implementation loop failed: only ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented.`
-      : null;
+    const failureMsg = !isSuccess ? describeInnerLoopFailure(innerResult) : null;
 
     return {
       agentOutput: `Inner Implementation Loop completed: ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented across ${innerResult.iterations} iteration(s).`,

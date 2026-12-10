@@ -32,24 +32,6 @@ export async function getDefaultBranches(git) {
 }
 
 /**
- * Returns the repository's default branch name from `origin/HEAD`, or from the first other remote
- * that records one, or null when unknown.
- * @param {import('simple-git').SimpleGit} git
- * @returns {Promise<string|null>}
- */
-export async function getDefaultBranch(git) {
-  try {
-    const ref = (await git.raw(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim();
-    if (ref) {
-      return ref.replace(/^origin\//, '');
-    }
-  } catch {
-    // No origin/HEAD; fall back to the other remotes below.
-  }
-  return (await getDefaultBranches(git))[0] ?? null;
-}
-
-/**
  * Returns true for branches that must not be renamed or created by rename: main, master,
  * and any remote default branch.
  * @param {string} branch

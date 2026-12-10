@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Buffer } from 'node:buffer';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
 
@@ -64,7 +65,7 @@ const NO_COMMITS_PATTERN = /does not have any commits yet|bad default revision '
  */
 
 export const DEFAULT_MATCH_CONTEXT = 3;
-/** Most diff lines printed per commit with --show-matches, so one huge commit cannot flood the output. */
+/** Most diff lines printed by one --show-matches search (across all commits), so it cannot flood the output. */
 export const MAX_MATCH_LINES = 300;
 
 /**
@@ -144,7 +145,16 @@ export function validateSearchOptions(options) {
 export function buildSearchArgs(options) {
   validateSearchOptions(options);
   const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
-  const args = ['-c', 'core.quotepath=false', 'log', '--no-color', `--max-count=${limit}`, `--format=${LOG_FORMAT}`];
+  const args = [
+    '-c',
+    'core.quotepath=false',
+    'log',
+    // log.showSignature=true would mix gpg output into the parsed records
+    '--no-show-signature',
+    '--no-color',
+    `--max-count=${limit}`,
+    `--format=${LOG_FORMAT}`,
+  ];
 
   for (const pattern of options.grep || []) {
     args.push(`--grep=${pattern}`);
@@ -239,17 +249,72 @@ export function buildLineMatcher(options) {
   return options.ignoreCase ? (text) => text.toLowerCase().includes(needle) : (text) => text.includes(needle);
 }
 
+const C_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+
+/**
+ * Decodes a git C-quoted path ("a/x\"y.txt", "a/caf\303\251") to its UTF-8 text.
+ * @param {string} quoted Path including the surrounding double quotes.
+ * @returns {string|null} Null when the value is not a well-formed quoted path.
+ */
+export function unquoteGitPath(quoted) {
+  if (quoted.length < 2 || !quoted.startsWith('"') || !quoted.endsWith('"')) {
+    return null;
+  }
+  const bytes = [];
+  const body = quoted.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf8'));
+      continue;
+    }
+    const next = body[i + 1];
+    const octal = body.slice(i + 1, i + 4);
+    if (/^[0-7]{3}$/.test(octal)) {
+      bytes.push(parseInt(octal, 8));
+      i += 3;
+    } else if (next in C_ESCAPES) {
+      bytes.push(C_ESCAPES[next]);
+      i += 1;
+    } else {
+      return null;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+/**
+ * Reads the file name from a `---`/`+++` diff line. git appends a tab to names that contain
+ * spaces and C-quotes names with special characters; a quoted name is decoded, and one that
+ * cannot be decoded keeps the `diff --git` header name.
+ * @param {string} value Text after the `--- ` or `+++ ` marker.
+ * @param {string} prefix 'a/' or 'b/'.
+ * @param {string} fallback Name from the `diff --git` header.
+ * @returns {string}
+ */
+export function diffFileName(value, prefix, fallback) {
+  let name = value.replace(/\t$/, '');
+  if (name.startsWith('"')) {
+    const decoded = unquoteGitPath(name);
+    if (decoded === null) {
+      return fallback;
+    }
+    name = decoded;
+  }
+  return name.startsWith(prefix) ? name.slice(prefix.length) : name;
+}
+
 /**
  * Extracts the changed lines that match from a unified diff, with `context` diff lines around
  * each match. Overlapping windows within a hunk are merged into one group.
  * @param {string} patch Output of `git log -p` for one commit.
  * @param {(text: string) => boolean} matcher
  * @param {number} [context]
- * @returns {{files: Array<FileMatches>, truncated: boolean}}
+ * @param {number} [budget] Lines still allowed; shared across commits so the whole search stays small.
+ * @returns {{files: Array<FileMatches>, truncated: boolean, remaining: number}}
  */
-export function extractMatches(patch, matcher, context = DEFAULT_MATCH_CONTEXT) {
+export function extractMatches(patch, matcher, context = DEFAULT_MATCH_CONTEXT, budget = MAX_MATCH_LINES) {
   const files = [];
-  let budget = MAX_MATCH_LINES;
   let truncated = false;
   let file = null;
   let hunk = null;
@@ -312,13 +377,13 @@ export function extractMatches(patch, matcher, context = DEFAULT_MATCH_CONTEXT) 
     }
     if (!hunk && raw.startsWith('+++ ')) {
       if (raw !== '+++ /dev/null') {
-        file.name = raw.slice(4).replace(/^b\//, '');
+        file.name = diffFileName(raw.slice(4), 'b/', file.name);
       }
       continue;
     }
     if (!hunk && raw.startsWith('--- ')) {
       if (raw !== '--- /dev/null') {
-        file.name = raw.slice(4).replace(/^a\//, '');
+        file.name = diffFileName(raw.slice(4), 'a/', file.name);
       }
       continue;
     }
@@ -347,7 +412,7 @@ export function extractMatches(patch, matcher, context = DEFAULT_MATCH_CONTEXT) 
     }
   }
   flushFile();
-  return { files, truncated };
+  return { files, truncated, remaining: budget };
 }
 
 /**
@@ -361,6 +426,8 @@ export function parseSearchOutput(raw, includeFiles = false, matchOptions = null
   if (!raw) {
     return [];
   }
+  // One budget for the whole search, so many matching commits cannot flood the output
+  let budget = MAX_MATCH_LINES;
   return raw
     .split(RECORD_SEP)
     .filter((record) => record.trim())
@@ -383,7 +450,13 @@ export function parseSearchOutput(raw, includeFiles = false, matchOptions = null
           .filter(Boolean);
       }
       if (matchOptions) {
-        const { files, truncated } = extractMatches(rest, matchOptions.matcher, matchOptions.context);
+        const { files, truncated, remaining } = extractMatches(
+          rest,
+          matchOptions.matcher,
+          matchOptions.context,
+          budget,
+        );
+        budget = remaining;
         commit.matches = files;
         if (truncated) {
           commit.matchesTruncated = true;
@@ -614,7 +687,9 @@ export function formatSearchResults(commits, options) {
     if (c.matches) {
       lines.push(...formatMatches(c.matches));
       if (c.matchesTruncated) {
-        lines.push(`    (Matching lines cut at ${MAX_MATCH_LINES}. Narrow with -- <path> or lower -C.)`);
+        lines.push(
+          `    (Matching lines cut at ${MAX_MATCH_LINES} for the whole search. Narrow with -- <path>, -n, or lower -C.)`,
+        );
       }
     }
   }

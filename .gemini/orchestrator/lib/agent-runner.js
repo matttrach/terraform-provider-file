@@ -547,9 +547,11 @@ export function toolExecutionTimeoutError(timeoutMs, cause) {
  * timer would abort a long `make testacc`. This watchdog counts tool calls in flight and, while
  * any are in flight, arms the separate (longer) `toolTimeoutMs` instead of `idleTimeoutMs`.
  *
- * A tool call is considered complete when `onToolCompleted()` is called (session tool hooks), when
- * a `tool_call_result`/`tool_call_response` chunk arrives, or when the next model response starts
- * producing content after a `finished` chunk (which implies the SDK already ran the tools).
+ * With the installed SDK, a tool call is considered complete when the next model response starts
+ * (a `tool_call_request`, `content`, or `thought` chunk after a `finished` chunk), which implies
+ * the SDK already ran the tools. The SDK does not currently yield tool result chunks or call a
+ * tool-completed hook; `onToolCompleted()` and `tool_call_result`/`tool_call_response` handling
+ * are kept so a caller or SDK version that provides those signals ends the tool window sooner.
  * Missing completion signals only keep the longer timeout armed; they never cause an early abort.
  */
 export class StreamIdleWatchdog {
@@ -642,7 +644,7 @@ export class StreamIdleWatchdog {
     this.#arm();
   }
 
-  /** Records that one tool call finished executing (from session tool hooks). */
+  /** Records that one tool call finished executing. No caller in this repository invokes it yet. */
   onToolCompleted() {
     this.#inFlight = Math.max(0, this.#inFlight - 1);
     this.#arm();

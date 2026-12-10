@@ -11,6 +11,7 @@ import {
   buildLineMatcher,
   buildSearchArgs,
   DEFAULT_SEARCH_LIMIT,
+  diffFileName,
   extractMatches,
   formatMatches,
   formatSearchResults,
@@ -18,6 +19,7 @@ import {
   parseSearchArgs,
   parseSearchOutput,
   searchCommits,
+  unquoteGitPath,
   validateSearchOptions,
 } from '../scripts/search_commits.js';
 
@@ -171,9 +173,16 @@ test('git skill - buildSearchArgs', async (t) => {
       paths: ['-p'],
       limit: 3,
     });
-    assert.deepStrictEqual(args.slice(0, 5), ['-c', 'core.quotepath=false', 'log', '--no-color', '--max-count=3']);
-    assert.ok(args[5].startsWith('--format='));
-    assert.deepStrictEqual(args.slice(6), [
+    assert.deepStrictEqual(args.slice(0, 6), [
+      '-c',
+      'core.quotepath=false',
+      'log',
+      '--no-show-signature',
+      '--no-color',
+      '--max-count=3',
+    ]);
+    assert.ok(args[6].startsWith('--format='));
+    assert.deepStrictEqual(args.slice(7), [
       '--grep=-x',
       '--author=-a',
       '--since=1 week ago',
@@ -416,6 +425,67 @@ test('git skill - search_commits --show-matches', async (t) => {
       files[0].groups.reduce((n, g) => n + g.length, 0),
       MAX_MATCH_LINES,
     );
+  });
+
+  await t.test('parseSearchOutput shares one match budget across every commit', () => {
+    const F = '\x1f';
+    const R = '\x1e';
+    const commitPatch = (name, count) => {
+      const body = Array.from({ length: count }, (_, i) => `+needle ${i}`);
+      return [
+        '',
+        `diff --git a/${name} b/${name}`,
+        '--- /dev/null',
+        `+++ b/${name}`,
+        `@@ -0,0 +1,${count} @@`,
+        ...body,
+      ].join('\n');
+    };
+    const record = (hash, name, count) =>
+      `${R}${hash}${F}${hash.slice(0, 7)}${F}A${F}a@x${F}2026-01-01T00:00:00+00:00${F}s${F}${F}${commitPatch(name, count)}\n`;
+    const raw =
+      record('aaaa1111', 'one.txt', 200) + record('bbbb2222', 'two.txt', 200) + record('cccc3333', 'three.txt', 5);
+    const commits = parseSearchOutput(raw, false, { matcher: (s) => s.includes('needle'), context: 0 });
+    const count = (c) => c.matches.reduce((n, f) => n + f.groups.reduce((m, g) => m + g.length, 0), 0);
+    assert.deepStrictEqual(commits.map(count), [200, MAX_MATCH_LINES - 200, 0]);
+    assert.deepStrictEqual(
+      commits.map((c) => c.matchesTruncated === true),
+      [false, true, true],
+    );
+    const { remaining } = extractMatches(commitPatch('x', 10), (s) => s.includes('needle'), 0, 25);
+    assert.strictEqual(remaining, 15);
+    const formatted = formatSearchResults(commits, { pickaxe: 'needle', showMatches: true });
+    assert.match(formatted, /cut at 300 for the whole search/);
+  });
+
+  await t.test('diffFileName handles tab-terminated and C-quoted names', () => {
+    assert.strictEqual(diffFileName('b/my file.txt\t', 'b/', 'fallback'), 'my file.txt');
+    assert.strictEqual(diffFileName('a/plain.txt', 'a/', 'fallback'), 'plain.txt');
+    assert.strictEqual(diffFileName('"b/a\\"q.txt"', 'b/', 'fallback'), 'a"q.txt');
+    assert.strictEqual(diffFileName('"b/caf\\303\\251\\ttab"', 'b/', 'fallback'), 'café\ttab');
+    assert.strictEqual(diffFileName('"b/bad\\q"', 'b/', 'fallback'), 'fallback');
+    assert.strictEqual(unquoteGitPath('"a\\\\b"'), 'a\\b');
+    assert.strictEqual(unquoteGitPath('not quoted'), null);
+  });
+
+  await t.test('real repository: names with spaces and quotes keep their real names', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'my file.txt', 'needle one\n', 'feat: spaced');
+      await commitFile(dir, 'a"q.txt', 'needle two\n', 'feat: quoted');
+      // log.showSignature would print gpg output into the log; --no-show-signature keeps parsing intact.
+      runGit(dir, 'config', 'log.showSignature', 'true');
+      const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'needle', showMatches: true, context: 0 });
+      assert.deepStrictEqual(
+        commits.map((c) => [c.subject, c.matches.map((m) => m.file)]),
+        [
+          ['feat: quoted', ['a"q.txt']],
+          ['feat: spaced', ['my file.txt']],
+        ],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('buildLineMatcher: literal for -S, regex with POSIX classes for -G, -i for both', () => {

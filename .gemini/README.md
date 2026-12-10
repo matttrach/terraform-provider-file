@@ -59,7 +59,7 @@ Optional targets (`test.js` falls back automatically when they are missing; see 
 ### C2: Tooling & Environment Contract
 
 - `.dev/flake.nix` & `.dev/flake.lock`: Must supply `nodejs_24`, `gemini-cli`, `gh`, `git`, `make`, and repository-specific toolchains.
-- `.envrc`: Must delegate to `.dev/envrc.sh`. The dev shell exports `GEMINI_SYSTEM_MD=.gemini/system.md`, set in `.dev/variables.sh`. A `.gemini/.env` file is optional, local only, and gitignored.
+- `.envrc`: Must delegate to `.dev/envrc.sh`. The dev shell exports `GEMINI_SYSTEM_MD=.gemini/system.md`, set in `.dev/variables.sh`. Without the dev shell, export `GEMINI_SYSTEM_MD=.gemini/system.md` yourself before starting Gemini CLI, or the project system prompt is not loaded. A `.gemini/.env` file is optional, local only, and gitignored.
 - Personal Authentication: Place personal Gemini authentication variables in `~/.config/gemini/default` or `.dev/rc.local.sh`, which are automatically sourced by `.dev/rc.sh`.
 
 ### C3: Git and Plan Management Contract
@@ -91,7 +91,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 ## 5. Execution Reference
 
-> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the `npm run update` and `./gemini-dir-update.js` wrappers) are for developers to run from a terminal. The `block-restricted-commands` hook denies agent commands that touch `.gemini/orchestrator/` or `.gemini/hooks/`. Agents should ask the developer to run these rather than try to get around the hook.
+> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the `npm run update` and `./gemini-dir-update.js` wrappers) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook denies agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/`; it does not block the `npm run update` wrapper, and a broad glob or search over the repository is not filtered. Agents should ask the developer to run these commands rather than try to get around the hook.
 
 ### Starting the Developer Orchestrator
 

@@ -619,8 +619,8 @@ test('runAgentSession maxTurns override integration', async (t) => {
           yield { type: 'tool_call_request', value: { name: 'read_file', args: {}, callId: 'c1' } };
           yield { type: 'finished' };
           // Longer than streamIdleTimeoutMs but shorter than toolTimeoutMs, like a slow `make testacc`.
+          // Like the real SDK, no tool_call_result chunk is yielded: the next response ends the tool window.
           await new Promise((resolve) => setTimeout(resolve, 120));
-          yield { type: 'tool_call_result', callId: 'c1', value: { output: 'ok' } };
           yield { type: 'content', value: 'Done' };
         });
       };

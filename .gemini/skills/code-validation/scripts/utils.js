@@ -76,7 +76,8 @@ export function isMainModule(metaUrl, argv1 = process.argv[1]) {
  * Reports whether the makefile in `cwd` defines `target`.
  * Uses a dry run (`make -n`), which prints recipes instead of running them, except recipe lines
  * that reference `$(MAKE)` or start with `+`: make runs those even under `-n` (a recursive
- * `$(MAKE)` inherits `-n`). A missing makefile or rule reports false.
+ * `$(MAKE)` inherits `-n`). A missing makefile or rule reports false, as does a missing `make`
+ * executable, so callers use their direct-tool fallback.
  * @param {string} target - Make target name
  * @param {object} [options]
  * @param {string} [options.cwd] - Directory containing the makefile
@@ -89,7 +90,9 @@ export async function makeTargetExists(target, { cwd, commandRunner = runCommand
     return true;
   }
   const output = `${res.stderr || ''}\n${res.stdout || ''}`;
-  return !/No rule to make target|No targets specified and no makefile found|No such file or directory/.test(output);
+  return !/No rule to make target|No targets specified and no makefile found|No such file or directory|spawn \S*make ENOENT/.test(
+    output,
+  );
 }
 
 /**

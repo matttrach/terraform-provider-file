@@ -84,7 +84,7 @@ Lists recent workflow runs. Replaces 'gh run list'.
 
 Arguments:
   branch                       Target branch (e.g. 'main', 'all', 'current') (default: 'current',
-                               or 'all' when --workflow is given)
+                               or 'all' when --workflow or --repo is given)
   limit                        Maximum number of runs to list (default: 10)
 
 Options:

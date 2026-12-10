@@ -44,47 +44,57 @@ export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outp
   if (runId === null) {
     throw new Error(`Invalid workflow run ID: '${rawRunId}'`);
   }
+  let createdDir = null;
   if (outputDir) {
     await fs.mkdir(outputDir, { recursive: true });
   } else {
     outputDir = await fs.mkdtemp(defaultOutputPrefix(runId));
+    createdDir = outputDir;
   }
 
-  // List all jobs for the workflow run across all pages
-  const jobs = octokit.paginate
-    ? await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
-        owner,
-        repo,
-        run_id: runId,
-        per_page: 100,
-      })
-    : (
-        await octokit.rest.actions.listJobsForWorkflowRun({
+  try {
+    // List all jobs for the workflow run across all pages
+    const jobs = octokit.paginate
+      ? await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, {
           owner,
           repo,
           run_id: runId,
+          per_page: 100,
         })
-      ).data.jobs || [];
+      : (
+          await octokit.rest.actions.listJobsForWorkflowRun({
+            owner,
+            repo,
+            run_id: runId,
+          })
+        ).data.jobs || [];
 
-  const targetJobs = failedOnly ? jobs.filter(isFailedJob) : jobs;
+    const targetJobs = failedOnly ? jobs.filter(isFailedJob) : jobs;
 
-  let savedCount = 0;
-  const skipped = [];
+    let savedCount = 0;
+    const skipped = [];
 
-  for (const job of targetJobs) {
-    // fetchJobLog returns null only when the log is not (yet) available; auth
-    // and other errors propagate so a bad token is never reported as success.
-    const logText = await fetchJobLog({ octokit, owner, repo, jobId: job.id });
-    if (logText === null) {
-      skipped.push(job.id);
-      continue;
+    for (const job of targetJobs) {
+      // fetchJobLog returns null only when the log is not (yet) available; auth
+      // and other errors propagate so a bad token is never reported as success.
+      const logText = await fetchJobLog({ octokit, owner, repo, jobId: job.id });
+      if (logText === null) {
+        skipped.push(job.id);
+        continue;
+      }
+      const filePath = path.join(outputDir, `job-${job.id}-${safeJobFileName(job)}.log`);
+      await fs.writeFile(filePath, logText, 'utf8');
+      savedCount++;
     }
-    const filePath = path.join(outputDir, `job-${job.id}-${safeJobFileName(job)}.log`);
-    await fs.writeFile(filePath, logText, 'utf8');
-    savedCount++;
-  }
 
-  return { outputDir, jobsCount: savedCount, skippedJobIds: skipped };
+    return { outputDir, jobsCount: savedCount, skippedJobIds: skipped };
+  } catch (err) {
+    // Do not leave a half-filled temp directory behind when this call created it
+    if (createdDir) {
+      await fs.rm(createdDir, { recursive: true, force: true });
+    }
+    throw err;
+  }
 }
 
 /**

@@ -25,6 +25,7 @@ import { isMainModule } from './is-main-module.js';
  * @property {string|null} branch Current branch, or null on a detached HEAD.
  * @property {string|null} commit HEAD commit, or null before the first commit.
  * @property {string|null} upstream Upstream branch, if one is configured.
+ * @property {boolean} upstreamGone True when the upstream is configured but its remote branch no longer exists.
  * @property {number} ahead Commits on HEAD that are not on the upstream.
  * @property {number} behind Commits on the upstream that are not on HEAD.
  * @property {Array<StatusEntry>} staged
@@ -67,6 +68,7 @@ export function parsePorcelainV2(raw) {
     clean: true,
   };
   const records = (raw || '').split('\0');
+  let sawAheadBehind = false;
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
     if (!record) {
@@ -82,6 +84,7 @@ export function parsePorcelainV2(raw) {
       } else if (key === 'branch.upstream') {
         status.upstream = value;
       } else if (key === 'branch.ab') {
+        sawAheadBehind = true;
         const match = value.match(/^\+(\d+) -(\d+)$/);
         if (match) {
           status.ahead = Number(match[1]);
@@ -121,6 +124,8 @@ export function parsePorcelainV2(raw) {
       }
     }
   }
+  // git prints branch.upstream without branch.ab when the upstream ref no longer exists
+  status.upstreamGone = Boolean(status.upstream) && !sawAheadBehind;
   status.clean =
     status.staged.length === 0 &&
     status.unstaged.length === 0 &&
@@ -243,7 +248,9 @@ export function formatStatus(status) {
   if (!status.commit) {
     lines.push('No commits yet.');
   }
-  if (status.upstream) {
+  if (status.upstreamGone) {
+    lines.push(`Upstream: ${status.upstream} (gone; the remote branch was deleted)`);
+  } else if (status.upstream) {
     let relation = 'up to date';
     if (status.ahead || status.behind) {
       relation = `ahead ${status.ahead}, behind ${status.behind}`;

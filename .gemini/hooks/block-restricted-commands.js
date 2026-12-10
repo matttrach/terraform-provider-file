@@ -19,7 +19,7 @@ import {
   EXEC_ENV_VARS,
   PAGER_VARS,
   SAFE_PAGER_VALUE,
-  ASSIGNING_BUILTINS,
+  VAR_SETTING_BUILTINS,
   SAFE_GIT_CONFIG_KEY,
   GIT_PAGER_CONFIG_KEY,
   GIT_GLOBAL_OPTIONS_WITH_ARG,
@@ -177,21 +177,75 @@ function denyMarker() {
 }
 
 /**
+ * Matches a shell assignment word: `NAME=value`, `NAME+=value`, or `NAME[index]=value`
+ * (index 0 of an array is the scalar value, so `GIT_SSH_COMMAND[0]=x` sets the variable).
+ */
+const ASSIGNMENT_WORD = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?(\+?)=([\s\S]*)$/;
+
+/** Returns true for a variable whose value is executed as a command. */
+function isExecEnvName(name) {
+  return EXEC_ENV_VARS.has(name) || name.startsWith('GIT_CONFIG_');
+}
+
+/**
  * Returns true for an assignment token (`NAME=value`) that sets a variable whose value
  * is executed as a command (GIT_SSH_COMMAND, PAGER, LD_PRELOAD, GIT_CONFIG_*, ...).
  * Pager variables are allowed when set to a plain pager such as `cat` or `less -R`.
  */
 function isUnsafeEnvAssignment(token) {
-  const match = token.match(/^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/);
+  const match = token.match(ASSIGNMENT_WORD);
   if (!match) {
     return false;
   }
-  const [, name, rawValue] = match;
-  if (!EXEC_ENV_VARS.has(name) && !name.startsWith('GIT_CONFIG_')) {
+  const [, name, append, rawValue] = match;
+  if (!isExecEnvName(name)) {
     return false;
   }
   const value = rawValue.replace(/^["']|["']$/g, '').trim();
-  return !(PAGER_VARS.has(name) && SAFE_PAGER_VALUE.test(value));
+  // Appending can turn a plain pager into a command, so only a plain assignment is allowed.
+  return !(PAGER_VARS.has(name) && !append && SAFE_PAGER_VALUE.test(value));
+}
+
+/**
+ * Returns true for an assignment that sets a command-executing variable, or whose value
+ * names one (a nameref target such as `ref=GIT_SSH_COMMAND` after `declare -n ref`).
+ */
+function isUnsafeAssignmentWord(token) {
+  const match = token.match(ASSIGNMENT_WORD);
+  return Boolean(match) && (isUnsafeEnvAssignment(token) || isExecEnvName(match[3].replace(/^["']|["']$/g, '')));
+}
+
+/**
+ * Returns true when a builtin that sets variables from its arguments would set or alias
+ * a command-executing variable without a visible `NAME=value` check: `export GIT_SSH_COMMAND`
+ * after `read`/`printf -v` filled it, `declare -n ref=GIT_SSH_COMMAND`, `read EDITOR`,
+ * `printf -v PAGER ...`, `let GIT_CONFIG_COUNT=1`.
+ */
+function setsExecEnvVariable(baseName, args) {
+  if (!VAR_SETTING_BUILTINS.has(baseName)) {
+    return false;
+  }
+  if (baseName === 'printf') {
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === '-v') {
+        return isExecEnvName((args[i + 1] ?? '').replace(/\[.*$/, ''));
+      }
+      if (/^-v./.test(arg)) {
+        return isExecEnvName(arg.slice(2).replace(/\[.*$/, ''));
+      }
+      if (arg === '--' || !arg.startsWith('-')) {
+        return false;
+      }
+    }
+    return false;
+  }
+  return args.some((arg) => {
+    if (ASSIGNMENT_WORD.test(arg)) {
+      return isUnsafeAssignmentWord(arg);
+    }
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(arg) && isExecEnvName(arg);
+  });
 }
 
 /**
@@ -216,8 +270,56 @@ function isUnsafeGitConfigPair(pair) {
 const FUNCTION_DEFINITION = /^\s*[A-Za-z_][\w-]*\s*\(\s*\)/;
 
 /**
+ * Returns true when an awk program pipes to or from a command (`print | "sh"`,
+ * `"date" | getline`, `print | cmd`, gawk `|&`). A `|` inside a string, inside a regex
+ * literal (`/a|b/`), or as part of `||` is not a pipe. A `/` starts a regex literal only
+ * where an operand is expected, so `1/2 | c / 3` is still read as a pipe.
+ */
+function awkProgramHasPipe(program) {
+  let prev = '';
+  for (let i = 0; i < program.length; i++) {
+    const ch = program[i];
+    if (ch === '"') {
+      for (i++; i < program.length && program[i] !== '"'; i++) {
+        if (program[i] === '\\') {
+          i++;
+        }
+      }
+      prev = '"';
+      continue;
+    }
+    if (ch === '/' && (prev === '' || /[~(,{};!&|=+\-*%<>?:\n]/.test(prev))) {
+      for (i++; i < program.length && program[i] !== '/' && program[i] !== '\n'; i++) {
+        if (program[i] === '\\') {
+          i++;
+        } else if (program[i] === '[') {
+          const close = program.indexOf(']', i + 2);
+          i = close === -1 ? program.length : close;
+        }
+      }
+      prev = '/';
+      continue;
+    }
+    if (ch === '|') {
+      if (program[i + 1] === '|') {
+        i++;
+        prev = '|';
+        continue;
+      }
+      return true;
+    }
+    if (!/\s/.test(ch)) {
+      prev = ch;
+    } else if (ch === '\n') {
+      prev = '\n';
+    }
+  }
+  return false;
+}
+
+/**
  * Returns true when awk arguments can run commands: a program that calls `system()` or
- * pipes to or from a command (`|`), or a program, extension, or include loaded from a file.
+ * pipes to or from a command, or a program, extension, or include loaded from a file.
  * Field separator (-F) and variable (-v) values are skipped, so `awk -F'|'` stays allowed.
  */
 function isUnsafeAwkInvocation(args) {
@@ -233,7 +335,8 @@ function isUnsafeAwkInvocation(args) {
     if (/^-[fEil]/.test(arg) || /^--(?:file|exec|include|load)(?:=|$)/.test(arg)) {
       return true;
     }
-    if (/\bsystem\s*\(|\|/.test(arg)) {
+    // gawk `@load "ext"` and `@include "file"` load code from inside the program text.
+    if (/\bsystem\s*\(|@(?:load|include)\b/.test(arg) || awkProgramHasPipe(arg)) {
       return true;
     }
   }
@@ -469,8 +572,8 @@ function extractExecutables(tokens, depth = 0) {
 
     // Skip environment variable assignments like FOO=bar, unless the variable's value
     // would be executed as a command (e.g. GIT_SSH_COMMAND='...').
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
-      if (isUnsafeEnvAssignment(token)) {
+    if (ASSIGNMENT_WORD.test(token)) {
+      if (isUnsafeAssignmentWord(token)) {
         executables.push(denyMarker());
         return executables;
       }
@@ -483,9 +586,15 @@ function extractExecutables(tokens, depth = 0) {
       idx++;
       continue;
     }
-    // A loop header (`for f in a b`) only lists words; nothing in it is executed.
+    // A loop header (`for f in a b`) only lists words; nothing in it is executed. A body
+    // on the same statement (`for f do rm x`) starts after `do` and is analysed as usual.
     if (LOOP_HEADER_WORDS.has(token)) {
-      return executables;
+      const doIdx = tokens.indexOf('do', idx + 1);
+      if (doIdx === -1) {
+        return executables;
+      }
+      idx = doIdx + 1;
+      continue;
     }
     if (UNPARSEABLE_WORDS.has(token)) {
       executables.push(denyMarker());
@@ -517,8 +626,8 @@ function extractExecutables(tokens, depth = 0) {
       let payloadFoundInWrapper = false;
       while (idx < tokens.length) {
         const flag = tokens[idx];
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(flag)) {
-          if (isUnsafeEnvAssignment(flag)) {
+        if (ASSIGNMENT_WORD.test(flag)) {
+          if (isUnsafeAssignmentWord(flag)) {
             executables.push(denyMarker());
             return executables;
           }
@@ -736,7 +845,7 @@ function extractExecutables(tokens, depth = 0) {
     // Standard executable found
     const args = tokens.slice(idx + 1);
     // `export GIT_PAGER='...'` sets the variable for every later command in the session.
-    if (ASSIGNING_BUILTINS.has(baseName) && args.some((arg) => isUnsafeEnvAssignment(arg))) {
+    if (setsExecEnvVariable(baseName, args)) {
       executables.push(denyMarker());
       return executables;
     }
@@ -803,6 +912,90 @@ function isStatementDestructive(statement) {
   }
 }
 
+/** gh flags that never take a value, at any command level. */
+const GH_BOOLEAN_FLAGS = new Set(['-h', '--help', '--version']);
+
+/**
+ * Returns the first three positionals of a gh command line (its command path), lowercased.
+ * @param {string[]} args Arguments after `gh`.
+ * @param {boolean} cobraStyle Read it as cobra does: any `--flag` or `-f` without `=`,
+ *   other than a known boolean, takes the next word, and `--` ends the command path.
+ *   Otherwise only GH_FLAGS_CONSUMING_ARG take a value.
+ */
+function ghCommandPath(args, cobraStyle) {
+  const commandPath = [];
+  for (let i = 0; i < args.length && commandPath.length < 3; i++) {
+    const arg = args[i];
+    if (arg === '--' && cobraStyle) {
+      break;
+    }
+    if (arg.startsWith('-')) {
+      const takesValue =
+        !arg.includes('=') &&
+        (GH_FLAGS_CONSUMING_ARG.has(arg) ||
+          (cobraStyle && (arg.startsWith('--') || arg.length === 2) && !GH_BOOLEAN_FLAGS.has(arg)));
+      if (takesValue) {
+        i++;
+      }
+      continue;
+    }
+    commandPath.push(arg.toLowerCase());
+  }
+  return commandPath;
+}
+
+/** git fetch options that take the next word as their value. */
+const FETCH_OPTIONS_WITH_ARG = new Set([
+  '-j',
+  '--jobs',
+  '--depth',
+  '--deepen',
+  '--shallow-since',
+  '--shallow-exclude',
+  '--negotiation-tip',
+  '-o',
+  '--server-option',
+  '--refmap',
+  '--filter',
+]);
+
+/**
+ * Returns true when `git fetch` arguments write local refs outside refs/remotes/: a
+ * command-line refspec with a destination (`origin main:main`), or a `--refmap` whose
+ * destination is not a remote-tracking ref (`--refmap=refs/heads/*:refs/heads/*`).
+ */
+function fetchWritesLocalRefs(subCmdArgs) {
+  const positionals = [];
+  const refmaps = [];
+  for (let i = 0; i < subCmdArgs.length; i++) {
+    const arg = subCmdArgs[i];
+    if (arg === '--') {
+      positionals.push(...subCmdArgs.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith('--refmap=')) {
+      refmaps.push(arg.slice('--refmap='.length));
+      continue;
+    }
+    if (FETCH_OPTIONS_WITH_ARG.has(arg)) {
+      if (arg === '--refmap') {
+        refmaps.push(subCmdArgs[i + 1] ?? '');
+      }
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      continue;
+    }
+    positionals.push(arg);
+  }
+  const writesOutsideRemotes = (refspec) => {
+    const colon = refspec.indexOf(':');
+    return colon !== -1 && !refspec.slice(colon + 1).startsWith('refs/remotes/');
+  };
+  return positionals.some((a, i) => i > 0 && a.includes(':')) || refmaps.some(writesOutsideRemotes);
+}
+
 function isStatementMutatingGit(statement) {
   const tokens = tokenize(statement);
   if (tokens.length === 0) {
@@ -821,27 +1014,24 @@ function isStatementMutatingGit(statement) {
     }
 
     if (baseName === 'gh') {
-      const positionals = [];
-      let ghIdx = 0;
-      while (ghIdx < args.length) {
-        const arg = args[ghIdx];
-        if (GH_FLAGS_CONSUMING_ARG.has(arg)) {
-          ghIdx += 2;
-          continue;
+      // Only the command path is checked: the group (or `api`/`alias`/`config`), its verb, and
+      // a nested verb (`gh repo deploy-key add`). Later positionals are values such as a
+      // branch name or search text, so `gh pr view fix-close` and search terms stay allowed.
+      // The path is read two ways and both must be safe: the way gh's command parser (cobra)
+      // reads it, where an unknown flag before the verb takes the next word as its value, and
+      // a literal reading where only the known value flags take one.
+      const paths = [ghCommandPath(args, true), ghCommandPath(args, false)];
+      for (const [noun, verb, ...rest] of paths) {
+        if (noun && (MUTATING_GH_NOUNS.has(noun) || GH_NOUN_MUTATING_VERBS.get(noun)?.has(verb))) {
+          return true;
         }
-        if (arg.startsWith('-')) {
-          ghIdx++;
-          continue;
+        if (
+          [noun, verb, ...rest].some(
+            (p) => p !== undefined && (p.includes('$') || MUTATING_GH_VERBS.has(p) || MUTATING_GIT_SUBCOMMANDS.has(p)),
+          )
+        ) {
+          return true;
         }
-        positionals.push(arg.toLowerCase());
-        ghIdx++;
-      }
-      const [noun, verb] = positionals;
-      if (noun && (MUTATING_GH_NOUNS.has(noun) || GH_NOUN_MUTATING_VERBS.get(noun)?.has(verb))) {
-        return true;
-      }
-      if (positionals.some((p) => p.includes('$') || MUTATING_GH_VERBS.has(p) || MUTATING_GIT_SUBCOMMANDS.has(p))) {
-        return true;
       }
       continue;
     }
@@ -905,7 +1095,7 @@ function isStatementMutatingGit(statement) {
         return true;
       }
       // `git fetch origin main:main` updates local branches; refspecs follow the repository.
-      if (subCmd === 'fetch' && subCmdArgs.filter((a) => !a.startsWith('-')).some((a, i) => i > 0 && a.includes(':'))) {
+      if (subCmd === 'fetch' && fetchWritesLocalRefs(subCmdArgs)) {
         return true;
       }
       // A clone template or config can install hooks that run during the initial checkout.
@@ -1120,6 +1310,11 @@ function evaluateRules(tool_name, tool_input) {
         if ((char === '$' || char === '<' || char === '>') && cmdStr[i + 1] === '(') {
           return 'deny';
         }
+        // `((...))` arithmetic contains `;` and `<` that the statement splitter misreads,
+        // which would hide a C-style `for ((...)) do rm ...` body, so it is denied.
+        if (!inDoubleQuote && char === '(' && cmdStr[i + 1] === '(') {
+          return 'deny';
+        }
       }
     }
   }
@@ -1160,8 +1355,11 @@ function evaluateRules(tool_name, tool_input) {
   }
   for (const pattern of globTargets) {
     const canonicalPattern = path.posix.normalize(pattern.replace(/\\/g, '/').toLowerCase());
-    // Also test with wildcards removed, so `**/.env*` is checked as `/.env`.
-    if (isPathBlacklisted(canonicalPattern) || isPathBlacklisted(canonicalPattern.replace(/[*?]/g, ''))) {
+    // Also test with wildcards removed, so `**/.env*` is checked as `x/.env`. Leading
+    // wildcard-only segments become a relative placeholder first, so `**/var/*.go` is
+    // checked as the relative `x/var/.go`, not the system path `/var/`.
+    const stripped = canonicalPattern.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
+    if (isPathBlacklisted(canonicalPattern) || isPathBlacklisted(stripped)) {
       return 'deny';
     }
   }

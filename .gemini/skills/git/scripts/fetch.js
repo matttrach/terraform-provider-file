@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName } from './push.js';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * @typedef {object} RefChange
@@ -87,7 +91,8 @@ export function diffRefs(before, after, requested = []) {
  * @param {Array<string>} [params.branches] Branches to fetch (default: all branches of the remote).
  * @param {boolean} [params.all] Fetch every configured remote.
  * @param {boolean} [params.prune] Delete remote-tracking branches that no longer exist on the remote.
- * @returns {Promise<{remotes: Array<string>, changes: Array<RefChange>}>}
+ * @returns {Promise<{remotes: Array<string>, changes: Array<RefChange>, missing: Array<string>}>}
+ *   `missing` lists requested refs that git fetched without creating a remote-tracking branch.
  */
 export async function fetchRemote({ git = simpleGit(), remote, branches = [], all = false, prune = false } = {}) {
   validateFetchOptions({ remote, branches, all });
@@ -112,28 +117,43 @@ export async function fetchRemote({ git = simpleGit(), remote, branches = [], al
     args.push(target, ...branches);
   }
   try {
-    await git.raw(args);
+    // A credential prompt on the terminal would hang an agent, so fail instead. simple-git's
+    // environment guard rejects GIT_* variables, so this one call goes through execFile.
+    const cwd = (await git.revparse(['--show-toplevel'])).trim();
+    await execFileAsync('git', args, {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      maxBuffer: 16 * 1024 * 1024,
+    });
   } catch (err) {
-    const message = String(err?.message || err).trim();
+    const message = `${err?.stderr || ''}`.trim() || String(err?.message || err).trim();
     if (/couldn't find remote ref/i.test(message)) {
       throw new Error(
         `${message}\nThe branch does not exist on '${target}'. Check the name (find_pr.js shows a PR's head branch).`,
         { cause: err },
       );
     }
-    throw err;
+    if (/terminal prompts disabled/i.test(message)) {
+      throw new Error(
+        `${message}\n'${target}' needs credentials. Configure a git credential helper or SSH key; fetch.js never prompts.`,
+        { cause: err },
+      );
+    }
+    throw new Error(message, { cause: err });
   }
   const after = await listRemoteRefs(git, remotes);
   const requested = branches.map((b) => `${target}/${b}`);
-  return { remotes, changes: diffRefs(before, after, requested) };
+  // With a narrowed fetch refspec (e.g. a single-branch clone) git only writes FETCH_HEAD
+  const missing = requested.filter((ref) => !after.has(ref));
+  return { remotes, changes: diffRefs(before, after, requested), missing };
 }
 
 /**
  * Formats fetch results as human-readable text.
- * @param {{remotes: Array<string>, changes: Array<RefChange>}} result
+ * @param {{remotes: Array<string>, changes: Array<RefChange>, missing?: Array<string>}} result
  * @returns {string}
  */
-export function formatFetchResult({ remotes, changes }) {
+export function formatFetchResult({ remotes, changes, missing = [] }) {
   const lines = [`✅ Fetched ${remotes.join(', ')}.`];
   const moved = changes.filter((c) => c.change !== 'unchanged');
   if (moved.length === 0) {
@@ -149,6 +169,12 @@ export function formatFetchResult({ remotes, changes }) {
     } else {
       lines.push(`  unchanged  ${c.ref} at ${c.to.slice(0, 12)}`);
     }
+  }
+  for (const ref of missing) {
+    lines.push(
+      `⚠️  ${ref} was fetched to FETCH_HEAD but has no remote-tracking branch; the remote's fetch refspec ` +
+        'does not include it, so rebase.js and other scripts cannot use that ref name.',
+    );
   }
   return lines.join('\n');
 }

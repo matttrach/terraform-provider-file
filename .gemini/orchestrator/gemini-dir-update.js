@@ -374,6 +374,8 @@ export async function cleanObsoleteFiles(
   { dryRun = false, log = console.log, managed = undefined, skipped = [] } = {},
 ) {
   const cleaned = [];
+  // Obsolete paths kept by this call (the caller's `skipped` array may hold earlier entries).
+  const keptHere = new Set();
   const previous =
     managed === undefined ? await readPlatformManifest(path.join(targetRoot, '.gemini'), { log }) : managed;
   const owned = manifestRootPaths(previous);
@@ -393,6 +395,7 @@ export async function cleanObsoleteFiles(
       continue;
     }
     skipped.push(relPath);
+    keptHere.add(relPath);
     const reason = !previous
       ? `no usable ${PLATFORM_MANIFEST} from a previous sync`
       : unmanaged.length > 0
@@ -421,6 +424,14 @@ export async function cleanObsoleteFiles(
       }
 
       if (pkg && pkg.scripts && typeof pkg.scripts.test === 'string' && pkg.scripts.test.includes('compile-docs.js')) {
+        if (keptHere.has('compile-docs.js')) {
+          // The script still exists and may be user-owned, so the test script that runs it stays valid.
+          log(
+            `⚠️ [Clean] Keeping compile-docs.js in root package.json test script because compile-docs.js was kept. ` +
+              'Remove both by hand if they are leftover platform files.',
+          );
+          return cleaned;
+        }
         log(`🧹 [Clean] Stripping compile-docs.js from root package.json test script`);
         cleaned.push('package.json:scripts.test');
         if (!dryRun) {

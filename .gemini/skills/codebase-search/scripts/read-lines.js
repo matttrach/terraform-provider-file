@@ -538,7 +538,8 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
       if (output.length === 0) {
         // A single oversized line: show as much of it as fits.
         output.push(truncateStringToByteLimit(rendered, maxBytes));
-        lines.push(text);
+        // Bound the raw line too, so --json output honors --max-bytes.
+        lines.push(truncateStringToByteLimit(text, maxBytes));
         lineCut = true;
       }
       break;

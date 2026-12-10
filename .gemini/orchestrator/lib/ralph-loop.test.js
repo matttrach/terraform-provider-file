@@ -12,6 +12,7 @@ import {
   buildTallyPrompt,
   calculateScaledTurns,
   captureGitState,
+  describeInnerLoopFailure,
   detectGitStateChange,
   extractCompletedSuggestionIds,
   formatValidationCommands,
@@ -2803,6 +2804,61 @@ Validate nil pointer before lookup.
     assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
   });
 
+  await t.test(
+    'runImplementationRalphLoop accepts a claim for a change made in an earlier failed attempt',
+    async () => {
+      // Attempt 1 edits the repository but fails validation; attempt 2 fixes nothing new (the
+      // edit was right, validation was flaky) and claims the suggestion. The change since the
+      // loop started is the evidence, so the claim is accepted instead of retried forever.
+      const hashes = ['h0', 'h1', 'h1', 'h1', 'h1', 'h1'];
+      let captures = 0;
+      let validations = 0;
+      const result = await runImplementationRalphLoop({
+        suggestions: [
+          { id: 1, severity: 'medium', text: 'Fix leak' },
+          { id: 2, severity: 'medium', text: 'Add check' },
+        ],
+        maxIterations: 3,
+        captureState: async () => {
+          const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+          return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+        },
+        stageFn: async () => {},
+        sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+        validator: async () => ({ success: ++validations > 1, stdout: '', stderr: 'flaky' }),
+        logger: () => {},
+      });
+      assert.strictEqual(result.implementedCount, 1);
+      // Suggestion 2 is claimed by no attempt and the accepted change cannot be reused for it.
+      assert.strictEqual(result.success, false);
+    },
+  );
+
+  await t.test('runImplementationRalphLoop does not reuse an accepted change for a later claim', async () => {
+    const hashes = ['h0', 'h1', 'h1', 'h1'];
+    let captures = 0;
+    let call = 0;
+    const loggedMessages = [];
+    const result = await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Fix leak' },
+        { id: 2, severity: 'medium', text: 'Add check' },
+      ],
+      maxIterations: 1,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      sessionRunner: async () => `<completed_suggestion id="${++call}">Done</completed_suggestion>`,
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.implementedCount, 1);
+    assert.strictEqual(result.success, false);
+    assert.ok(loggedMessages.some((m) => m.includes('claimed suggestion ID(s) 2 but made no repository changes')));
+  });
+
   await t.test('runImplementationRalphLoop fails when staging the implemented changes fails', async () => {
     const result = await runImplementationRalphLoop({
       suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
@@ -2818,6 +2874,12 @@ Validate nil pointer before lookup.
     assert.strictEqual(result.success, false);
     assert.strictEqual(result.completed, false);
     assert.match(result.stagingError.message, /index\.lock exists/);
+    // The review loop reports the staging failure, not "only 1/1 suggestions implemented".
+    assert.match(describeInnerLoopFailure(result), /could not stage the implemented changes: index\.lock exists/);
+    assert.strictEqual(
+      describeInnerLoopFailure({ implementedCount: 1, totalSuggestions: 3 }),
+      'Inner implementation loop failed: only 1/3 suggestions implemented.',
+    );
   });
 
   await t.test(

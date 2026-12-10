@@ -41,6 +41,22 @@ export async function getConflictedFiles(git) {
 }
 
 /**
+ * Lists tracked files with unstaged changes that are not conflicted. These block
+ * `git rebase --continue`, and `git rebase --skip` would silently discard them.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {Array<string>} conflicts Conflicted files to leave out.
+ * @returns {Promise<Array<string>>}
+ */
+export async function getUnstagedFiles(git, conflicts) {
+  const raw = await git.raw(['-c', 'core.quotepath=false', 'diff', '--name-only']);
+  const conflicted = new Set(conflicts);
+  return raw
+    .split('\n')
+    .filter(Boolean)
+    .filter((file) => !conflicted.has(file));
+}
+
+/**
  * Returns the in-progress rebase, if any.
  * @param {import('simple-git').SimpleGit} git
  * @returns {Promise<import('./status.js').InProgressOperation|undefined>}
@@ -59,7 +75,9 @@ async function getRebase(git) {
 async function summarize(git, run, onto) {
   const rebase = await getRebase(git);
   if (rebase) {
-    return { status: 'conflict', conflicts: await getConflictedFiles(git), rebase, output: run.output };
+    const conflicts = await getConflictedFiles(git);
+    const unstaged = await getUnstagedFiles(git, conflicts);
+    return { status: 'conflict', conflicts, unstaged, rebase, output: run.output };
   }
   if (!run.ok) {
     return { status: 'failed', conflicts: [], output: run.output };
@@ -75,6 +93,7 @@ async function summarize(git, run, onto) {
  * @typedef {object} RebaseResult
  * @property {'done'|'conflict'|'failed'|'aborted'|'idle'} status
  * @property {Array<string>} conflicts Files with unresolved conflicts.
+ * @property {Array<string>} [unstaged] Tracked files with unstaged changes that are not conflicted.
  * @property {import('./status.js').InProgressOperation} [rebase] The rebase that is still in progress.
  * @property {number} [ahead] Commits on the branch on top of the new base, after a finished rebase.
  * @property {string} [output] Output from git.
@@ -120,6 +139,7 @@ export async function startRebase({ onto, fetch = false, cwd = process.cwd() } =
 
   if (fetch) {
     const remotes = (await git.getRemotes()).map((r) => r.name);
+    // At most one remote can match: git refuses a remote name that is a subset of another
     const remote = remotes.find((r) => onto.startsWith(`${r}/`));
     if (!remote) {
       throw new Error(
@@ -135,7 +155,8 @@ export async function startRebase({ onto, fetch = false, cwd = process.cwd() } =
   }
 
   try {
-    await git.raw(['rev-parse', '--verify', '--end-of-options', `${onto}^{commit}`]);
+    // `onto` was checked not to start with '-' above; older git does not accept --end-of-options here
+    await git.raw(['rev-parse', '--verify', `${onto}^{commit}`]);
   } catch {
     throw new Error(`Unknown branch or ref '${onto}'. Run fetch.js first if it is a remote branch.`);
   }
@@ -161,6 +182,14 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
     const conflicts = await getConflictedFiles(git);
     if (conflicts.length > 0) {
       return { status: 'conflict', conflicts, rebase, output: 'Conflicts are not resolved yet.' };
+    }
+  } else {
+    // git rebase --skip resets the working tree, which would silently lose edits to other files
+    const unstaged = await getUnstagedFiles(git, await getConflictedFiles(git));
+    if (unstaged.length > 0) {
+      throw new Error(
+        `--skip would discard uncommitted changes to: ${unstaged.join(', ')}. Stage or revert them first.`,
+      );
     }
   }
   const run = await runNonInteractive(cwd, ['rebase', skip ? '--skip' : '--continue']);
@@ -198,7 +227,8 @@ export async function rebaseStatus({ cwd = process.cwd() } = {}) {
   if (!rebase) {
     return { status: 'idle', conflicts: [] };
   }
-  return { status: 'conflict', conflicts: await getConflictedFiles(git), rebase };
+  const conflicts = await getConflictedFiles(git);
+  return { status: 'conflict', conflicts, unstaged: await getUnstagedFiles(git, conflicts), rebase };
 }
 
 /**
@@ -227,8 +257,17 @@ export function formatRebaseResult(result) {
       }
       lines.push('Next: edit each file to remove the conflict markers, stage it with stage-files.js,');
       lines.push('then run rebase.js --continue. To give up, run rebase.js --abort.');
+    } else if (result.unstaged?.length > 0) {
+      lines.push(`Files with unstaged changes (${result.unstaged.length}):`);
+      for (const file of result.unstaged) {
+        lines.push(`  ${file}`);
+      }
+      lines.push('Next: stage them with stage-files.js if they belong to this commit, or revert them,');
+      lines.push('then run rebase.js --continue. Do not use --skip: it would discard these changes.');
+    } else if (/no changes|nothing to commit/i.test(result.output || '')) {
+      lines.push('The commit has no changes left. Run rebase.js --skip to drop it, or --abort to give up.');
     } else {
-      lines.push('No conflicted files remain. Run rebase.js --continue, or --skip to drop this commit.');
+      lines.push('No conflicted files remain. Run rebase.js --continue, or --abort to give up.');
     }
   } else {
     lines.push('❌ Rebase failed.');
@@ -314,7 +353,8 @@ Arguments:
 Options:
       --fetch     Fetch <onto> from its remote first; <onto> must look like <remote>/<branch>
       --continue  Continue after resolving conflicts and staging the files (stage-files.js)
-      --skip      Drop the commit that stopped the rebase and continue
+      --skip      Drop the commit that stopped the rebase and continue; discards its changes and
+                  refuses to run while other tracked files have unstaged changes
       --abort     Stop the rebase and restore the branch to its state before the rebase
       --status    Show whether a rebase is in progress and which files still conflict
       --json      Output the result as JSON

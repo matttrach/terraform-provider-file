@@ -56,7 +56,7 @@
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.js",
             "timeout": 5000,
-            "description": "Blocks reads of protected paths (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code)."
+            "description": "Blocks reads that name a protected path or glob (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code). A broad glob or search over the repository is not filtered."
           }
         ]
       },

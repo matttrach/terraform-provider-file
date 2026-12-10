@@ -1984,7 +1984,17 @@ test('codebase-search skill - read-lines.js', async (t) => {
     const cut = await readLines('.gemini/system.md', { maxBytes: 100 }, { fsRead: fakeRead(`${longLine}\n`) });
     assert.strictEqual(cut.lines.length, 1);
     assert.ok(Buffer.byteLength(cut.output[0], 'utf8') <= 100);
+    // The raw line (used by --json) is bounded as well
+    assert.ok(Buffer.byteLength(cut.lines[0], 'utf8') <= 100);
     assert.strictEqual(cut.truncated, true);
+
+    const multiByte = await readLines(
+      '.gemini/system.md',
+      { maxBytes: 50, lineNumbers: false },
+      { fsRead: fakeRead(`${'é'.repeat(200)}\n`) },
+    );
+    assert.ok(Buffer.byteLength(multiByte.lines[0], 'utf8') <= 50);
+    assert.ok(!multiByte.lines[0].includes('\uFFFD'));
   });
 
   await t.test('readLines rejects binary content and points at extract-text.js', async () => {

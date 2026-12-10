@@ -16,13 +16,7 @@ import {
   rebaseStatus,
   startRebase,
 } from '../scripts/rebase.js';
-import {
-  getDefaultBranch,
-  getDefaultBranches,
-  isProtectedBranch,
-  parseRenameArgs,
-  renameBranch,
-} from '../scripts/rename-branch.js';
+import { getDefaultBranches, isProtectedBranch, parseRenameArgs, renameBranch } from '../scripts/rename-branch.js';
 import { formatStatus, getStatus, parsePorcelainV2, parseStatusArgs } from '../scripts/status.js';
 
 // Real-repository tests for status.js, fetch.js, rename-branch.js, and rebase.js. Every
@@ -132,6 +126,31 @@ test('git skill - status.js', async (t) => {
     assert.throws(() => parseStatusArgs(['x']), /Unexpected argument: x/);
   });
 
+  await t.test('reports an upstream whose remote branch was deleted as gone, not up to date', async () => {
+    const parsed = parsePorcelainV2('# branch.oid abc\0# branch.head fix\0# branch.upstream origin/fix\0');
+    assert.strictEqual(parsed.upstreamGone, true);
+    assert.match(
+      formatStatus({ ...parsed, inProgress: [] }),
+      /Upstream: origin\/fix \(gone; the remote branch was deleted\)/,
+    );
+    assert.doesNotMatch(formatStatus({ ...parsed, inProgress: [] }), /up to date/);
+
+    const { root, clone } = await makeClonedRepo();
+    try {
+      runGit(clone, 'switch', '-q', '-c', 'fix/gone');
+      runGit(clone, 'push', '-q', '-u', 'origin', 'fix/gone');
+      let status = await getStatus({ git: simpleGit(clone) });
+      assert.strictEqual(status.upstreamGone, false);
+      assert.match(formatStatus(status), /Upstream: origin\/fix\/gone \(up to date/);
+      runGit(clone, 'push', '-q', 'origin', '--delete', 'fix/gone');
+      status = await getStatus({ git: simpleGit(clone) });
+      assert.strictEqual(status.upstreamGone, true);
+      assert.match(formatStatus(status), /\(gone; the remote branch was deleted\)/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   await t.test('getStatus reports a real repository, including a stopped rebase', async () => {
     const dir = await makeRepo();
     try {
@@ -235,6 +254,54 @@ test('git skill - fetch.js', async (t) => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  await t.test('warns when a requested branch has no remote-tracking ref (narrow fetch refspec)', async () => {
+    const { root, seed, clone } = await makeClonedRepo();
+    try {
+      runGit(clone, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:refs/heads/fix/narrow');
+      const result = await fetchRemote({ git: simpleGit(clone), branches: ['fix/narrow', 'main'] });
+      assert.deepStrictEqual(result.missing, ['origin/fix/narrow']);
+      assert.match(
+        formatFetchResult(result),
+        /origin\/fix\/narrow was fetched to FETCH_HEAD but has no remote-tracking/,
+      );
+      assert.doesNotMatch(formatFetchResult({ ...result, missing: [] }), /FETCH_HEAD/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('never waits on a credential prompt', async () => {
+    const http = await import('node:http');
+    const server = http.createServer((req, res) => {
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"' });
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const dir = await makeRepo();
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+    try {
+      // Keep the developer's credential helpers out of the test
+      process.env.GIT_CONFIG_GLOBAL = os.devNull;
+      process.env.GIT_CONFIG_NOSYSTEM = '1';
+      runGit(dir, 'remote', 'add', 'origin', `http://127.0.0.1:${server.address().port}/repo.git`);
+      await assert.rejects(fetchRemote({ git: simpleGit(dir) }), /terminal prompts disabled[\s\S]*never prompts/);
+    } finally {
+      for (const [key, value] of [
+        ['GIT_CONFIG_GLOBAL', saved.global],
+        ['GIT_CONFIG_NOSYSTEM', saved.nosystem],
+      ]) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+      server.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test('git skill - rename-branch.js', async (t) => {
@@ -261,7 +328,6 @@ test('git skill - rename-branch.js', async (t) => {
       await commitFile(dir, 'a.txt', 'a\n', 'base');
       const git = simpleGit(dir);
       assert.deepStrictEqual(await getDefaultBranches(git), []);
-      assert.strictEqual(await getDefaultBranch(git), null);
 
       // upstream/HEAD -> develop, my/fork/HEAD -> release (a remote name with a slash); no origin/HEAD.
       for (const [remote, branch] of [
@@ -272,7 +338,6 @@ test('git skill - rename-branch.js', async (t) => {
         runGit(dir, 'symbolic-ref', `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${branch}`);
       }
       assert.deepStrictEqual((await getDefaultBranches(git)).sort(), ['develop', 'release']);
-      assert.ok(['develop', 'release'].includes(await getDefaultBranch(git)));
 
       runGit(dir, 'branch', 'develop');
       await assert.rejects(renameBranch({ git, oldName: 'develop', newName: 'x' }), /protected branch 'develop'/);
@@ -281,10 +346,9 @@ test('git skill - rename-branch.js', async (t) => {
       await assert.rejects(startRebase({ onto: 'feature', cwd: dir }), /protected branch 'develop'/);
       runGit(dir, 'switch', '-q', 'feature');
 
-      // origin/HEAD, when present, is the answer for the single-branch helper.
+      // origin/HEAD is listed alongside the other remotes' default branches.
       runGit(dir, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
       runGit(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
-      assert.strictEqual(await getDefaultBranch(git), 'trunk');
       assert.deepStrictEqual((await getDefaultBranches(git)).sort(), ['develop', 'release', 'trunk']);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -431,6 +495,67 @@ test('git skill - rebase.js', async (t) => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  await t.test(
+    'unstaged edits to other files block --continue, are never answered with --skip, and survive',
+    async () => {
+      const dir = await makeRepo();
+      try {
+        await commitFile(dir, 'g.txt', 'g\n', 'other file');
+        await commitFile(dir, 'f.txt', 'base\n', 'base');
+        runGit(dir, 'branch', 'side');
+        await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+        runGit(dir, 'switch', '-q', 'side');
+        await commitFile(dir, 'f.txt', 'side\n', 'side change');
+        runGit(dir, 'switch', '-q', 'feature');
+
+        let result = await startRebase({ onto: 'side', cwd: dir });
+        assert.strictEqual(result.status, 'conflict');
+        await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+        runGit(dir, 'add', 'f.txt');
+        await fs.writeFile(path.join(dir, 'g.txt'), 'local edit\n');
+
+        result = await continueRebase({ cwd: dir });
+        assert.strictEqual(result.status, 'conflict');
+        assert.deepStrictEqual(result.conflicts, []);
+        assert.deepStrictEqual(result.unstaged, ['g.txt']);
+        const text = formatRebaseResult(result);
+        assert.match(text, /unstaged changes \(1\):\n {2}g\.txt[\s\S]*stage-files\.js/);
+        assert.doesNotMatch(text, /Run rebase\.js --skip/);
+        assert.deepStrictEqual((await rebaseStatus({ cwd: dir })).unstaged, ['g.txt']);
+
+        await assert.rejects(
+          continueRebase({ cwd: dir, skip: true }),
+          /--skip would discard uncommitted changes to: g\.txt/,
+        );
+        assert.strictEqual(await fs.readFile(path.join(dir, 'g.txt'), 'utf8'), 'local edit\n');
+        await abortRebase({ cwd: dir });
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  await t.test('--skip still drops a conflicted commit when no other file has unstaged changes', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      await startRebase({ onto: 'side', cwd: dir });
+      const result = await continueRebase({ cwd: dir, skip: true });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'side change');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('formatRebaseResult suggests --skip only for a commit with no changes left', () => {
+    const rebase = { branch: 'feature', step: 1, total: 1 };
+    const empty = formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase, output: 'No changes' });
+    assert.match(empty, /no changes left\. Run rebase\.js --skip/);
+    const other = formatRebaseResult({ status: 'conflict', conflicts: [], unstaged: [], rebase, output: 'error' });
+    assert.match(other, /Run rebase\.js --continue/);
+    assert.doesNotMatch(other, /--skip/);
   });
 
   await t.test('refuses protected branches, dirty trees, unknown refs, and a second rebase', async () => {

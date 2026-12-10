@@ -397,7 +397,7 @@ async function runShellcheckDirect(commandRunner, workingDir, stdio) {
   }
   // Guard against paths that shellcheck would parse as options.
   const args = ['-x', ...files.map((f) => (f.startsWith('-') ? `./${f}` : f))];
-  return withNote(await commandRunner('shellcheck', args, { cwd: workingDir, stdio }), note);
+  return withNote(explainMissingTool(await commandRunner('shellcheck', args, { cwd: workingDir, stdio }), stdio), note);
 }
 
 /**

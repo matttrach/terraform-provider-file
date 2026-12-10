@@ -5,8 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   assertPrUrlRepo,
+  describePrLookup,
   getCurrentBranch,
   getCurrentPRNumber,
+  getHeadOwner,
   getOctokit,
   getRepoDetails,
   isOptionLike,
@@ -144,6 +146,83 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(num, 777);
     assert.strictEqual(capturedParams.owner, 'explicit-owner');
     assert.strictEqual(capturedParams.repo, 'explicit-repo');
+  });
+
+  const mockRemotes = (config, urls) => async (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'config') {
+      if (config[args[2]] === undefined) {
+        throw new Error('unset');
+      }
+      return { stdout: `${config[args[2]]}\n` };
+    }
+    if (cmd === 'git' && args[0] === 'remote') {
+      if (!urls[args[2]]) {
+        throw new Error(`No such remote '${args[2]}'`);
+      }
+      return { stdout: `${urls[args[2]]}\n` };
+    }
+    return { stdout: '' };
+  };
+
+  await t.test('getHeadOwner prefers the branch pushRemote, then remote.pushDefault, then origin', async () => {
+    const urls = {
+      origin: 'git@github.com:me/repo.git',
+      upstream: 'https://github.com/org/repo.git',
+      fork: 'git@github.com:alt-me/repo.git',
+      shared: 'https://github.com/team/repo',
+    };
+    t.mock.method(
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.pushRemote': 'fork', 'remote.pushDefault': 'shared' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'alt-me');
+    assert.strictEqual(await getHeadOwner(), 'team', 'no branch skips the per-branch lookup');
+
+    t.mock.method(sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'upstream' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'me', 'the tracking remote is ignored in favor of origin');
+
+    t.mock.method(sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'missing' }, { upstream: urls.upstream }));
+    assert.strictEqual(await getHeadOwner('feat'), 'org', 'falls back past missing remotes to upstream');
+
+    t.mock.method(sys, 'execFileAsync', mockRemotes({}, {}));
+    assert.strictEqual(await getHeadOwner('feat'), '');
+  });
+
+  await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {
+    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feat\n' };
+      }
+      return mockRemotes(
+        { 'branch.feat.pushRemote': 'fork' },
+        { origin: 'git@github.com:me/repo.git', fork: 'git@github.com:alt-me/repo.git' },
+      )(cmd, args);
+    });
+    let capturedParams = null;
+    const mockOctokit = {
+      rest: {
+        pulls: {
+          list: async (params) => {
+            capturedParams = params;
+            return { data: [{ number: 12, head: { ref: 'feat', repo: { owner: { login: 'alt-me' } } } }] };
+          },
+        },
+      },
+    };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 12);
+    assert.strictEqual(capturedParams.head, 'alt-me:feat');
+  });
+
+  await t.test('describePrLookup reports a failed lookup instead of throwing', async () => {
+    assert.strictEqual(await describePrLookup(async () => 470), '#470');
+    assert.strictEqual(await describePrLookup(async () => null), 'None detected');
+    assert.strictEqual(
+      await describePrLookup(async () => {
+        throw new Error('Bad credentials');
+      }),
+      'Lookup failed (Bad credentials)',
+    );
   });
 
   await t.test('getCurrentBranch retrieves branch name from git', async () => {

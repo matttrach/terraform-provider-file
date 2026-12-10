@@ -22,9 +22,10 @@ export async function getDeletedFile({ git = simpleGit(), filePath, commit }) {
     try {
       const root = (await git.revparse(['--show-toplevel'])).trim();
       const fullPath = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
-      const computed = path.relative(root, fullPath).replace(/\\/g, '/');
-      if (!isOutsideRoot(computed)) {
-        relPath = computed;
+      const relative = path.relative(root, fullPath);
+      // Check containment on the native path first; on Windows a backslash rewrite first could hide '..'
+      if (!isOutsideRoot(relative)) {
+        relPath = relative.replace(/\\/g, '/');
       }
     } catch {
       // Ignore revparse failure
