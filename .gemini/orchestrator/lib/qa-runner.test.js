@@ -333,14 +333,17 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
 
 test('autoCommitBlockReason stops auto-commit only for declined critical suggestions', () => {
   assert.strictEqual(autoCommitBlockReason(), '');
-  assert.strictEqual(autoCommitBlockReason([{ id: 1, severity: 'medium' }]), '');
+  assert.strictEqual(autoCommitBlockReason({}), '');
+  assert.strictEqual(autoCommitBlockReason({ declined: [{ id: 1, severity: 'medium' }] }), '');
   assert.match(
-    autoCommitBlockReason([
-      { id: 2, severity: 'critical' },
-      { id: 3, severity: 'medium' },
-      { id: 4, severity: 'critical' },
-    ]),
-    /Auto-commit skipped: the implementer declined critical suggestion\(s\) #2, #4\. The changes are left uncommitted/,
+    autoCommitBlockReason({
+      declined: [
+        { id: 2, severity: 'critical' },
+        { id: 3, severity: 'medium' },
+        { id: 4, severity: 'critical' },
+      ],
+    }),
+    /Auto-commit skipped: the implementer declined critical suggestion\(s\) #2, #4\. .*The changes are left uncommitted/,
   );
 });
 

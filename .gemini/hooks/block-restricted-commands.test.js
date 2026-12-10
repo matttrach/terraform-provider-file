@@ -585,6 +585,24 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     await expectShellDecisions(vectors.braceAndRuntimeAllowedCommands, 'allow');
   });
 
+  await t.test('reads interpreter options per interpreter (stdin flags and glued option arguments)', async () => {
+    await expectShellDecisions(vectors.interpreterOptionBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.interpreterOptionAllowedCommands, 'allow');
+  });
+
+  await t.test('a deny for a huge tool input still reaches the CLI as complete JSON', async () => {
+    // stdout to a pipe is asynchronous: exiting right after the write used to cut the deny off
+    // at the pipe buffer, and the CLI treats unparseable output as allow
+    const res = await runHook({
+      tool_name: 'write_file',
+      tool_input: { file_path: '.env', content: 'x'.repeat(500000) },
+    });
+    const parsed = parseJSON(res.stdout);
+    assert.strictEqual(parsed.decision, 'deny');
+    assert.ok(parsed.reason.length < 5000, 'the echoed tool input is capped');
+    assert.match(parsed.reason, /write_file\(.*…\(truncated\)\) was detected/);
+  });
+
   await t.test('blocks reads of git, gh, AWS, and netrc credential stores', async () => {
     await expectShellDecisions(vectors.credentialStoreBlockedCommands, 'deny');
   });

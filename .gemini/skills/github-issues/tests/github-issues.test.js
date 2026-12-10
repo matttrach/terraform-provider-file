@@ -27,6 +27,7 @@ import {
   parseGraphqlArgs,
   resolvePlaceholders,
   usedPlaceholders,
+  getSkillRepoRoot,
   readQueryFile,
   runQuery,
   tokenizeGraphql,
@@ -1597,6 +1598,52 @@ test('readQueryFile applies the repository and .aiexclude policy', async (t) => 
 
   fs.rmSync(path.join(repo, '.aiexclude'));
   assert.strictEqual(await readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), 'hidden');
+});
+
+test('readQueryFile also applies the .aiexclude of an enclosing skill repository', async (t) => {
+  const os = await import('node:os');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gql-nested-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const outer = path.join(tmp, 'outer');
+  const inner = path.join(outer, 'vendor', 'inner');
+  const other = path.join(tmp, 'other');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.mkdirSync(other);
+  execFileSync('git', ['init', '-q', outer]);
+  execFileSync('git', ['init', '-q', inner]);
+  execFileSync('git', ['init', '-q', other]);
+  fs.writeFileSync(path.join(outer, '.aiexclude'), 'vendor/\n');
+  fs.writeFileSync(path.join(other, '.aiexclude'), '*\n');
+  fs.writeFileSync(path.join(inner, 'q.graphql'), 'ghp_secret');
+
+  // Run from the nested repository: its own toplevel has no .aiexclude, the outer one does.
+  // git cannot match paths inside a nested repository, so the read fails closed.
+  await assert.rejects(
+    readQueryFile('q.graphql', { cwd: inner, policyRoots: [outer] }),
+    /cannot be checked against the \.aiexclude policy of .*outer/,
+  );
+  assert.strictEqual(await readQueryFile('q.graphql', { cwd: inner, policyRoots: [] }), 'ghp_secret');
+  // A repository that does not contain the file has no say
+  assert.strictEqual(await readQueryFile('q.graphql', { cwd: inner, policyRoots: [other] }), 'ghp_secret');
+
+  // By default the extra policy root is the repository holding the skill scripts
+  const testsDir = path.dirname(fileURLToPath(import.meta.url));
+  const skillRepo = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: testsDir, encoding: 'utf8' }).trim();
+  assert.strictEqual(await getSkillRepoRoot(), skillRepo);
+});
+
+test('assertReadOnly can keep query file tokens out of its errors', () => {
+  assert.throws(
+    () => assertReadOnly('ghp_secret123', { quoteTokens: false }),
+    (err) => /Unexpected 'name' at the top level/.test(err.message) && !err.message.includes('ghp_secret123'),
+  );
+  assert.throws(
+    () => assertReadOnly('12345', { quoteTokens: false }),
+    (err) => /Unexpected 'number'/.test(err.message) && !err.message.includes('12345'),
+  );
+  // Punctuation carries no secret and stays useful
+  assert.throws(() => assertReadOnly('{ a } }', { quoteTokens: false }), /Unexpected '}' at the top level/);
+  assert.throws(() => assertReadOnly('ghp_secret123'), /Unexpected 'ghp_secret123'/);
 });
 
 test('earlier tests leave no mocks installed', () => {

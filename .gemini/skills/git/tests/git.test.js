@@ -2770,6 +2770,19 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.throws(() => parseCommitOptions(['--push-it', '-m', 'docs: x']), /Unknown option '--push-it'/);
   });
 
+  await t.test('parseCommitOptions reports help, but not for a -h message or file', () => {
+    assert.strictEqual(parseCommitOptions(['-h']).help, true);
+    assert.strictEqual(parseCommitOptions(['-m', 'x', '--help']).help, true);
+    // Help wins over later validation errors
+    assert.strictEqual(parseCommitOptions(['--help', '--files']).help, true);
+    const message = parseCommitOptions(['-m', '-h']);
+    assert.ok(!message.help);
+    assert.strictEqual(message.message, '-h');
+    const file = parseCommitOptions(['-m', 'docs: x', '--', '-h']);
+    assert.ok(!file.help);
+    assert.deepStrictEqual(file.files, ['-h']);
+  });
+
   await t.test('parseCommitOptions signs by default and honors --no-gpg-sign', () => {
     assert.strictEqual(parseCommitOptions([]).gpgSign, true);
     assert.strictEqual(parseCommitOptions(['-m', 'docs: x']).gpgSign, true);

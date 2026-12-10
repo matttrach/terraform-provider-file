@@ -222,6 +222,7 @@ async function summarize(git, cwd, run, onto) {
  * @property {number} [ahead] Commits on the branch on top of the new base, after a finished rebase.
  * @property {string} [output] Output from git.
  * @property {string} [stoppedAt] Short hash and subject of the commit the rebase stopped at (--status only).
+ * @property {'abort'} [action] Set on a failed --abort, whose recovery differs from a failed start.
  */
 
 /**
@@ -374,7 +375,15 @@ export async function abortRebase({ cwd = process.cwd() } = {}) {
   }
   const run = await runNonInteractive(cwd, ['rebase', '--abort']);
   if (!run.ok) {
-    return { status: 'failed', conflicts: [], output: run.output };
+    // Unlike a failed start, a failed abort usually leaves the rebase in progress
+    const stillInProgress = await getRebase(git);
+    return {
+      status: 'failed',
+      action: 'abort',
+      conflicts: [],
+      ...(stillInProgress ? { rebase: stillInProgress } : {}),
+      output: run.output,
+    };
   }
   return { status: 'aborted', conflicts: [], rebase, output: run.output };
 }
@@ -470,6 +479,13 @@ export function formatRebaseResult(result) {
       lines.push('or run rebase.js --abort to give up.');
     } else {
       lines.push('No conflicted files remain. Run rebase.js --continue, or --abort to give up.');
+    }
+  } else if (result.action === 'abort') {
+    if (result.rebase) {
+      lines.push('❌ Abort failed; the rebase is still in progress (see the git output below). Fix the cause,');
+      lines.push('check the state with rebase.js --status, then run rebase.js --abort again.');
+    } else {
+      lines.push('❌ Abort failed, but no rebase is in progress any more. Check the branch with status.js.');
     }
   } else if (/timed out after \d+s and was stopped/.test(result.output || '')) {
     lines.push('❌ Rebase failed: a step stalled and was stopped before the rebase began (see the git output');

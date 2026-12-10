@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { access, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getGhCliOctokit, getRepoDetails, isMainModule, parseScopeMessage, sys } from './auth.js';
 
@@ -14,6 +15,7 @@ const CLOSERS = new Set([')', ']', '}']);
 const NAME_RE = /[_A-Za-z][_0-9A-Za-z]*/y;
 const NUMBER_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const FIELD_KEY_RE = /^[_A-Za-z][_0-9A-Za-z]*(\[\])?$/;
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Splits a GraphQL document into tokens. Comments, whitespace, and commas are
@@ -117,8 +119,10 @@ export function tokenizeGraphql(source) {
  * or shorthand `{ ... }`) or a fragment. Mutations, subscriptions, and
  * anything else at the top level are rejected before the request is sent.
  * @param {string} query
+ * @param {{quoteTokens?: boolean}} [options] - quoteTokens: false keeps names and numbers out of
+ *   error messages, so a query file that holds a secret instead of a query is not printed
  */
-export function assertReadOnly(query) {
+export function assertReadOnly(query, { quoteTokens = true } = {}) {
   const tokens = tokenizeGraphql(String(query ?? ''));
   if (tokens.length === 0) {
     throw new Error('The query is empty.');
@@ -133,9 +137,8 @@ export function assertReadOnly(query) {
     const isShorthand = first.type === 'punct' && first.value === '{';
     const isQueryOrFragment = first.type === 'name' && (first.value === 'query' || first.value === 'fragment');
     if (!isShorthand && !isQueryOrFragment) {
-      throw new Error(
-        `Unexpected '${first.value ?? first.type}' at the top level of the query; expected 'query', 'fragment', or '{'.`,
-      );
+      const shown = first.type === 'punct' || quoteTokens ? (first.value ?? first.type) : first.type;
+      throw new Error(`Unexpected '${shown}' at the top level of the query; expected 'query', 'fragment', or '{'.`);
     }
 
     // Consume the definition up to the end of its top-level selection set. Brackets in
@@ -498,17 +501,33 @@ function escapesRoot(rel) {
 }
 
 /**
+ * Finds the repository that contains this script. A query file is checked against that
+ * repository's .aiexclude too, so running from a nested or unrelated repository cannot skip it.
+ * @returns {Promise<string|undefined>} The toplevel, or undefined outside a git repository
+ */
+export async function getSkillRepoRoot() {
+  try {
+    const { stdout } = await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd: SCRIPT_DIR });
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Reads a query file after applying the repository's file policy: the file (with symlinks
  * resolved) must be inside the repository, and neither the path as given nor its resolved
  * target may match .aiexclude. This keeps the query file option from reading files that
- * the other skills refuse to show.
+ * the other skills refuse to show. When the file is also inside the skill's own repository
+ * (for example from a nested repository), that repository's .aiexclude applies as well.
  * @param {string} file - Path as given on the command line (relative to the working directory)
- * @param {{root?: string, cwd?: string}} [options] - Repository root (default: git toplevel)
+ * @param {{root?: string, cwd?: string, policyRoots?: string[]}} [options] - root: repository
+ *   root (default: git toplevel); policyRoots: other repositories whose .aiexclude applies when
+ *   they contain the file (default: the skill's repository, or none when root is given)
  * @returns {Promise<string>}
  */
-export async function readQueryFile(file, { root, cwd = process.cwd() } = {}) {
+export async function readQueryFile(file, { root, cwd = process.cwd(), policyRoots } = {}) {
   const repoRoot = root || (await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd })).stdout.trim();
-  const realRoot = await realpath(repoRoot);
   const givenPath = path.resolve(cwd, file);
   let realFile;
   try {
@@ -516,12 +535,34 @@ export async function readQueryFile(file, { root, cwd = process.cwd() } = {}) {
   } catch (err) {
     throw new Error(`Cannot read query file '${file}': ${err.message}`, { cause: err });
   }
-  const realRel = path.relative(realRoot, realFile);
-  if (escapesRoot(realRel)) {
+  if (escapesRoot(path.relative(await realpath(repoRoot), realFile))) {
     throw new Error(`Query file '${file}' must be inside the repository.`);
   }
+  const extraRoots = policyRoots ?? (root ? [] : [await getSkillRepoRoot()]);
+  const checked = new Set();
+  for (const policyRoot of [repoRoot, ...extraRoots.filter(Boolean)]) {
+    const realRoot = await realpath(policyRoot);
+    if (checked.has(realRoot)) {
+      continue;
+    }
+    checked.add(realRoot);
+    await assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, file });
+  }
+  return readFile(realFile, 'utf8');
+}
+
+/**
+ * Throws when the file matches the .aiexclude of one repository. A repository that does not
+ * contain the file (with symlinks resolved) has no say and is skipped.
+ * @param {{policyRoot: string, realRoot: string, givenPath: string, realFile: string, file: string}} paths
+ */
+async function assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, file }) {
+  const realRel = path.relative(realRoot, realFile);
+  if (escapesRoot(realRel)) {
+    return;
+  }
   const candidates = [realRel];
-  const givenRel = path.relative(repoRoot, givenPath);
+  const givenRel = path.relative(policyRoot, givenPath);
   if (!escapesRoot(givenRel) && givenRel !== realRel) {
     candidates.push(givenRel);
   }
@@ -531,34 +572,46 @@ export async function readQueryFile(file, { root, cwd = process.cwd() } = {}) {
     if (err.code !== 'ENOENT') {
       throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
     }
-    return readFile(realFile, 'utf8');
+    return;
   }
   // Same git options as the git skill's path-policy.js (the canonical .aiexclude check); skills
   // are self-contained, so keep the two in step when changing either.
-  const { stdout } = await sys.execFileAsync(
-    'git',
-    [
-      '-C',
-      realRoot,
-      '-c',
-      'core.quotepath=false',
-      '--literal-pathspecs',
-      'ls-files',
-      '-z',
-      '-o',
-      '-c',
-      '-i',
-      '--directory',
-      '--exclude-from=.aiexclude',
-      '--',
-      ...candidates,
-    ],
-    { cwd: realRoot },
-  );
+  let stdout;
+  try {
+    ({ stdout } = await sys.execFileAsync(
+      'git',
+      [
+        '-C',
+        realRoot,
+        '-c',
+        'core.quotepath=false',
+        '--literal-pathspecs',
+        'ls-files',
+        '-z',
+        '-o',
+        '-c',
+        '-i',
+        '--directory',
+        '--exclude-from=.aiexclude',
+        '--',
+        ...candidates,
+      ],
+      { cwd: realRoot },
+    ));
+  } catch (err) {
+    // For example a file inside a nested repository, which git will not match from the outer one
+    const detail = String(err.stderr || err.message)
+      .trim()
+      .split('\n')
+      .at(-1);
+    throw new Error(
+      `Query file '${file}' cannot be checked against the .aiexclude policy of ${realRoot} (${detail}). Move the query to a file in that repository or pass it inline.`,
+      { cause: err },
+    );
+  }
   if (stdout.trim()) {
     throw new Error(`Query file '${file}' is blocked by .aiexclude policy.`);
   }
-  return readFile(realFile, 'utf8');
 }
 
 async function main() {
@@ -582,7 +635,7 @@ async function main() {
 
   try {
     const query = options.queryFile ? await readQueryFile(options.queryFile) : options.query;
-    assertReadOnly(query);
+    assertReadOnly(query, { quoteTokens: !options.queryFile });
     const octokit = await getGhCliOctokit();
     const response = await runQuery({
       octokit,

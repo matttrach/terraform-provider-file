@@ -161,7 +161,8 @@ export function buildSearchArgs(options) {
     '--no-color',
     // diff.relative=true would hide commits and files outside the working directory
     '--no-relative',
-    `--max-count=${limit}`,
+    // One more than the limit, so the results can say whether more commits matched
+    `--max-count=${limit + 1}`,
     `--format=${LOG_FORMAT}`,
   ];
 
@@ -461,7 +462,17 @@ export function parseSearchOutput(raw, includeFiles = false, matchOptions = null
  * @param {CommitSearchOptions & {git?: import('simple-git').SimpleGit}} [params]
  * @returns {Promise<Array<CommitSearchResult>>}
  */
-export async function searchCommits({ git = simpleGit(), ...options } = {}) {
+export async function searchCommits(params = {}) {
+  return (await searchCommitsWithMeta(params)).commits;
+}
+
+/**
+ * Like searchCommits, but also reports whether more commits matched than the limit allowed.
+ * git is asked for one commit past the limit; that extra commit is dropped from the results.
+ * @param {CommitSearchOptions & {git?: import('simple-git').SimpleGit}} [params]
+ * @returns {Promise<{commits: Array<CommitSearchResult>, moreAvailable: boolean}>}
+ */
+export async function searchCommitsWithMeta({ git = simpleGit(), ...options } = {}) {
   const args = buildSearchArgs(options);
 
   if (options.branch) {
@@ -478,15 +489,18 @@ export async function searchCommits({ git = simpleGit(), ...options } = {}) {
     raw = await git.raw(args);
   } catch (err) {
     if (NO_COMMITS_PATTERN.test(err?.message || '')) {
-      return [];
+      return { commits: [], moreAvailable: false };
     }
     throw err;
   }
-  return parseSearchOutput(
+  const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
+  // Matches are budgeted in commit order, so the extra commit cannot take budget from kept ones
+  const parsed = parseSearchOutput(
     raw,
     Boolean(options.includeFiles),
     options.showMatches ? { matcher: buildLineMatcher(options), context: options.context } : null,
   );
+  return { commits: parsed.slice(0, limit), moreAvailable: parsed.length > limit };
 }
 
 /**
@@ -697,7 +711,7 @@ export function formatSearchResults(commits, options) {
       }
     }
   }
-  if (commits.length === limit) {
+  if (options.moreAvailable) {
     lines.push(`(Showing the first ${limit} result(s). Raise -n/--limit to see more.)`);
   }
   return lines.join('\n');
@@ -798,7 +812,7 @@ async function main() {
   const { json, showBody, ...searchOptions } = options;
   delete searchOptions.help;
   try {
-    const commits = await searchCommits(searchOptions);
+    const { commits, moreAvailable } = await searchCommitsWithMeta(searchOptions);
     if (json) {
       console.log(JSON.stringify(commits, null, 2));
       return;
@@ -807,7 +821,7 @@ async function main() {
       console.log(`No commits found matching ${describeSearch(searchOptions)}.`);
       return;
     }
-    console.log(formatSearchResults(commits, { ...searchOptions, showBody }));
+    console.log(formatSearchResults(commits, { ...searchOptions, showBody, moreAvailable }));
   } catch (err) {
     console.error(`❌ Error: ${String(err?.message || err).trim()}`);
     process.exitCode = 1;

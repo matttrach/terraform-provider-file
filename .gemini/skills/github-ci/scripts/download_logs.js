@@ -90,8 +90,9 @@ export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outp
     return { outputDir, jobsCount: savedCount, skippedJobIds: skipped };
   } catch (err) {
     // Do not leave a half-filled temp directory behind when this call created it
+    // A failed cleanup must not replace the download error the caller needs to see
     if (createdDir) {
-      await fs.rm(createdDir, { recursive: true, force: true });
+      await fs.rm(createdDir, { recursive: true, force: true }).catch(() => {});
     }
     throw err;
   }

@@ -1389,6 +1389,45 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     }
   });
 
+  await t.test('downloadLogs reports the download error even when removing its temp directory fails', async (tc) => {
+    const failing = {
+      paginate: async () => [{ id: 1, name: 'job', conclusion: 'failure' }],
+      rest: {
+        actions: {
+          listJobsForWorkflowRun: () => {},
+          downloadJobLogsForWorkflowRun: async () => {
+            throw Object.assign(new Error('HTTP 401'), { status: 401 });
+          },
+        },
+      },
+    };
+    const runId = 900000000 + Math.floor(Math.random() * 99999999);
+    const prefix = path.join(tmpdir(), `ci-logs-${runId}-`);
+    // The namespace object is frozen; scripts call rm through the mutable default export
+    const fsDefault = fsp.default;
+    const realRm = fsDefault.rm;
+    const created = [];
+    tc.mock.method(fsDefault, 'rm', async (target, opts) => {
+      if (String(target).startsWith(prefix)) {
+        created.push(target);
+        throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+      }
+      return realRm(target, opts);
+    });
+    try {
+      await assert.rejects(
+        downloadLogs({ octokit: failing, owner: 'o', repo: 'r', runId }),
+        (err) => err.status === 401,
+      );
+      assert.strictEqual(created.length, 1, 'cleanup was attempted');
+    } finally {
+      tc.mock.restoreAll();
+      for (const dir of created) {
+        await realRm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
   await t.test('safeJobFileName truncates to 100 characters to prevent ENAMETOOLONG errors', () => {
     const name = safeJobFileName({ id: 1, name: 'x'.repeat(400) });
     assert.strictEqual(name.length, MAX_JOB_FILE_NAME_LENGTH);
@@ -1696,6 +1735,7 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
 test('github-ci skill - view_run', async (t) => {
   const {
     buildLogMatcher,
+    buildViewRunParams,
     cleanLogLine,
     flattenBlocks,
     formatDuration,
@@ -1823,6 +1863,12 @@ test('github-ci skill - view_run', async (t) => {
       repoSpec: 'o/r',
     });
     assert.throws(() => resolveRunTarget('https://github.com/o/r/actions/runs/5', 'x/y'), /Conflicting repositories/);
+
+    // The job in a /job/<id> URL reaches viewRun, and an explicit -j wins over it
+    const jobUrl = resolveRunTarget('https://github.com/o/r/actions/runs/5/job/6');
+    assert.deepStrictEqual(buildViewRunParams({}, jobUrl), { job: '6', attempt: jobUrl.attempt });
+    assert.strictEqual(buildViewRunParams({ job: 'lint' }, jobUrl).job, 'lint');
+    assert.strictEqual(buildViewRunParams({}, resolveRunTarget('5')).job, undefined);
     assert.deepStrictEqual(resolveRunTarget('https://github.com/o/r/actions/runs/5/attempts/3'), {
       runId: 5,
       repoSpec: 'o/r',

@@ -592,6 +592,7 @@ export function parseCommitOptions(args) {
   let force = false;
   let setUpstream = false;
   let gpgSign = true;
+  let help = false;
   const files = [];
   let inFiles = false;
   let sawFilesFlag = false;
@@ -635,9 +636,17 @@ export function parseCommitOptions(args) {
       gpgSign = true;
     } else if (arg === '--no-gpg-sign') {
       gpgSign = false;
+    } else if (arg === '-h' || arg === '--help') {
+      help = true;
     } else {
       remainingArgs.push(arg);
     }
+  }
+
+  // Checked here rather than by scanning argv, so a message such as `-m -h` is committed
+  // instead of printing help and exiting 0 without a commit
+  if (help) {
+    return { help: true, message: '', gpgSign, push, pushArgs: { force, setUpstream } };
   }
 
   if (sawFilesFlag && files.length === 0) {
@@ -684,12 +693,6 @@ the target does not exist, a warning is printed and the built-in checks are used
 
 async function main() {
   const rawArgs = process.argv.slice(2);
-  const sep = rawArgs.indexOf('--');
-  const optionArgs = sep === -1 ? rawArgs : rawArgs.slice(0, sep);
-  if (optionArgs.includes('-h') || optionArgs.includes('--help')) {
-    printHelp();
-    process.exit(0);
-  }
 
   let parsed;
   try {
@@ -697,6 +700,10 @@ async function main() {
   } catch (err) {
     console.error(`❌ Error: ${err.message}`);
     process.exit(1);
+  }
+  if (parsed.help) {
+    printHelp();
+    process.exit(0);
   }
 
   if (!parsed.message) {

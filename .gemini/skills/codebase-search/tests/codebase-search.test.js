@@ -19,6 +19,7 @@ import { launchInteractive } from '../scripts/interactive.js';
 import {
   buildPatternMatcher,
   formatReadLinesFooter,
+  MAX_FILE_BYTES,
   parseLineSpec,
   parseReadLinesArgs,
   readLines,
@@ -1965,6 +1966,25 @@ test('codebase-search skill - read-lines.js', async (t) => {
     });
     assert.deepStrictEqual(res.output, ['line 19', 'line 20']);
     assert.strictEqual(res.startLine, 19);
+  });
+
+  await t.test('readLines refuses a file larger than it can load, before reading it', async () => {
+    let reads = 0;
+    const res = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '-t', '2']), {
+      fsRead: async () => {
+        reads++;
+        return numbered(10);
+      },
+      maxFileBytes: 10,
+    });
+    assert.match(res.error, /is \d+ bytes, more than the 10 bytes read-lines\.js can load\. Use grep\.js/);
+    assert.strictEqual(reads, 0);
+    assert.deepStrictEqual(res.lines, []);
+    assert.strictEqual(MAX_FILE_BYTES, 256 * 1024 * 1024);
+    const ok = await readLines('.gemini/system.md', parseReadLinesArgs(['x', '-t', '2', '-N']), {
+      fsRead: fakeRead(numbered(20)),
+    });
+    assert.deepStrictEqual(ok.output, ['line 19', 'line 20']);
   });
 
   await t.test('readLines treats a selection past EOF as empty, not as an error', async () => {

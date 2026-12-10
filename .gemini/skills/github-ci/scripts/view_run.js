@@ -594,6 +594,19 @@ Environment Variables:
 `);
 }
 
+/**
+ * Picks the job and attempt to show: an explicit -j/--job wins over the job in a /job/<id> URL.
+ * @param {{job?: string}} opts - Parsed CLI options
+ * @param {{jobId?: number|string, attempt?: number}} target - Result of resolveRunTarget
+ * @returns {{job: string|undefined, attempt: number|undefined}}
+ */
+export function buildViewRunParams(opts, target) {
+  return {
+    job: opts.job ?? (target.jobId ? String(target.jobId) : undefined),
+    attempt: target.attempt,
+  };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   let opts;
@@ -612,10 +625,10 @@ async function main() {
 
   const { owner, repo } = await getRepoDetails(target.repoSpec);
   const octokit = await getOctokit();
-  const job = opts.job ?? (target.jobId ? String(target.jobId) : undefined);
+  const { job, attempt } = buildViewRunParams(opts, target);
 
   try {
-    const result = await viewRun({ ...opts, octokit, owner, repo, runId: target.runId, job, attempt: target.attempt });
+    const result = await viewRun({ ...opts, octokit, owner, repo, runId: target.runId, job, attempt });
     if (opts.json) {
       console.log(JSON.stringify(toJsonResult(result), null, 2));
     } else {

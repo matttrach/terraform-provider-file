@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { autoCommitBlockReason } from '../orchestrator.js';
+
 import {
   buildImplementationPrompt,
   buildReviewerPrompt,
@@ -1668,47 +1670,53 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     assert.strictEqual(result.declined[0].reason, 'The caller already rejects nil.');
   });
 
-  await t.test('reports only declines the last reviewer re-raised as unresolved', async () => {
-    const runWith = async (reRaise) => {
-      let reviews = 0;
-      return runReviewRalphLoop({
-        stageFn: async () => {},
-        maxIterations: 3,
-        noProgressLimit: 2,
-        captureState: async () => ({
-          diff: 'staged diff',
-          status: 'M main.go',
-          diffHash: 'diff-hash',
-          plan: '## Review Plan',
-          changedFiles: ['main.go'],
-          modifiedFilesContext: '',
-        }),
-        detectChange: () => ({ hasChanged: false }),
-        sessionRunner: async ({ initialPrompt }) => {
-          if (initialPrompt.includes('Review iteration')) {
-            reviews++;
-            return reviews === 1 || reRaise ? '1. [critical] Add a nil check: main.go:3 - nil input panics' : '[]';
-          }
-          if (initialPrompt.includes('strict text analysis')) {
-            return JSON.stringify({ critical: 1, medium: 0, minor: 0 });
-          }
-          return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
-        },
-        validator: async () => ({ success: true }),
-        logger: () => {},
-      });
-    };
+  await t.test(
+    'a critical decline from an earlier pass still blocks auto-commit after the loop completes',
+    async () => {
+      const runWith = async (reRaise) => {
+        let reviews = 0;
+        return runReviewRalphLoop({
+          stageFn: async () => {},
+          maxIterations: 3,
+          noProgressLimit: 2,
+          captureState: async () => ({
+            diff: 'staged diff',
+            status: 'M main.go',
+            diffHash: 'diff-hash',
+            plan: '## Review Plan',
+            changedFiles: ['main.go'],
+            modifiedFilesContext: '',
+          }),
+          detectChange: () => ({ hasChanged: false }),
+          sessionRunner: async ({ initialPrompt }) => {
+            if (initialPrompt.includes('Review iteration')) {
+              reviews++;
+              return reviews === 1 || reRaise ? '1. [critical] Add a nil check: main.go:3 - nil input panics' : '[]';
+            }
+            if (initialPrompt.includes('strict text analysis')) {
+              return JSON.stringify({ critical: 1, medium: 0, minor: 0 });
+            }
+            return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
+          },
+          validator: async () => ({ success: true }),
+          logger: () => {},
+        });
+      };
 
-    // The next reviewer saw the decline and did not raise it again, so it accepted the reason
-    const accepted = await runWith(false);
-    assert.strictEqual(accepted.declined.length, 1);
-    assert.deepStrictEqual(accepted.unresolvedDeclined, []);
+      // The next reviewer did not raise the decline again and the loop completed, but nothing
+      // proves the decline was right, so an unattended run must not commit it
+      const omitted = await runWith(false);
+      assert.strictEqual(omitted.completed, true);
+      assert.strictEqual(omitted.declined.length, 1);
+      assert.strictEqual(omitted.declined[0].severity, 'critical');
+      assert.match(autoCommitBlockReason(omitted), /Auto-commit skipped: .* #1\b/);
 
-    // The reviewer kept raising it, so the disagreement is still open
-    const disputed = await runWith(true);
-    assert.ok(disputed.unresolvedDeclined.length >= 1);
-    assert.strictEqual(disputed.unresolvedDeclined[0].severity, 'critical');
-  });
+      // The reviewer kept raising it, so the disagreement is still open
+      const disputed = await runWith(true);
+      assert.ok(disputed.declined.length >= 1);
+      assert.match(autoCommitBlockReason(disputed), /Auto-commit skipped/);
+    },
+  );
 
   await t.test('skips implementation and completes convergence when only minor suggestions exist', async () => {
     const sessionsInvoked = [];

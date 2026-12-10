@@ -42,9 +42,12 @@ export async function getDefaultBranches(git) {
  * @returns {boolean}
  */
 export function isProtectedBranch(branch, defaultBranches = []) {
-  const leaf = branch.toLowerCase().trim().split('/').pop();
+  const name = branch.toLowerCase().trim();
+  const leaf = name.split('/').pop();
   const defaults = Array.isArray(defaultBranches) ? defaultBranches : defaultBranches ? [defaultBranches] : [];
-  return PROTECTED_BRANCHES.includes(leaf) || defaults.includes(branch);
+  // Compared like main/master: case-insensitive and trimmed, since a case-insensitive
+  // filesystem can resolve 'Develop' to the same loose ref as 'develop'
+  return PROTECTED_BRANCHES.includes(leaf) || defaults.some((d) => String(d).toLowerCase().trim() === name);
 }
 
 /**

@@ -19,6 +19,7 @@ import {
   parseSearchArgs,
   parseSearchOutput,
   searchCommits,
+  searchCommitsWithMeta,
   unquoteGitPath,
   validateSearchOptions,
 } from '../scripts/search_commits.js';
@@ -187,7 +188,8 @@ test('git skill - buildSearchArgs', async (t) => {
       '--no-show-signature',
       '--no-color',
       '--no-relative',
-      '--max-count=3',
+      // One past the limit, to tell whether more commits matched
+      '--max-count=4',
     ]);
     assert.ok(args[9].startsWith('--format='));
     assert.deepStrictEqual(args.slice(10), [
@@ -214,7 +216,7 @@ test('git skill - buildSearchArgs', async (t) => {
 
   await t.test('uses the default limit and --all', () => {
     const args = buildSearchArgs({ diffRegex: 'x', allRefs: true });
-    assert.ok(args.includes(`--max-count=${DEFAULT_SEARCH_LIMIT}`));
+    assert.ok(args.includes(`--max-count=${DEFAULT_SEARCH_LIMIT + 1}`));
     assert.deepStrictEqual(args.slice(-3), ['-Gx', '--all', '--']);
   });
 });
@@ -248,11 +250,13 @@ test('git skill - parseSearchOutput and formatSearchResults', async (t) => {
 
   await t.test('formats text output with optional body, files, and a limit note', () => {
     const commits = parseSearchOutput(raw, true);
-    const text = formatSearchResults(commits, { grep: ['fix'], showBody: true, limit: 2 });
+    const text = formatSearchResults(commits, { grep: ['fix'], showBody: true, limit: 2, moreAvailable: true });
     assert.match(text, /^=== 2 commit\(s\) matching message ~ "fix"; ref: HEAD ===/);
     assert.match(text, /\naaaa111 2026-01-02 Alice: fix: one\n {4}body line 1\n {4}body line 2\n {4}src\/a\.go\n/);
     assert.match(text, /Raise -n\/--limit/);
     assert.doesNotMatch(formatSearchResults(commits, { grep: ['fix'] }), /body line|Raise/);
+    // Exactly limit results is not proof that more exist
+    assert.doesNotMatch(formatSearchResults(commits, { grep: ['fix'], limit: 2 }), /Raise/);
   });
 
   await t.test('decodes quoted --files names', () => {
@@ -332,6 +336,21 @@ test('git skill - searchCommits against a real repository', async (t) => {
       assert.strictEqual((await searchCommits({ git, grep: ['side branch'], branch: 'side' })).length, 1);
       assert.strictEqual((await searchCommits({ git, grep: ['side branch'], allRefs: true })).length, 1);
       assert.strictEqual((await searchCommits({ git, grep: ['fix'], allRefs: true, limit: 1 })).length, 1);
+    });
+
+    await t.test('reports more results only when more commits matched than the limit', async () => {
+      const more = await searchCommitsWithMeta({ git, grep: ['fix'], allRefs: true, limit: 1 });
+      assert.strictEqual(more.commits.length, 1);
+      assert.strictEqual(more.moreAvailable, true);
+      const exact = await searchCommitsWithMeta({ git, grep: ['gamma'], limit: 1 });
+      assert.deepStrictEqual(
+        exact.commits.map((c) => c.subject),
+        ['fix: gamma handling'],
+      );
+      assert.strictEqual(exact.moreAvailable, false);
+      const both = await searchCommitsWithMeta({ git, grep: ['fix'], allRefs: true, limit: 2 });
+      assert.strictEqual(both.commits.length, 2);
+      assert.strictEqual(both.moreAvailable, false);
     });
 
     await t.test('reports unknown refs and invalid regexes instead of returning nothing', async () => {

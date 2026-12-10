@@ -2247,10 +2247,8 @@ export const DEFAULT_REVIEWER_INSTRUCTIONS =
  * @param {string} [options.flashModel='gemini-3.8-flash'] - Flash model for implementing suggestions
  * @param {string} [options.flashLiteModel='gemini-3.1-flash-lite'] - Flash-Lite model for tallying counts
  * @param {Object} [options.models] - Models dictionary containing { pro, flash, flash_lite }
- * @returns {Promise<{success: boolean, completed: boolean, iterations: number, reason: string, finalState: Object, validationResult: Object, history: Array<Object>, declined: Array<{id: number, severity: string, text: string, reason: string}>, unresolvedDeclined: Array<{id: number, severity: string, text: string, reason: string}>}>}
+ * @returns {Promise<{success: boolean, completed: boolean, iterations: number, reason: string, finalState: Object, validationResult: Object, history: Array<Object>, declined: Array<{id: number, severity: string, text: string, reason: string}>}>}
  *   `declined` lists every suggestion the implementer declined, so callers can show them.
- *   `unresolvedDeclined` lists only the declines from the last review pass, which the
- *   reviewer has not yet accepted by leaving them out of a later review.
  */
 export async function runReviewRalphLoop(options = {}) {
   const {
@@ -2292,10 +2290,6 @@ export async function runReviewRalphLoop(options = {}) {
   // Suggestions the implementer declined in earlier iterations, shown to later reviewers so the
   // same suggestion is not raised (and declined) again on every pass.
   const declinedSoFar = [];
-  // Declines from the most recent review pass only. The reviewer is told not to re-raise a
-  // decline whose reason holds, so a decline it does not raise again counts as accepted and
-  // only these still-disputed ones should stop an unattended commit.
-  let lastDeclined = [];
 
   const reviewIterationRunner = async ({
     iteration,
@@ -2305,7 +2299,6 @@ export async function runReviewRalphLoop(options = {}) {
     logger: iterLogger,
   }) => {
     const activeLogger = typeof iterLogger === 'function' ? iterLogger : logger;
-    lastDeclined = [];
     const activeReviewModel = iteration <= proReviewIterations ? resolvedProModel : resolvedFlashModel;
     activeLogger(
       `\n🤔 [Review Loop] Step 1: Reviewer (${activeReviewModel}) evaluating staged code (Iteration ${iteration}/${totalIterations})...`,
@@ -2445,7 +2438,6 @@ export async function runReviewRalphLoop(options = {}) {
     });
 
     declinedSoFar.push(...(innerResult?.declined || []));
-    lastDeclined = [...(innerResult?.declined || [])];
     const isSuccess = Boolean(innerResult?.success);
     const failureMsg = !isSuccess ? describeInnerLoopFailure(innerResult) : null;
 
@@ -2476,5 +2468,5 @@ export async function runReviewRalphLoop(options = {}) {
     requireInitialDiff,
   });
   // Declines are otherwise only visible in one iteration's log, so return them for the summary
-  return { ...loopResult, declined: [...declinedSoFar], unresolvedDeclined: [...lastDeclined] };
+  return { ...loopResult, declined: [...declinedSoFar] };
 }

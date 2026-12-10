@@ -25,9 +25,22 @@ function silenceOutput() {
   };
 }
 
-function outputResult(obj) {
-  originalWrite.call(process.stdout, JSON.stringify(obj) + '\n');
+/**
+ * Writes the decision and exits once stdout has drained. Calling process.exit() straight
+ * after a write cuts off output to a pipe beyond the pipe buffer (64KB on macOS), and the CLI
+ * treats unparseable hook output as allow, so a truncated deny would let the tool run. The
+ * returned promise never settles, so awaiting it stops the caller.
+ * @param {object} obj
+ * @returns {Promise<never>}
+ */
+function respondAndExit(obj) {
+  return new Promise(() => {
+    originalWrite.call(process.stdout, JSON.stringify(obj) + '\n', () => process.exit(0));
+  });
 }
+
+/** Longest tool input echoed back in a deny reason. */
+const MAX_ECHOED_INPUT = 2000;
 
 // Loaded dynamically so that a broken constants.js still produces a deny decision: the CLI
 // treats a hook that exits with an error as non-blocking and would run the tool.
@@ -36,8 +49,7 @@ try {
   constants = await import('./constants.js');
 } catch (error) {
   if (isMainModule()) {
-    outputResult({ decision: 'deny', reason: 'Hook constants failed to load; denying for safety.' });
-    process.exit(0);
+    await respondAndExit({ decision: 'deny', reason: 'Hook constants failed to load; denying for safety.' });
   }
   throw error;
 }
@@ -392,18 +404,69 @@ const NON_SHELL_INTERPRETERS = new Set(['node', 'python', 'python2', 'python3', 
 /**
  * Interpreter flags that run something other than stdin (`node --test`, `python3 -m pytest`)
  * or only print information, so an interpreter given one of them and no operand is allowed.
+ * Per interpreter, because the same letter differs: `node -v` prints the version, while
+ * `python3 -v` is verbose mode and `perl -mstrict` loads a module, and both then run stdin.
  */
-const INTERPRETER_NO_STDIN_FLAGS = new Set(['--test', '--run', '-m', '-v', '-V', '--version', '-h', '--help']);
-
-/** Short-option clusters that contain an interpreter's eval option, per interpreter. */
-const NON_SHELL_EVAL_CLUSTER = new Map([
-  ['perl', /^-[A-Za-z]*[eE]/],
-  ['ruby', /^-[A-Za-z]*e/],
-  ['node', /^-[A-Za-z]*[ep]/],
-  ['python', /^-[A-Za-z]*c/],
-  ['python2', /^-[A-Za-z]*c/],
-  ['python3', /^-[A-Za-z]*c/],
+const PYTHON_NO_STDIN_FLAGS = new Set(['-m', '-V', '--version', '-h', '--help']);
+const INTERPRETER_NO_STDIN_FLAGS = new Map([
+  ['node', new Set(['--test', '--run', '-v', '--version', '-h', '--help'])],
+  ['python', PYTHON_NO_STDIN_FLAGS],
+  ['python2', PYTHON_NO_STDIN_FLAGS],
+  ['python3', PYTHON_NO_STDIN_FLAGS],
+  ['perl', new Set(['-v', '-V', '--version', '-h', '--help'])],
+  ['ruby', new Set(['--version', '-h', '--help'])],
 ]);
+
+/**
+ * Returns true when an interpreter flag means stdin is not read as code.
+ * @param {string} baseName - Interpreter name, e.g. `python3`
+ * @param {string} flag
+ * @returns {boolean}
+ */
+export function interpreterFlagSkipsStdin(baseName, flag) {
+  if (INTERPRETER_NO_STDIN_FLAGS.get(baseName)?.has(flag.split('=')[0])) {
+    return true;
+  }
+  // `python3 -mjson.tool` runs a module, like `-m json.tool`
+  return PYTHON_NO_STDIN_FLAGS === INTERPRETER_NO_STDIN_FLAGS.get(baseName) && /^-m./.test(flag);
+}
+
+/**
+ * Per interpreter, the short options that evaluate code and the short options whose argument
+ * is glued to the rest of the cluster (`ruby -Itest`, `perl -MList::Util`, `python3 -Xdev`).
+ */
+const NON_SHELL_EVAL_OPTIONS = new Map([
+  ['perl', { evalChars: 'eE', argChars: 'IMmx' }],
+  ['ruby', { evalChars: 'e', argChars: 'IrCxEF' }],
+  ['node', { evalChars: 'ep', argChars: 'rC' }],
+  ['python', { evalChars: 'c', argChars: 'XW' }],
+  ['python2', { evalChars: 'c', argChars: 'XW' }],
+  ['python3', { evalChars: 'c', argChars: 'XW' }],
+]);
+
+/**
+ * Returns true when a short-option cluster contains the interpreter's eval option before
+ * any option that takes the rest of the cluster as its argument: `perl -ne`, `perl -0777ne`
+ * and `python3 -Bc` do, while `ruby -Itest` and `perl -Mfeature=say` do not.
+ * @param {string} baseName - Interpreter name, e.g. `perl`
+ * @param {string} flag - A token starting with a single `-`
+ * @returns {boolean}
+ */
+export function clusterHasEvalOption(baseName, flag) {
+  const spec = NON_SHELL_EVAL_OPTIONS.get(baseName);
+  if (!spec || !/^-[^-]/.test(flag)) {
+    return false;
+  }
+  for (const ch of flag.slice(1)) {
+    if (spec.evalChars.includes(ch)) {
+      return true;
+    }
+    if (spec.argChars.includes(ch)) {
+      return false;
+    }
+  }
+  return false;
+}
 
 // Matches a POSIX function definition such as `f() { ...; }`. The tokenizer drops the
 // parentheses and braces, so the body would otherwise be misread as arguments to `f`.
@@ -946,8 +1009,8 @@ function extractExecutables(rawTokens, depth = 0) {
             flag.startsWith('--eval') ||
             flag.startsWith('--print') ||
             flag.startsWith('-p') ||
-            // Short-option clusters that end in the eval option: `perl -ne`, `perl -E`, `python3 -Bc`.
-            (!flag.startsWith('--') && NON_SHELL_EVAL_CLUSTER.get(baseName)?.test(flag)));
+            // Short-option clusters that contain the eval option: `perl -ne`, `perl -E`, `python3 -Bc`.
+            clusterHasEvalOption(baseName, flag));
         const isEnvSplit = baseName === 'env' && (flag.startsWith('-S') || flag.startsWith('--split-string'));
         if (Boolean(shellClusterMatch) || isNonShellEval || isEnvSplit || isSuCommand) {
           const isAttached = shellClusterMatch
@@ -1152,8 +1215,7 @@ function extractExecutables(rawTokens, depth = 0) {
         const interpreterFlags = tokens.slice(wrapperArgsStart, idx);
         if (
           interpreterFlags.includes('-') ||
-          (idx >= tokens.length &&
-            !interpreterFlags.some((t) => INTERPRETER_NO_STDIN_FLAGS.has(t.split('=')[0]) || /^-m./.test(t)))
+          (idx >= tokens.length && !interpreterFlags.some((t) => interpreterFlagSkipsStdin(baseName, t)))
         ) {
           executables.push(denyMarker());
           return executables;
@@ -1691,9 +1753,18 @@ export function globTargetsProtectedPath(pattern) {
   if (!/[*?]/.test(pattern)) {
     return false;
   }
+  // The samples are repo-relative, so a pattern under a literal prefix such as an absolute
+  // dir_path (`/home/u/repo/.gemini/orch*/**`) is also tried from each later segment
+  const segments = pattern.split('/');
+  const suffixes = [pattern];
+  for (let i = 1; i < segments.length && !/[*?[{]/.test(segments[i - 1]); i++) {
+    suffixes.push(segments.slice(i).join('/'));
+  }
   try {
-    return PROTECTED_GLOB_SAMPLES.some(
-      ([sample, decoy]) => path.posix.matchesGlob(sample, pattern) && !path.posix.matchesGlob(decoy, pattern),
+    return suffixes.some((suffix) =>
+      PROTECTED_GLOB_SAMPLES.some(
+        ([sample, decoy]) => path.posix.matchesGlob(sample, suffix) && !path.posix.matchesGlob(decoy, suffix),
+      ),
     );
   } catch {
     return true;
@@ -1989,27 +2060,26 @@ async function main() {
     const rawData = Buffer.concat(buffers).toString('utf-8');
     inputData = JSON.parse(rawData);
   } catch {
-    outputResult({
+    await respondAndExit({
       decision: 'deny',
       reason: 'Failed to parse input parameters.',
     });
-    process.exit(0);
   }
 
   const { tool_name, tool_input } = inputData;
   const decision = evaluateRules(tool_name, tool_input);
 
   if (decision === 'deny') {
-    const proposedCall = `${tool_name}(${JSON.stringify(tool_input || {})})`;
-    outputResult({
+    // A write_file payload can be megabytes; the reason only needs to identify the call
+    const input = JSON.stringify(tool_input || {});
+    const shownInput = input.length > MAX_ECHOED_INPUT ? `${input.slice(0, MAX_ECHOED_INPUT)}…(truncated)` : input;
+    await respondAndExit({
       decision: 'deny',
-      reason: `tool call ${proposedCall} was detected as potentially destructive`,
+      reason: `tool call ${tool_name}(${shownInput}) was detected as potentially destructive`,
     });
-    process.exit(0);
   }
 
-  outputResult({ decision: 'allow' });
-  process.exit(0);
+  await respondAndExit({ decision: 'allow' });
 }
 
 /**
@@ -2031,7 +2101,6 @@ if (isMainModule()) {
   silenceOutput();
   main().catch(() => {
     // Fail closed on an unexpected crash: a security hook must never allow by default.
-    outputResult({ decision: 'deny', reason: 'Hook crashed; denying for safety.' });
-    process.exit(0);
+    return respondAndExit({ decision: 'deny', reason: 'Hook crashed; denying for safety.' });
   });
 }

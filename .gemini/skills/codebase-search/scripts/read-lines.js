@@ -13,6 +13,9 @@ import { isMainModule } from './is-main-module.js';
 export const DEFAULT_LIMIT = 200;
 export const DEFAULT_MAX_BYTES = 50000;
 export const DEFAULT_AROUND_CONTEXT = 5;
+// The whole file is read and split into lines, so a multi-GB file would exhaust memory or hit
+// the maximum string length; refuse it with a clear message instead.
+export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 
 export const USAGE = `
 Usage: node read-lines.js <file_path> [options]
@@ -451,10 +454,10 @@ function looksBinary(content) {
  *
  * @param {string} filePath - Path to the file, relative to the repository root
  * @param {object} options - Options from parseReadLinesArgs
- * @param {object} [inject] - Dependency injection for tests
+ * @param {object} [inject] - Dependency injection for tests (fsRead, maxFileBytes)
  * @returns {Promise<object>} Result with `lines` (raw), `output` (formatted), range metadata, or `error`
  */
-export async function readLines(filePath, options = {}, { fsRead = fs.readFile } = {}) {
+export async function readLines(filePath, options = {}, { fsRead = fs.readFile, maxFileBytes = MAX_FILE_BYTES } = {}) {
   const empty = {
     lines: [],
     output: [],
@@ -486,7 +489,8 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
   }
   // A directory (including the repository root, whose relative path is empty) can never be read,
   // so say so before the .aiexclude check, which cannot evaluate an empty path.
-  if ((await fs.stat(resolvedPath).catch(() => null))?.isDirectory()) {
+  const stat = await fs.stat(resolvedPath).catch(() => null);
+  if (stat?.isDirectory()) {
     return { ...empty, error: `'${filePath}' is a directory. Use find-files.js to list its files.` };
   }
 
@@ -496,6 +500,12 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile }
     }
   } catch (err) {
     return { ...empty, error: `Security policy check failed for '${filePath}': ${err.message}` };
+  }
+  if (stat && stat.size > maxFileBytes) {
+    return {
+      ...empty,
+      error: `'${filePath}' is ${stat.size} bytes, more than the ${maxFileBytes} bytes read-lines.js can load. Use grep.js to find the lines you need.`,
+    };
   }
 
   let raw;

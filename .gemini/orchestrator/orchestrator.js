@@ -488,17 +488,21 @@ export function formatDeclinedSuggestions(declined = []) {
 /**
  * Explains why --auto-commit must stop when the implementer declined a critical suggestion: an
  * unattended run would otherwise commit it with no human looking at the decline.
+ * Every critical decline from the whole run counts, even one a later reviewer did not raise
+ * again: suggestion IDs and wording change between review passes, so a later pass cannot be
+ * shown to have resolved or accepted it, and an unattended run fails closed instead.
  * Returns an empty string when auto-commit may proceed.
- * @param {Array<{id: number, severity?: string}>} [declined]
+ * @param {{declined?: Array<{id: number, severity?: string}>}} [loopResult] - The review loop result
  * @returns {string}
  */
-export function autoCommitBlockReason(declined = []) {
+export function autoCommitBlockReason(loopResult = {}) {
+  const declined = loopResult?.declined;
   const critical = Array.isArray(declined) ? declined.filter((d) => d.severity === 'critical') : [];
   if (critical.length === 0) {
     return '';
   }
   const ids = critical.map((d) => `#${d.id}`).join(', ');
-  return `❌ Auto-commit skipped: the implementer declined critical suggestion(s) ${ids}. The changes are left uncommitted; review the declines above, then commit manually.`;
+  return `❌ Auto-commit skipped: the implementer declined critical suggestion(s) ${ids}. A later review pass may have addressed them, but an unattended run cannot confirm that. The changes are left uncommitted; review the declines above, then commit manually.`;
 }
 
 export const USAGE = `
@@ -1317,7 +1321,7 @@ ${activePlanContent}
       console.log('======================================\n');
 
       if (cliOptions.autoCommit) {
-        const blockReason = autoCommitBlockReason(loopResult.unresolvedDeclined ?? loopResult.declined);
+        const blockReason = autoCommitBlockReason(loopResult);
         if (blockReason) {
           console.error(blockReason);
           process.exitCode = 1;
@@ -1408,7 +1412,7 @@ ${activePlanContent}
     }
 
     if (cliOptions.autoCommit) {
-      const blockReason = autoCommitBlockReason(loopResult.unresolvedDeclined ?? loopResult.declined);
+      const blockReason = autoCommitBlockReason(loopResult);
       if (blockReason) {
         console.error(blockReason);
         process.exitCode = 1;

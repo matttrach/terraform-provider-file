@@ -95,7 +95,7 @@ To view the pull request for the current branch:
 node ./scripts/view_pr.js
 ```
 
-The current-branch lookup matches open PRs whose head is your branch on the repository you push it to: the branch's `pushRemote`, then `remote.pushDefault`, then `origin`. When `origin` is the base repository (a `gh repo fork` setup), the branch's tracking remote is used if it points at a fork. If several open PRs match, the script warns and does not pick one, so pass the PR number explicitly.
+The current-branch lookup matches open PRs whose head is your branch on the repository you push it to: the branch's `pushRemote`, then `remote.pushDefault`, then the branch's tracking remote when it tracks a branch of the same name (as `git push -u` or `switch-branch.js` set up), then `origin`. When `origin` is the base repository (a `gh repo fork` setup), the branch's tracking remote is used if it points at a fork. If several open PRs match, the script warns and does not pick one, so pass the PR number explicitly.
 
 To view a specific PR by number, URL, or branch name, optionally in another repository (`-R`; a PR URL selects its repository automatically):
 

@@ -442,6 +442,10 @@ test('git skill - rename-branch.js', async (t) => {
     assert.strictEqual(isProtectedBranch('fix/main', null), true);
     assert.strictEqual(isProtectedBranch('Release/MASTER'), true);
     assert.strictEqual(isProtectedBranch('main-fix'), false);
+    // Remote default branches compare like main/master: case-insensitive and trimmed
+    assert.strictEqual(isProtectedBranch('Develop', ['develop']), true);
+    assert.strictEqual(isProtectedBranch('develop ', 'develop'), true);
+    assert.strictEqual(isProtectedBranch('develop-x', 'develop'), false);
   });
 
   await t.test('protects the default branch of every remote, not only origin', async () => {
@@ -672,6 +676,39 @@ test('git skill - rebase.js', async (t) => {
       assert.strictEqual(runGit(dir, 'rev-parse', 'HEAD').trim(), before);
       await assert.rejects(abortRebase({ cwd: dir }), /No rebase is in progress/);
       await assert.rejects(continueRebase({ cwd: dir }), /No rebase is in progress/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('reports a failed abort as still in progress, not as a failed start', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      // A leftover index.lock makes git refuse to reset the working tree
+      const lock = path.join(dir, '.git', 'index.lock');
+      await fs.writeFile(lock, '');
+      const result = await abortRebase({ cwd: dir });
+      await fs.rm(lock);
+      assert.strictEqual(result.status, 'failed');
+      assert.strictEqual(result.action, 'abort');
+      assert.ok(result.rebase, 'the rebase is still in progress');
+      const text = formatRebaseResult(result);
+      assert.match(text, /Abort failed; the rebase is still in progress/);
+      assert.doesNotMatch(text, /No rebase is in progress/);
+      assert.strictEqual((await rebaseStatus({ cwd: dir })).status, 'conflict');
+      assert.strictEqual((await abortRebase({ cwd: dir })).status, 'aborted');
+
+      // A timed-out abort must not get the "stalled before the rebase began" advice
+      const timedOut = formatRebaseResult({
+        status: 'failed',
+        action: 'abort',
+        conflicts: [],
+        rebase: result.rebase,
+        output: 'git rebase timed out after 600s and was stopped.',
+      });
+      assert.match(timedOut, /still in progress/);
+      assert.doesNotMatch(timedOut, /before the rebase began/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
