@@ -23,7 +23,7 @@ import {
 } from '../scripts/commit.js';
 import { createBranch, parseCreateBranchArgs } from '../scripts/create-branch.js';
 import { getBranchChanges, parseBranchChangesArgs } from '../scripts/get_branch_changes.js';
-import { getCommitFiles } from '../scripts/get_commit_files.js';
+import { getCommitFiles, parseCommitFilesArgs } from '../scripts/get_commit_files.js';
 import {
   getCommitLog,
   parseCommitLogArgs,
@@ -54,7 +54,7 @@ import {
   stageFiles,
 } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
-import { unstageFiles } from '../scripts/unstage-files.js';
+import { parseUnstageArgs, unstageFiles } from '../scripts/unstage-files.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -639,6 +639,46 @@ test('git skill - stageFiles unit tests', async (t) => {
       includeUntracked: true,
       files: ['x.txt', '-y.txt'],
     });
+  });
+
+  await t.test('parseStageFilesArgs rejects unknown options before --', () => {
+    assert.throws(
+      () => parseStageFilesArgs(['-p', 'foo.go']),
+      /Unknown option '-p'\. Put paths that start with '-' after '--'/,
+    );
+    assert.throws(() => parseStageFilesArgs(['-n']), /Unknown option '-n'/);
+    assert.throws(() => parseStageFilesArgs(['a.txt', '--force']), /Unknown option '--force'/);
+    assert.deepStrictEqual(parseStageFilesArgs(['--', '-n']).files, ['-n']);
+  });
+});
+
+test('git skill - CLI parsers for unstage-files.js and get_commit_files.js', async (t) => {
+  await t.test('parseUnstageArgs accepts --all and paths, and rejects unknown options before --', () => {
+    assert.deepStrictEqual(parseUnstageArgs(['a.txt', 'b.txt']), { files: ['a.txt', 'b.txt'], all: false });
+    assert.deepStrictEqual(parseUnstageArgs(['-A']), { files: [], all: true });
+    assert.deepStrictEqual(parseUnstageArgs(['--all']), { files: [], all: true });
+    assert.deepStrictEqual(parseUnstageArgs(['x.txt', '--', '-y.txt', '--all']), {
+      files: ['x.txt', '-y.txt', '--all'],
+      all: false,
+    });
+    assert.throws(
+      () => parseUnstageArgs(['-p', 'a.txt']),
+      /Unknown option '-p'\. Put paths that start with '-' after '--'/,
+    );
+    assert.throws(() => parseUnstageArgs(['a.txt', '--staged']), /Unknown option '--staged'/);
+  });
+
+  await t.test('parseCommitFilesArgs takes one commit as a positional or with -c/--commit', () => {
+    assert.deepStrictEqual(parseCommitFilesArgs([]), { commit: 'HEAD', json: false });
+    assert.deepStrictEqual(parseCommitFilesArgs(['abc123', '--json']), { commit: 'abc123', json: true });
+    assert.deepStrictEqual(parseCommitFilesArgs(['-c', 'abc123']), { commit: 'abc123', json: false });
+    assert.deepStrictEqual(parseCommitFilesArgs(['--commit=abc123']), { commit: 'abc123', json: false });
+    assert.deepStrictEqual(parseCommitFilesArgs(['-c=HEAD~1']), { commit: 'HEAD~1', json: false });
+    assert.throws(() => parseCommitFilesArgs(['abc', 'def']), /Unexpected argument 'def': the commit is already 'abc'/);
+    assert.throws(() => parseCommitFilesArgs(['-c', 'abc', 'def']), /the commit is already 'abc'/);
+    assert.throws(() => parseCommitFilesArgs(['-c']), /Option '-c' requires a value/);
+    assert.throws(() => parseCommitFilesArgs(['--commit=']), /Option '--commit' requires a value/);
+    assert.throws(() => parseCommitFilesArgs(['--stat']), /Unknown option '--stat'/);
   });
 });
 

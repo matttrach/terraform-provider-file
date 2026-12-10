@@ -615,3 +615,17 @@ test('block-restricted-commands.js runs when invoked through a symlink', async (
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('expandGlobCandidates expands braces and bracket classes into literal candidates', async () => {
+  const { expandGlobCandidates, expandBracketClass } = await import('./block-restricted-commands.js');
+  assert.deepStrictEqual(expandBracketClass('a-cx'), ['a', 'b', 'c', 'x']);
+  assert.deepStrictEqual(expandBracketClass('-e'), ['-', 'e']);
+  assert.strictEqual(expandBracketClass('\u0000-\uffff'), null);
+  assert.ok(expandGlobCandidates('.[d-f]nv').includes('.env'), 'a range must include its middle characters');
+  assert.deepStrictEqual(expandGlobCandidates('.gemini/{docs,hooks}/*.js'), [
+    '.gemini/docs/*.js',
+    '.gemini/hooks/*.js',
+  ]);
+  assert.deepStrictEqual(expandGlobCandidates('.[!x]nv'), ['.nv']);
+  assert.strictEqual(expandGlobCandidates('{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'), null);
+});

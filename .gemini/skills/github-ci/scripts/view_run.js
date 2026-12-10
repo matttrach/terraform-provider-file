@@ -102,6 +102,9 @@ export function flattenBlocks(blocks, limit) {
   const entries = [];
   let count = 0;
   for (const block of blocks) {
+    if (count >= limit) {
+      return { entries, truncated: true };
+    }
     if (entries.length > 0) {
       entries.push({ separator: true });
     }

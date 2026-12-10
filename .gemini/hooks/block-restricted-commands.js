@@ -17,6 +17,7 @@ import {
   LOOP_HEADER_WORDS,
   UNPARSEABLE_WORDS,
   EXEC_ENV_VARS,
+  SAFE_NODE_OPTION,
   PAGER_VARS,
   SAFE_PAGER_VALUE,
   VAR_SETTING_BUILTINS,
@@ -202,6 +203,10 @@ function isUnsafeEnvAssignment(token) {
     return false;
   }
   const value = rawValue.replace(/^["']|["']$/g, '').trim();
+  if (name === 'NODE_OPTIONS') {
+    // Only memory and diagnostics flags; an append could add --require to an existing value.
+    return Boolean(append) || !value.split(/\s+/).every((opt) => SAFE_NODE_OPTION.test(opt));
+  }
   // Appending can turn a plain pager into a command, so only a plain assignment is allowed.
   return !(PAGER_VARS.has(name) && !append && SAFE_PAGER_VALUE.test(value));
 }
@@ -961,8 +966,9 @@ const FETCH_OPTIONS_WITH_ARG = new Set([
 
 /**
  * Returns true when `git fetch` arguments write local refs outside refs/remotes/: a
- * command-line refspec with a destination (`origin main:main`), or a `--refmap` whose
- * destination is not a remote-tracking ref (`--refmap=refs/heads/*:refs/heads/*`).
+ * command-line refspec whose destination is not a remote-tracking ref (`origin main:main`),
+ * or such a `--refmap` (`--refmap=refs/heads/*:refs/heads/*`). A refspec that only updates a
+ * remote-tracking ref (`origin +refs/heads/main:refs/remotes/origin/main`) is allowed.
  */
 function fetchWritesLocalRefs(subCmdArgs) {
   const positionals = [];
@@ -990,10 +996,11 @@ function fetchWritesLocalRefs(subCmdArgs) {
     positionals.push(arg);
   }
   const writesOutsideRemotes = (refspec) => {
-    const colon = refspec.indexOf(':');
-    return colon !== -1 && !refspec.slice(colon + 1).startsWith('refs/remotes/');
+    const clean = refspec.replace(/^["']|["']$/g, '');
+    const colon = clean.indexOf(':');
+    return colon !== -1 && !clean.slice(colon + 1).startsWith('refs/remotes/');
   };
-  return positionals.some((a, i) => i > 0 && a.includes(':')) || refmaps.some(writesOutsideRemotes);
+  return positionals.some((a, i) => i > 0 && writesOutsideRemotes(a)) || refmaps.some(writesOutsideRemotes);
 }
 
 function isStatementMutatingGit(statement) {
@@ -1028,6 +1035,17 @@ function isStatementMutatingGit(statement) {
         if (
           [noun, verb, ...rest].some(
             (p) => p !== undefined && (p.includes('$') || MUTATING_GH_VERBS.has(p) || MUTATING_GIT_SUBCOMMANDS.has(p)),
+          )
+        ) {
+          return true;
+        }
+        // `gh auth status -t/--show-token` prints the token, like the denied `gh auth token`.
+        if (
+          noun === 'auth' &&
+          verb === 'status' &&
+          args.some(
+            (a) =>
+              a === '--show-token' || a.startsWith('--show-token=') || (/^-[A-Za-z]*t/.test(a) && !a.startsWith('--')),
           )
         ) {
           return true;
@@ -1270,6 +1288,80 @@ function isPathBlacklisted(target) {
 /** Names of the content-search tool: the built-in and the orchestrator's alias. */
 const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch']);
 
+/** Most literal candidates one glob may expand to before the hook gives up and denies. */
+const MAX_GLOB_CANDIDATES = 256;
+
+/**
+ * Lists the characters a bracket class such as `a-cx` matches, expanding
+ * ranges. Returns null when the class matches more than MAX_GLOB_CANDIDATES
+ * characters, so the caller denies instead of guessing.
+ */
+export function expandBracketClass(body) {
+  const chars = new Set();
+  const list = [...body];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i + 1] === '-' && i + 2 < list.length) {
+      const start = list[i].codePointAt(0);
+      const end = list[i + 2].codePointAt(0);
+      if (end - start + 1 > MAX_GLOB_CANDIDATES) {
+        return null;
+      }
+      for (let code = start; code <= end; code++) {
+        chars.add(String.fromCodePoint(code));
+      }
+      i += 2;
+    } else {
+      chars.add(list[i]);
+    }
+    if (chars.size > MAX_GLOB_CANDIDATES) {
+      return null;
+    }
+  }
+  return [...chars];
+}
+
+/**
+ * Expands brace alternatives (`{a,b}`) and bracket classes (`[ab]`, `[a-c]` with ranges expanded)
+ * into literal candidate patterns, so `.[e]nv*` is checked as `.env*` and `.gemini/{hooks,x}/*`
+ * as `.gemini/hooks/*`. A negated class (`[!x]`, `[^x]`) can match almost anything, so it is
+ * removed like `?`. Returns null when the expansion would exceed MAX_GLOB_CANDIDATES.
+ * @param {string} pattern
+ * @returns {string[]|null}
+ */
+export function expandGlobCandidates(pattern) {
+  let pending = [pattern];
+  const done = [];
+  while (pending.length > 0) {
+    const next = [];
+    for (const item of pending) {
+      const brace = /\{([^{}]*)\}/.exec(item);
+      const bracket = /\[(!|\^)?([^\]]*)\]/.exec(item);
+      if (brace && (!bracket || brace.index <= bracket.index)) {
+        for (const alt of brace[1].split(',')) {
+          next.push(item.slice(0, brace.index) + alt + item.slice(brace.index + brace[0].length));
+        }
+      } else if (bracket) {
+        const before = item.slice(0, bracket.index);
+        const after = item.slice(bracket.index + bracket[0].length);
+        const chars = bracket[1] ? [''] : expandBracketClass(bracket[2]);
+        if (chars === null) {
+          return null;
+        }
+        for (const ch of chars.length > 0 ? chars : ['']) {
+          next.push(before + ch + after);
+        }
+      } else {
+        done.push(item);
+      }
+      if (next.length + done.length > MAX_GLOB_CANDIDATES) {
+        return null;
+      }
+    }
+    pending = next;
+  }
+  return done;
+}
+
 /**
  * Checks whether a tool call is safe or should be blocked.
  * Fast, 100% deterministic, zero-network evaluation.
@@ -1353,20 +1445,37 @@ function evaluateRules(tool_name, tool_input) {
   if (tool_name === 'glob' && typeof tool_input?.pattern === 'string') {
     globTargets.push(tool_input.pattern);
   }
+  // Older read_many_files versions name their glob list `paths`.
+  if (Array.isArray(tool_input?.paths)) {
+    globTargets.push(...tool_input.paths.filter((entry) => typeof entry === 'string'));
+  } else if (typeof tool_input?.paths === 'string') {
+    globTargets.push(tool_input.paths);
+  }
   for (const pattern of globTargets) {
     const canonicalPattern = path.posix.normalize(pattern.replace(/\\/g, '/').toLowerCase());
-    // Also test with wildcards removed, so `**/.env*` is checked as `x/.env`. Leading
-    // wildcard-only segments become a relative placeholder first, so `**/var/*.go` is
-    // checked as the relative `x/var/.go`, not the system path `/var/`.
-    const stripped = canonicalPattern.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
-    if (isPathBlacklisted(canonicalPattern) || isPathBlacklisted(stripped)) {
+    if (isPathBlacklisted(canonicalPattern)) {
       return 'deny';
     }
+    // Also test each brace/bracket expansion with wildcards removed, so `**/.env*` is checked
+    // as `x/.env` and `.[e]nv` as `.env`. Leading wildcard-only segments become a relative
+    // placeholder first, so `**/var/*.go` is checked as the relative `x/var/.go`, not `/var/`.
+    const candidates = expandGlobCandidates(canonicalPattern);
+    if (candidates === null) {
+      return 'deny';
+    }
+    for (const candidate of candidates) {
+      const normalized = path.posix.normalize(candidate);
+      const stripped = normalized.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
+      if (isPathBlacklisted(normalized) || isPathBlacklisted(stripped)) {
+        return 'deny';
+      }
+    }
   }
-  // Without the default excludes, a wildcard include also matches .env and .git files.
+  // Without the default excludes or the .gitignore filter, a wildcard include also matches
+  // .env, .git, and other ignored local files.
   if (
     tool_name === 'read_many_files' &&
-    tool_input?.useDefaultExcludes === false &&
+    (tool_input?.useDefaultExcludes === false || tool_input?.file_filtering_options?.respect_git_ignore === false) &&
     globTargets.some((pattern) => /[*?[{]/.test(pattern))
   ) {
     return 'deny';

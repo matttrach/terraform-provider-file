@@ -354,4 +354,39 @@ test('git skill - real repositories', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  await t.test('a scoped commit applies the .aiexclude policy to the paths it records', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'secret.txt', 'old\n', 'docs: init');
+      await commitFile(dir, 'ok.txt', 'old\n', 'docs: add ok');
+      await commitFile(dir, '.aiexclude', 'secret.txt\n', 'docs: add policy');
+      // Both edits are unstaged: --files records working-tree content without stage-files.js.
+      await fs.writeFile(path.join(dir, 'secret.txt'), 'new\n');
+      await fs.writeFile(path.join(dir, 'ok.txt'), 'new\n');
+      runGit(dir, 'add', 'ok.txt');
+      const head = runGit(dir, 'rev-parse', 'HEAD').trim();
+      await assert.rejects(
+        createCommit({
+          git: simpleGit(dir),
+          message: 'docs: update',
+          gpgSign: false,
+          files: ['ok.txt', 'secret.txt'],
+          ...builtinChecks,
+        }),
+        /'secret.txt' is blocked by \.aiexclude policy\. Commit aborted\./,
+      );
+      assert.strictEqual(runGit(dir, 'rev-parse', 'HEAD').trim(), head);
+      await createCommit({
+        git: simpleGit(dir),
+        message: 'docs: update ok',
+        gpgSign: false,
+        files: ['ok.txt'],
+        ...builtinChecks,
+      });
+      assert.strictEqual(runGit(dir, 'show', '--name-only', '--format=', 'HEAD').trim(), 'ok.txt');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

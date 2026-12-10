@@ -219,6 +219,7 @@ export function parseReadLinesArgs(args = []) {
 
   const positionals = [];
   let lineSpecSeen = false;
+  let rangeFlagSeen = '';
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -283,6 +284,10 @@ export function parseReadLinesArgs(args = []) {
         options.error = spec.error;
         return options;
       }
+      if (rangeFlagSeen) {
+        options.error = `Option '${rangeFlagSeen}' cannot be combined with --lines.`;
+        return options;
+      }
       options.startLine = spec.startLine;
       options.endLine = spec.endLine;
       lineSpecSeen = true;
@@ -313,6 +318,9 @@ export function parseReadLinesArgs(args = []) {
       if (lineSpecSeen && (key === 'startLine' || key === 'endLine')) {
         options.error = `Option '${name}' cannot be combined with --lines.`;
         return options;
+      }
+      if (key === 'startLine' || key === 'endLine') {
+        rangeFlagSeen = name;
       }
       options[key] = num;
       continue;

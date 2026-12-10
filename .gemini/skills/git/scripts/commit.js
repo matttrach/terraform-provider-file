@@ -9,6 +9,7 @@ import { DEFAULT_PRODUCT_ROOTS, fileAffectsProduct, resolveProductRoots } from '
 import { pushBranch } from './push.js';
 import { chunkPaths } from './stage-files.js';
 import { isMainModule } from './is-main-module.js';
+import { findAIExcludedPaths } from './path-policy.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -424,6 +425,16 @@ export async function createCommit({
   }
 
   const root = await getRepoRoot(git);
+  if (scoped) {
+    // A scoped commit records working-tree content that never went through stage-files.js,
+    // so apply the same .aiexclude check here.
+    const blocked = await findAIExcludedPaths(committedFiles, root);
+    if (blocked.length > 0) {
+      throw new Error(
+        `File ${blocked.map((f) => `'${f}'`).join(', ')} is blocked by .aiexclude policy. Commit aborted.`,
+      );
+    }
+  }
   const { roots, testFileSuffixes } = await resolveProductRoots(root);
   const affectsProduct = committedFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
   const validation = await validateCommit({
@@ -623,7 +634,7 @@ Options:
 Commits are always signed off (-s) and signed (-S) unless --no-gpg-sign is given.
 
 Validation: the message is checked by the repository's 'make lint-commit' target. COMMIT_MSG holds the
-message and COMMIT_FILES_FILE points at a NUL-separated list of the staged paths, relative to the repo root.
+message and COMMIT_FILES_FILE points at a NUL-separated list of the paths the commit will record, relative to the repo root.
 AFFECTS_PRODUCT=1 or NO_AFFECTS_PRODUCT=1 is added when product impact is known. When make is missing or
 the target does not exist, a warning is printed and the built-in checks are used instead.
 `);

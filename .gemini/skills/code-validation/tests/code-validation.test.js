@@ -16,6 +16,7 @@ import {
   parseLintArgs,
   runLint,
   SUPPORTED_MODES as LINT_MODES,
+  listTrackedShellScripts,
 } from '../scripts/lint.js';
 import { parseReviewArgs, runReview } from '../scripts/review.js';
 import {
@@ -1807,5 +1808,31 @@ test('code-validation skill - entry points', async (t) => {
         await fs.rm(tmp, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test('listTrackedShellScripts includes shebang scripts without a shell extension', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-shebang-'));
+  try {
+    const files = {
+      'a.sh': 'echo a\n',
+      '.envrc': '#!/usr/bin/env bash\nexport A=1\n',
+      'bin/tool': '#!/bin/sh -e\necho\n',
+      'run.py': '#!/usr/bin/env python3\n',
+      'README.md': '#!/bin/sh\n',
+      'x.js': '#!/bin/sh\n',
+      'shell-like': '#!/bin/shell\n',
+      'late-shebang': 'text\n#!/bin/sh\n',
+    };
+    for (const [name, body] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+      await fs.writeFile(path.join(dir, name), body);
+    }
+    const listed = [...Object.keys(files), 'deleted.sh', 'deleted-tool'];
+    const runner = async () => ({ success: true, code: 0, stdout: listed.join('\0') + '\0', stderr: '' });
+    const { files: found } = await listTrackedShellScripts(runner, dir);
+    assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'bin/tool']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

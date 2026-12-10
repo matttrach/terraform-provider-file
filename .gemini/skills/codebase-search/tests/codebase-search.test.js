@@ -1791,6 +1791,8 @@ test('codebase-search skill - read-lines.js', async (t) => {
     assert.match(parseReadLinesArgs(['f', '-n', '3', '-t', '2']).error, /--head and --tail cannot be combined/);
     assert.match(parseReadLinesArgs(['f', '--lines', '1:5', '--around', '3']).error, /cannot be combined/);
     assert.match(parseReadLinesArgs(['f', '--lines', '1:5', '-s', '2']).error, /cannot be combined with --lines/);
+    assert.match(parseReadLinesArgs(['f', '-s', '2', '--lines', '1:5']).error, /'-s' cannot be combined with --lines/);
+    assert.match(parseReadLinesArgs(['f', '-e', '9', '--lines=1:5']).error, /'-e' cannot be combined with --lines/);
     assert.match(parseReadLinesArgs(['f', '-C', '3']).error, /requires --around/);
     assert.match(parseReadLinesArgs(['f', '-s', '9', '-e', '3']).error, /cannot be less than/);
     assert.match(parseReadLinesArgs(['f', '--lines']).error, /requires a value/);

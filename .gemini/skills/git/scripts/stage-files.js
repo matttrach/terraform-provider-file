@@ -132,6 +132,8 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
 /**
  * Parses stage-files.js CLI arguments. Everything after the first `--` is a
  * path, even when it looks like a flag (e.g. a file literally named `-A`).
+ * Before `--`, an unknown argument starting with '-' is rejected so a mistyped
+ * flag never becomes a path.
  * @param {Array<string>} args
  * @returns {{files: Array<string>, all: boolean, includeUntracked: boolean}}
  */
@@ -140,6 +142,10 @@ export function parseStageArgs(args = []) {
   const opts = sep === -1 ? args : args.slice(0, sep);
   const trailing = sep === -1 ? [] : args.slice(sep + 1);
   const flags = new Set(['--all', '-A', '--include-untracked', '-u']);
+  const unknown = opts.find((a) => a.startsWith('-') && !flags.has(a));
+  if (unknown) {
+    throw new Error(`Unknown option '${unknown}'. Put paths that start with '-' after '--'.`);
+  }
   return {
     all: opts.includes('--all') || opts.includes('-A'),
     includeUntracked: opts.includes('--include-untracked') || opts.includes('-u'),
@@ -181,7 +187,14 @@ async function main() {
     process.exit(1);
   }
 
-  const { files, all, includeUntracked } = parseStageArgs(args);
+  let parsed;
+  try {
+    parsed = parseStageArgs(args);
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
+  const { files, all, includeUntracked } = parsed;
 
   try {
     const staged = await stageFiles({ files, all, includeUntracked });

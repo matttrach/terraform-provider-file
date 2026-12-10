@@ -254,6 +254,7 @@ async function readGitConfig(key) {
  * Resolves the owner of the repository the branch is pushed to.
  * Explicit push configuration wins (`branch.<branch>.pushRemote`, then `remote.pushDefault`),
  * then the 'origin' remote (the fork the git skill pushes to), then 'upstream'.
+ * A push setting that holds a URL instead of a remote name is parsed directly.
  * `branch.<branch>.remote` is deliberately not used: a branch created from `upstream/main`
  * tracks upstream even though it is pushed to the fork.
  * @param {string} [branch] - Local branch name; enables the per-branch pushRemote lookup
@@ -272,8 +273,10 @@ export async function getHeadOwner(branch) {
     }
     tried.add(remote);
     try {
-      const { stdout } = await sys.execFileAsync('git', ['remote', 'get-url', remote]);
-      const url = stdout.trim().replace(/\.git$/, '');
+      // git accepts a URL in place of a remote name for pushRemote/pushDefault
+      const isUrl = remote.includes('/') || remote.includes(':');
+      const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', remote])).stdout;
+      const url = raw.trim().replace(/\.git$/, '');
       const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
       if (match) {
         return match[1];

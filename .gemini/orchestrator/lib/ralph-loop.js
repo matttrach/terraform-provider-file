@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -151,6 +152,59 @@ async function runGitDiffWithUnbornFallback(
 }
 
 /**
+ * Hashes the paths and contents of untracked, non-ignored files, so that an edit to a file that
+ * was already untracked counts as a change. Files are streamed into the hash, never read whole.
+ * Returns '' when there are no untracked files. A file that disappears or cannot be read is
+ * hashed by its error code, so the result stays deterministic.
+ *
+ * @param {Function} runner - execFile-like function
+ * @param {string} root - Repository root
+ * @param {string[]} [fileArgs] - Optional '--' followed by pathspecs
+ * @returns {Promise<string>} Hex digest, or '' when nothing is untracked
+ */
+export async function hashUntrackedFiles(runner, root, fileArgs = []) {
+  let stdout;
+  try {
+    ({ stdout } = await runner('git', ['ls-files', '-z', '--others', '--exclude-standard', ...fileArgs], {
+      cwd: root,
+      maxBuffer: GIT_MAX_BUFFER,
+    }));
+  } catch (err) {
+    throw new Error(`Failed to list untracked files: ${err?.message || err}`, { cause: err });
+  }
+  const files = String(stdout || '')
+    .split('\0')
+    .filter(Boolean)
+    .sort();
+  if (files.length === 0) {
+    return '';
+  }
+  const hash = crypto.createHash('sha256');
+  for (const rel of files) {
+    hash.update(`${rel}\0`);
+    const full = path.join(root, rel);
+    try {
+      const stats = await fs.lstat(full);
+      if (stats.isSymbolicLink()) {
+        hash.update(`link:${await fs.readlink(full)}`);
+      } else if (stats.isFile()) {
+        const fileHash = crypto.createHash('sha256');
+        for await (const chunk of createReadStream(full)) {
+          fileHash.update(chunk);
+        }
+        hash.update(`file:${fileHash.digest('hex')}`);
+      } else {
+        hash.update('other');
+      }
+    } catch (err) {
+      hash.update(`error:${err.code || 'unknown'}`);
+    }
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+/**
  * Captures repository state from git and workspace artifacts.
  *
  * Architectural Note on Skills-First Mandate:
@@ -212,9 +266,13 @@ export async function captureGitState({
   const diff = await runGitDiffWithUnbornFallback(runner, root, { fileArgs, stagedOnly, logFallback: true });
 
   const sanitizedDiff = stripDiffMetadata(diff);
+  // Untracked files are not in the diff (unless they were staged above), and their status line
+  // stays '??' while their content changes, so their content is folded into the hash.
+  const untrackedDigest = await hashUntrackedFiles(runner, root, fileArgs);
   const diffHash = crypto
     .createHash('sha256')
     .update(sanitizedDiff || '')
+    .update(untrackedDigest ? `\0untracked\0${untrackedDigest}` : '')
     .digest('hex');
 
   // Spillover diff artifact if diff is unusually large (> 50KB)

@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,7 @@ import {
   formatValidationCommands,
   formatValidationSpillover,
   GIT_EMPTY_TREE_HASH,
+  hashUntrackedFiles,
   parseIndividualSuggestions,
   parseSuggestionCounts,
   runImplementationRalphLoop,
@@ -141,6 +143,54 @@ test('buildReviewPrompt formatting and feedback injection', async (t) => {
     assert.ok(prompt.includes('🟢 All workspace tests and linters passed cleanly in the previous iteration.'));
     assert.ok(!prompt.includes('<validation_failure>'));
   });
+});
+
+test('captureGitState untracked files', async (t) => {
+  await t.test('an edit to an already-untracked file changes the state', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ralph-untracked-')));
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+    try {
+      git('init', '-q', '-b', 'feature');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.com');
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 't\n');
+      await fs.writeFile(path.join(dir, '.gitignore'), 'ignored.txt\n');
+      git('add', '.');
+      git('commit', '-q', '--no-gpg-sign', '-m', 'init');
+      await fs.writeFile(path.join(dir, 'new.txt'), 'first\n');
+      const opts = { repoRoot: dir, planPath: path.join(dir, 'no-plan.md'), stageBeforeIteration: false };
+
+      const first = await captureGitState(opts);
+      const same = await captureGitState(opts);
+      assert.strictEqual(detectGitStateChange(first, same).hasChanged, false);
+
+      await fs.writeFile(path.join(dir, 'new.txt'), 'second\n');
+      const edited = await captureGitState(opts);
+      assert.strictEqual(edited.status, first.status, 'the status line alone cannot see the edit');
+      const change = detectGitStateChange(first, edited);
+      assert.strictEqual(change.hasChanged, true);
+      assert.strictEqual(change.diffChanged, true);
+
+      // Ignored files are not part of the state.
+      await fs.writeFile(path.join(dir, 'ignored.txt'), 'x\n');
+      assert.strictEqual(detectGitStateChange(edited, await captureGitState(opts)).hasChanged, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test(
+    'hashUntrackedFiles returns an empty digest without untracked files and surfaces git errors',
+    async () => {
+      assert.strictEqual(await hashUntrackedFiles(async () => ({ stdout: '' }), process.cwd()), '');
+      await assert.rejects(
+        hashUntrackedFiles(async () => {
+          throw new Error('boom');
+        }, process.cwd()),
+        /Failed to list untracked files: boom/,
+      );
+    },
+  );
 });
 
 test('captureGitState mock execution', async (t) => {
@@ -2887,6 +2937,9 @@ Validate nil pointer before lookup.
     async () => {
       const reviewModelsUsed = [];
       let reviewIteration = 0;
+      // Only the inner implementation loop calls detectChange (the review loop forwards it), so
+      // counting calls proves the mock reaches the loop that checks implementer claims.
+      let detectCalls = 0;
 
       const mockCapture = async () => ({
         diff: 'staged diff',
@@ -2906,7 +2959,10 @@ Validate nil pointer before lookup.
         },
         captureState: mockCapture,
         stageFn: async () => {},
-        detectChange: () => ({ hasChanged: true }),
+        detectChange: () => {
+          detectCalls++;
+          return { hasChanged: true };
+        },
         sessionRunner: async ({ requestedModel, initialPrompt }) => {
           if (initialPrompt.includes('senior technical reviewer')) {
             reviewIteration++;
@@ -2937,6 +2993,7 @@ Validate nil pointer before lookup.
         ['my-pro-model', 'my-pro-model', 'my-pro-model', 'my-flash-model'],
         'Review iterations 1-3 must use proModel, iteration 4 must switch to flashModel',
       );
+      assert.ok(detectCalls >= 3, `the inner loop must check each implementation attempt (got ${detectCalls})`);
     },
   );
 

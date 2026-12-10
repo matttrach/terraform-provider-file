@@ -83,6 +83,29 @@ export function diffRefs(before, after, requested = []) {
 }
 
 /**
+ * Default limit for one fetch.
+ */
+export const FETCH_TIMEOUT_MS = 120_000;
+
+/**
+ * Builds the environment for a fetch that never prompts: git's credential prompt is disabled and,
+ * unless the user configured their own SSH command, ssh runs in batch mode (no host-key or
+ * passphrase prompts).
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<NodeJS.ProcessEnv>}
+ */
+export async function nonInteractiveEnv(git) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  if (!env.GIT_SSH_COMMAND && !env.GIT_SSH) {
+    const configured = await git.getConfig('core.sshCommand').catch(() => ({ value: null }));
+    if (!configured?.value) {
+      env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+    }
+  }
+  return env;
+}
+
+/**
  * Fetches from a remote (default `origin`) or from every remote, updating remote-tracking
  * branches only. Local branches and the working tree are never touched.
  * @param {object} [params]
@@ -91,10 +114,18 @@ export function diffRefs(before, after, requested = []) {
  * @param {Array<string>} [params.branches] Branches to fetch (default: all branches of the remote).
  * @param {boolean} [params.all] Fetch every configured remote.
  * @param {boolean} [params.prune] Delete remote-tracking branches that no longer exist on the remote.
+ * @param {number} [params.timeoutMs] Give up on a fetch that runs longer than this (default 2 minutes).
  * @returns {Promise<{remotes: Array<string>, changes: Array<RefChange>, missing: Array<string>}>}
  *   `missing` lists requested refs that git fetched without creating a remote-tracking branch.
  */
-export async function fetchRemote({ git = simpleGit(), remote, branches = [], all = false, prune = false } = {}) {
+export async function fetchRemote({
+  git = simpleGit(),
+  remote,
+  branches = [],
+  all = false,
+  prune = false,
+  timeoutMs = FETCH_TIMEOUT_MS,
+} = {}) {
   validateFetchOptions({ remote, branches, all });
   const configured = (await git.getRemotes()).map((r) => r.name);
   if (configured.length === 0) {
@@ -122,10 +153,19 @@ export async function fetchRemote({ git = simpleGit(), remote, branches = [], al
     const cwd = (await git.revparse(['--show-toplevel'])).trim();
     await execFileAsync('git', args, {
       cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: await nonInteractiveEnv(git),
       maxBuffer: 16 * 1024 * 1024,
+      // A stalled network or an SSH prompt git cannot disable must not block forever
+      timeout: timeoutMs,
+      killSignal: 'SIGTERM',
     });
   } catch (err) {
+    if (err?.killed) {
+      throw new Error(
+        `git fetch from '${all ? remotes.join(', ') : target}' timed out after ${Math.round(timeoutMs / 1000)}s. Check the network and that the remote does not need interactive authentication.`,
+        { cause: err },
+      );
+    }
     const message = `${err?.stderr || ''}`.trim() || String(err?.message || err).trim();
     if (/couldn't find remote ref/i.test(message)) {
       throw new Error(

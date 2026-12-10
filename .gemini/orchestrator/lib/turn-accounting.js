@@ -327,6 +327,9 @@ export class TurnTracker {
    * @param {boolean} [options.validateIntent=false] - Whether to enforce intent declaration before tools
    * @param {boolean} [options.requireTopic=false] - Whether to enforce calling update_topic with granular objective before executing tools on tool-using turns
    * @param {Function} [options.onToolExecution=null] - Hook called upon tool completion with execution details
+   * @param {Function} [options.onToolSettled=null] - Hook called once after every wrapped tool call returns,
+   *   throws, or is refused (no arguments). Only the tool registry wrapper calls it, never session events,
+   *   so a call is reported once.
    * @param {string[]} [options.exemptTools=['no_op']] - Tool names exempt from intent and topic enforcement
    * @param {Function} [options.getTurnText=null] - Accessor for currently streamed turn text
    * @param {number} [options.maxIntentRetries=2] - Maximum free intent-correction retries per turn
@@ -339,6 +342,7 @@ export class TurnTracker {
     validateIntent = false,
     requireTopic = false,
     onToolExecution = null,
+    onToolSettled = null,
     exemptTools = ['no_op'],
     getTurnText = null,
     maxIntentRetries = 2,
@@ -353,6 +357,7 @@ export class TurnTracker {
     this.validateIntent = validateIntent;
     this.requireTopic = requireTopic;
     this.onToolExecution = onToolExecution;
+    this.onToolSettled = onToolSettled;
     this.exemptTools = exemptTools;
     this.getTurnText = getTurnText;
     this.maxIntentRetries = maxIntentRetries;
@@ -502,6 +507,13 @@ export class TurnTracker {
             return result;
           } finally {
             tracker.onToolResult();
+            if (typeof tracker.onToolSettled === 'function') {
+              try {
+                tracker.onToolSettled();
+              } catch (e) {
+                console.debug(`[DEBUG] onToolSettled hook failed: ${e.message}`);
+              }
+            }
           }
         };
       };

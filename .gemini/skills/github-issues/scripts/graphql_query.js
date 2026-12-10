@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { access, readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { getGhCliOctokit, isMainModule } from './auth.js';
+import { getGhCliOctokit, isMainModule, parseScopeMessage, sys } from './auth.js';
 
 const READ_ONLY_ERROR =
   'Only read-only queries are allowed; mutations and subscriptions are rejected. ' +
@@ -333,10 +334,8 @@ export function describeGraphqlErrors(errors) {
   const list = Array.isArray(errors) ? errors : [];
   const scopeError = list.find((e) => e?.type === 'INSUFFICIENT_SCOPES');
   if (scopeError) {
-    const required = String(scopeError.message || '').match(/following scopes: \[([^\]]*)\]/);
-    const scope = required ? required[1].replace(/['"]/g, '').split(',')[0].trim() : '';
-    const granted = String(scopeError.message || '').match(/granted the: \[([^\]]*)\]/);
-    const grantedNote = granted ? ` (it has: ${granted[1].replace(/['"]/g, '')})` : '';
+    const { scope, granted } = parseScopeMessage(scopeError.message);
+    const grantedNote = granted ? ` (it has: ${granted})` : '';
     const refresh = scope ? `gh auth refresh -s ${scope}` : 'gh auth refresh -s <scope>';
     return (
       `The gh CLI token lacks a required scope${scope ? ` ('${scope}')` : ''}${grantedNote}; ` +
@@ -389,7 +388,7 @@ Options:
                                are converted, values starting with [ or { are parsed as JSON,
                                anything else is a string; -F query=@file reads the query from a file
                                Use key[]=value to build a list
-      --query-file <path>      Read the query from a file
+      --query-file <path>      Read the query from a file inside the repository (.aiexclude applies)
       --operation-name <name>  Operation to run when the document has several (also -f operationName=)
   -h, --help                   Show this help message
 
@@ -417,6 +416,62 @@ partial data is still printed.
 `);
 }
 
+/**
+ * True when a path relative to the repository root points outside it.
+ * @param {string} rel
+ * @returns {boolean}
+ */
+function escapesRoot(rel) {
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+/**
+ * Reads a query file after applying the repository's file policy: the file (with symlinks
+ * resolved) must be inside the repository, and neither the path as given nor its resolved
+ * target may match .aiexclude. This keeps the query file option from reading files that
+ * the other skills refuse to show.
+ * @param {string} file - Path as given on the command line (relative to the working directory)
+ * @param {{root?: string, cwd?: string}} [options] - Repository root (default: git toplevel)
+ * @returns {Promise<string>}
+ */
+export async function readQueryFile(file, { root, cwd = process.cwd() } = {}) {
+  const repoRoot = root || (await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd })).stdout.trim();
+  const realRoot = await realpath(repoRoot);
+  const givenPath = path.resolve(cwd, file);
+  let realFile;
+  try {
+    realFile = await realpath(givenPath);
+  } catch (err) {
+    throw new Error(`Cannot read query file '${file}': ${err.message}`, { cause: err });
+  }
+  const realRel = path.relative(realRoot, realFile);
+  if (escapesRoot(realRel)) {
+    throw new Error(`Query file '${file}' must be inside the repository.`);
+  }
+  const candidates = [realRel];
+  const givenRel = path.relative(repoRoot, givenPath);
+  if (!escapesRoot(givenRel) && givenRel !== realRel) {
+    candidates.push(givenRel);
+  }
+  try {
+    await access(path.join(realRoot, '.aiexclude'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
+    }
+    return readFile(realFile, 'utf8');
+  }
+  const { stdout } = await sys.execFileAsync(
+    'git',
+    ['-C', realRoot, 'ls-files', '-o', '-c', '-i', '--directory', '--exclude-from=.aiexclude', '--', ...candidates],
+    { cwd: realRoot },
+  );
+  if (stdout.trim()) {
+    throw new Error(`Query file '${file}' is blocked by .aiexclude policy.`);
+  }
+  return readFile(realFile, 'utf8');
+}
+
 async function main() {
   let options;
   try {
@@ -433,7 +488,7 @@ async function main() {
   }
 
   try {
-    const query = options.queryFile ? await readFile(options.queryFile, 'utf8') : options.query;
+    const query = options.queryFile ? await readQueryFile(options.queryFile) : options.query;
     assertReadOnly(query);
     const octokit = await getGhCliOctokit();
     const response = await runQuery({

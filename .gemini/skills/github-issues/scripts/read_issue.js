@@ -431,7 +431,8 @@ export function normalizeProjectFieldValue(node) {
 /**
  * Fetches the GitHub Projects (v2) an issue or pull request belongs to, with
  * each item's field values (e.g. Status). Failures (including a token without
- * the read:project scope) are reported in `errors` rather than thrown.
+ * the read:project scope) are reported in `errors` rather than thrown. When
+ * GitHub returns partial data with the errors, the readable items are kept.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
@@ -442,43 +443,49 @@ export function normalizeProjectFieldValue(node) {
  */
 export async function fetchProjects({ octokit, owner, repo, number }) {
   const projects = { items: [], errors: [] };
+  let res;
   try {
-    const res = await octokit.graphql(PROJECTS_QUERY, { owner, repo, number });
-    const connection = res?.repository?.issueOrPullRequest?.projectItems;
-    const nodes = connection?.nodes || [];
-    let hidden = 0;
-    for (const node of nodes) {
-      if (!node?.project) {
-        hidden += 1;
-        continue;
-      }
-      const fields = {};
-      for (const fv of node.fieldValues?.nodes || []) {
-        const entry = normalizeProjectFieldValue(fv);
-        if (entry) {
-          fields[entry[0]] = entry[1];
-        }
-      }
-      projects.items.push({
-        number: node.project.number,
-        title: node.project.title,
-        url: node.project.url,
-        closed: Boolean(node.project.closed),
-        archived: Boolean(node.isArchived),
-        fields,
-      });
-    }
-    const total = Number.isInteger(connection?.totalCount) ? connection.totalCount : nodes.length;
-    if (hidden > 0) {
-      projects.errors.push(
-        `${hidden} project item(s) are hidden because the token cannot read their project; ${PROJECT_ACCESS_HINT}`,
-      );
-    }
-    if (total > nodes.length) {
-      projects.errors.push(`Only the first ${nodes.length} of ${total} project items were retrieved.`);
-    }
+    res = await octokit.graphql(PROJECTS_QUERY, { owner, repo, number });
   } catch (err) {
-    projects.errors.push(`Projects unavailable: ${describeProjectError(err)}`);
+    if (!err?.data?.repository?.issueOrPullRequest) {
+      projects.errors.push(`Projects unavailable: ${describeProjectError(err)}`);
+      return projects;
+    }
+    res = err.data;
+    projects.errors.push(`Some project data is missing: ${describeProjectError(err)}`);
+  }
+  const connection = res?.repository?.issueOrPullRequest?.projectItems;
+  const nodes = connection?.nodes || [];
+  let hidden = 0;
+  for (const node of nodes) {
+    if (!node?.project) {
+      hidden += 1;
+      continue;
+    }
+    const fields = {};
+    for (const fv of node.fieldValues?.nodes || []) {
+      const entry = normalizeProjectFieldValue(fv);
+      if (entry) {
+        fields[entry[0]] = entry[1];
+      }
+    }
+    projects.items.push({
+      number: node.project.number,
+      title: node.project.title,
+      url: node.project.url,
+      closed: Boolean(node.project.closed),
+      archived: Boolean(node.isArchived),
+      fields,
+    });
+  }
+  const total = Number.isInteger(connection?.totalCount) ? connection.totalCount : nodes.length;
+  if (hidden > 0) {
+    projects.errors.push(
+      `${hidden} project item(s) are hidden because the token cannot read their project; ${PROJECT_ACCESS_HINT}`,
+    );
+  }
+  if (total > nodes.length) {
+    projects.errors.push(`Only the first ${nodes.length} of ${total} project items were retrieved.`);
   }
   return projects;
 }

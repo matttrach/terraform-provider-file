@@ -547,12 +547,12 @@ export function toolExecutionTimeoutError(timeoutMs, cause) {
  * timer would abort a long `make testacc`. This watchdog counts tool calls in flight and, while
  * any are in flight, arms the separate (longer) `toolTimeoutMs` instead of `idleTimeoutMs`.
  *
- * With the installed SDK, a tool call is considered complete when the next model response starts
+ * A tool call is complete when `onToolCompleted()` is called (runAgentSession wires it to the
+ * TurnTracker tool registry wrapper, which reports every executed or refused call), when a
+ * `tool_call_result`/`tool_call_response` chunk arrives, or when the next model response starts
  * (a `tool_call_request`, `content`, or `thought` chunk after a `finished` chunk), which implies
- * the SDK already ran the tools. The SDK does not currently yield tool result chunks or call a
- * tool-completed hook; `onToolCompleted()` and `tool_call_result`/`tool_call_response` handling
- * are kept so a caller or SDK version that provides those signals ends the tool window sooner.
- * Missing completion signals only keep the longer timeout armed; they never cause an early abort.
+ * the SDK already ran the tools. Missing completion signals only keep the longer timeout armed;
+ * they never cause an early abort.
  */
 export class StreamIdleWatchdog {
   #idleTimeoutMs;
@@ -644,7 +644,7 @@ export class StreamIdleWatchdog {
     this.#arm();
   }
 
-  /** Records that one tool call finished executing. No caller in this repository invokes it yet. */
+  /** Records that one tool call finished executing (called through TurnTracker onToolSettled). */
   onToolCompleted() {
     this.#inFlight = Math.max(0, this.#inFlight - 1);
     this.#arm();
@@ -911,6 +911,8 @@ export async function runAgentSession({
       const controller = new globalThis.AbortController();
       let accumulatedText = '';
       let turnTracker = null;
+      /** @type {StreamIdleWatchdog|null} The watchdog of the stream being read, if any. */
+      let activeWatchdog = null;
 
       try {
         const agent = new GeminiCliAgent({
@@ -1033,6 +1035,10 @@ export async function runAgentSession({
           validateIntent,
           requireTopic,
           getTurnText: () => currentTurnText,
+          // The registry wrapper reports every finished or refused tool call, so the watchdog can
+          // return to the stream idle timeout as soon as the tools are done instead of waiting for
+          // the next model response.
+          onToolSettled: () => activeWatchdog?.onToolCompleted(),
           onToolExecution: ({ toolName, callId, args, result, error }) => {
             const argsStr = JSON.stringify(args || {});
             const pending =
@@ -1077,6 +1083,7 @@ export async function runAgentSession({
                 controller.abort(new Error(errMsg));
               },
             });
+            activeWatchdog = watchdog;
 
             try {
               const streamStartTime = Date.now();
@@ -1239,6 +1246,7 @@ export async function runAgentSession({
                 clearInterval(heartbeatInterval);
               }
               watchdog.stop();
+              activeWatchdog = null;
             }
 
             if (streamHaltedByBudget || turnTracker.isBudgetExhausted) {

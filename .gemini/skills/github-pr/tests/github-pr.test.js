@@ -45,6 +45,16 @@ import {
   updatePR,
 } from '../scripts/update_pr.js';
 
+/**
+ * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
+ * repeated mocks of one method in creation order, so stacking them would leave an earlier
+ * mock installed after the test ends and leak it into later tests.
+ */
+function mockMethod(t, obj, name, ...rest) {
+  obj[name]?.mock?.restore();
+  return t.mock.method(obj, name, ...rest);
+}
+
 test('github-pr skill - getRepoDetails unit tests', async (t) => {
   await t.test('resolves owner and repo from GH_REPO env variable', async () => {
     const originalGhRepo = process.env.GH_REPO;
@@ -86,7 +96,7 @@ test('github-pr skill - getRepoDetails unit tests', async (t) => {
 
 test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   await t.test('resolves PR number by matching branch in open pulls', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/skill-update\n' };
       }
@@ -121,7 +131,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('uses provided repoDetails parameter directly', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/skill-update\n' };
       }
@@ -171,7 +181,8 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       fork: 'git@github.com:alt-me/repo.git',
       shared: 'https://github.com/team/repo',
     };
-    t.mock.method(
+    mockMethod(
+      t,
       sys,
       'execFileAsync',
       mockRemotes({ 'branch.feat.pushRemote': 'fork', 'remote.pushDefault': 'shared' }, urls),
@@ -179,18 +190,31 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(await getHeadOwner('feat'), 'alt-me');
     assert.strictEqual(await getHeadOwner(), 'team', 'no branch skips the per-branch lookup');
 
-    t.mock.method(sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'upstream' }, urls));
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'upstream' }, urls));
     assert.strictEqual(await getHeadOwner('feat'), 'me', 'the tracking remote is ignored in favor of origin');
 
-    t.mock.method(sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'missing' }, { upstream: urls.upstream }));
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'missing' }, { upstream: urls.upstream }));
     assert.strictEqual(await getHeadOwner('feat'), 'org', 'falls back past missing remotes to upstream');
 
-    t.mock.method(sys, 'execFileAsync', mockRemotes({}, {}));
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({}, {}));
     assert.strictEqual(await getHeadOwner('feat'), '');
   });
 
+  await t.test('getHeadOwner parses a push setting that holds a URL instead of a remote name', async () => {
+    const urls = { origin: 'git@github.com:me/repo.git' };
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.pushRemote': 'git@github.com:pushme/repo.git' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'pushme');
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'https://github.com/team/repo' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'team');
+  });
+
   await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feat\n' };
       }
@@ -226,7 +250,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('getCurrentBranch retrieves branch name from git', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/ci-skills\n' };
       }
@@ -238,7 +262,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('getCurrentPRNumber uses paginate when available', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/paginated-branch\n' };
       }
@@ -270,7 +294,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('constrains match to head owner when fork PR shares branch name', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/shared-branch\n' };
       }
@@ -298,7 +322,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('paginates pulls.list beyond page 1 when octokit.paginate is unavailable', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/page2-branch\n' };
       }
@@ -332,7 +356,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('filters server-side by head owner:branch when the head owner is known', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/x\n' };
       }
@@ -352,8 +376,8 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('does not guess when several forks share the branch name and the head owner is unknown', async () => {
-    t.mock.method(console, 'error', () => {});
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, console, 'error', () => {});
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/shared\n' };
       }
@@ -371,7 +395,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('surfaces the API error when the gh fallback also fails', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/x\n' };
       }
@@ -392,9 +416,9 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('does not use the gh fallback when the API reports several matching PRs', async () => {
-    t.mock.method(console, 'error', () => {});
+    mockMethod(t, console, 'error', () => {});
     let ghCalled = false;
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/shared\n' };
       }
@@ -418,7 +442,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
 
   await t.test('scopes the gh fallback to the requested repository and branch', async () => {
     let ghArgs = null;
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/x\n' };
       }
@@ -448,7 +472,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('ignores a gh fallback PR from a different head owner', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/x\n' };
       }
@@ -460,7 +484,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
     assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' }), null);
     // Owner comparison is case-insensitive
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/x\n' };
       }
@@ -474,7 +498,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
 
   await t.test('returns null without calling gh when there is no current branch', async () => {
     let ghCalled = false;
-    t.mock.method(sys, 'execFileAsync', async (cmd) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd) => {
       if (cmd === 'gh') {
         ghCalled = true;
         return { stdout: JSON.stringify({ number: 5 }) };
@@ -1057,7 +1081,7 @@ test('github-pr skill - findPR unit tests', async (t) => {
   });
 
   await t.test('resolves current branch PR when target is "current" or "HEAD"', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/skill-update\n' };
       }
@@ -2683,7 +2707,7 @@ test('github-pr skill - createPR unit tests', async (t) => {
   });
 
   await t.test('throws when head branch cannot be resolved', async () => {
-    t.mock.method(sys, 'execFileAsync', async () => ({ stdout: '' }));
+    mockMethod(t, sys, 'execFileAsync', async () => ({ stdout: '' }));
     await assert.rejects(
       async () => {
         await createPR({
@@ -2743,6 +2767,35 @@ test('github-pr skill - createPR unit tests', async (t) => {
       base: 'main',
       draft: true,
     });
+  });
+
+  await t.test('uses the push remote of the head branch, not the current branch', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (args[0] === 'config' && args[2] === 'branch.other.pushRemote') {
+        return { stdout: 'otherfork\n' };
+      }
+      if (args[0] === 'config') {
+        throw new Error('unset');
+      }
+      const urls = { otherfork: 'git@github.com:someone/repo.git', origin: 'git@github.com:me/repo.git' };
+      if (args[0] === 'remote' && urls[args[2]]) {
+        return { stdout: `${urls[args[2]]}\n` };
+      }
+      throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+    });
+    let head = null;
+    const octokit = {
+      rest: {
+        pulls: {
+          create: async (payload) => {
+            head = payload.head;
+            return { data: { number: 1, title: payload.title, html_url: 'u', draft: false, base: {}, head: {} } };
+          },
+        },
+      },
+    };
+    await createPR({ octokit, owner: 'rancher', repo: 'r', title: 'feat: x', head: 'other' });
+    assert.strictEqual(head, 'someone:other');
   });
 
   await t.test('formats head as headOwner:branch for cross-repository fork PRs', async () => {
@@ -3753,4 +3806,9 @@ test('github-pr skill - getOctokit GraphQL token fallback', async (t) => {
     await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
     assert.strictEqual(calls, 1);
   });
+});
+
+test('earlier tests leave no mocks installed', () => {
+  assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
+  assert.strictEqual(console.error.mock, undefined, 'console.error is still mocked');
 });

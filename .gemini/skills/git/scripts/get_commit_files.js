@@ -52,25 +52,23 @@ Examples:
 `);
 }
 
-async function main() {
-  const args = process.argv.slice(2);
-  if (args.includes('-h') || args.includes('--help')) {
-    printHelp();
-    process.exit(0);
-  }
-
+/**
+ * Parses get_commit_files.js CLI arguments. The commit is given once, either as a positional
+ * argument or with -c/--commit.
+ * @param {Array<string>} args
+ * @returns {{commit: string, json: boolean}}
+ */
+export function parseCommitFilesArgs(args = []) {
   let commit = 'HEAD';
   let json = false;
   let commitSet = false;
 
   const setCommit = (value, flag) => {
     if (!value) {
-      console.error(`❌ Error: Option '${flag}' requires a value.`);
-      process.exit(1);
+      throw new Error(`Option '${flag}' requires a value.`);
     }
     if (commitSet) {
-      console.error(`❌ Error: Unexpected argument '${value}': the commit is already '${commit}'.`);
-      process.exit(1);
+      throw new Error(`Unexpected argument '${value}': the commit is already '${commit}'.`);
     }
     commit = value;
     commitSet = true;
@@ -87,9 +85,26 @@ async function main() {
     } else if (!a.startsWith('-')) {
       setCommit(a, 'commit');
     } else {
-      console.error(`❌ Error: Unknown option '${a}'. Run with --help for usage.`);
-      process.exit(1);
+      throw new Error(`Unknown option '${a}'. Run with --help for usage.`);
     }
+  }
+  return { commit, json };
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.includes('-h') || args.includes('--help')) {
+    printHelp();
+    process.exit(0);
+  }
+
+  let commit;
+  let json;
+  try {
+    ({ commit, json } = parseCommitFilesArgs(args));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
   }
 
   try {

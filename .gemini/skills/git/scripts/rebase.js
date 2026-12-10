@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
+import { fetchRemote } from './fetch.js';
 import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName } from './push.js';
 import { getDefaultBranches, isProtectedBranch } from './rename-branch.js';
@@ -57,6 +60,24 @@ export async function getUnstagedFiles(git, conflicts) {
 }
 
 /**
+ * Rewrites repository-root-relative paths (as printed by `git diff --name-only`) relative to
+ * `cwd`, so they can be passed straight to stage-files.js, which resolves paths like `git add`.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {string} cwd
+ * @param {Array<string>} files
+ * @returns {Promise<Array<string>>}
+ */
+export async function toCwdRelative(git, cwd, files) {
+  if (files.length === 0) {
+    return files;
+  }
+  const root = (await git.revparse(['--show-toplevel'])).trim();
+  // The repository root is reported with symlinks resolved (e.g. /private/var on macOS)
+  const base = await fs.realpath(cwd).catch(() => path.resolve(cwd));
+  return files.map((file) => path.relative(base, path.join(root, file)) || '.');
+}
+
+/**
  * Returns the in-progress rebase, if any.
  * @param {import('simple-git').SimpleGit} git
  * @returns {Promise<import('./status.js').InProgressOperation|undefined>}
@@ -66,17 +87,29 @@ async function getRebase(git) {
 }
 
 /**
+ * Lists conflicted and other unstaged files, relative to `cwd`.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {string} cwd
+ * @returns {Promise<{conflicts: Array<string>, unstaged: Array<string>}>}
+ */
+async function listWorkingFiles(git, cwd) {
+  const conflicts = await getConflictedFiles(git);
+  const unstaged = await getUnstagedFiles(git, conflicts);
+  return { conflicts: await toCwdRelative(git, cwd, conflicts), unstaged: await toCwdRelative(git, cwd, unstaged) };
+}
+
+/**
  * Builds the result for a rebase that stopped, finished, or failed.
  * @param {import('simple-git').SimpleGit} git
+ * @param {string} cwd
  * @param {{ok: boolean, output: string}} run
  * @param {string} [onto] Ref the branch was rebased onto, for the success summary.
  * @returns {Promise<RebaseResult>}
  */
-async function summarize(git, run, onto) {
+async function summarize(git, cwd, run, onto) {
   const rebase = await getRebase(git);
   if (rebase) {
-    const conflicts = await getConflictedFiles(git);
-    const unstaged = await getUnstagedFiles(git, conflicts);
+    const { conflicts, unstaged } = await listWorkingFiles(git, cwd);
     return { status: 'conflict', conflicts, unstaged, rebase, output: run.output };
   }
   if (!run.ok) {
@@ -151,7 +184,23 @@ export async function startRebase({ onto, fetch = false, cwd = process.cwd() } =
       throw new Error(`Invalid remote branch '${onto}'.`);
     }
     assertPlainBranchName(remoteBranch);
-    await git.raw(['fetch', remote, remoteBranch]);
+    // fetchRemote never waits on a credential prompt and reports refs a narrow refspec left out
+    const { missing } = await fetchRemote({ git, remote, branches: [remoteBranch] });
+    if (missing.length > 0) {
+      throw new Error(
+        `'${onto}' was fetched to FETCH_HEAD only (the remote's fetch refspec does not cover it), so there is no up-to-date remote-tracking ref to rebase onto.`,
+      );
+    }
+    // A stale remote-tracking ref can survive a fetch that only wrote FETCH_HEAD
+    const [fetched, tracking] = await Promise.all([
+      git.revparse(['FETCH_HEAD^{commit}']),
+      git.revparse([`${onto}^{commit}`]),
+    ]);
+    if (fetched.trim() !== tracking.trim()) {
+      throw new Error(
+        `'${onto}' was not updated by the fetch (it points at an older commit than the remote), so the rebase was not started.`,
+      );
+    }
   }
 
   try {
@@ -162,7 +211,7 @@ export async function startRebase({ onto, fetch = false, cwd = process.cwd() } =
   }
 
   const run = await runNonInteractive(cwd, ['rebase', '--no-autostash', onto]);
-  return { ...(await summarize(git, run, onto)), branch, onto };
+  return { ...(await summarize(git, cwd, run, onto)), branch, onto };
 }
 
 /**
@@ -181,11 +230,16 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
   if (!skip) {
     const conflicts = await getConflictedFiles(git);
     if (conflicts.length > 0) {
-      return { status: 'conflict', conflicts, rebase, output: 'Conflicts are not resolved yet.' };
+      return {
+        status: 'conflict',
+        conflicts: await toCwdRelative(git, cwd, conflicts),
+        rebase,
+        output: 'Conflicts are not resolved yet.',
+      };
     }
   } else {
     // git rebase --skip resets the working tree, which would silently lose edits to other files
-    const unstaged = await getUnstagedFiles(git, await getConflictedFiles(git));
+    const { unstaged } = await listWorkingFiles(git, cwd);
     if (unstaged.length > 0) {
       throw new Error(
         `--skip would discard uncommitted changes to: ${unstaged.join(', ')}. Stage or revert them first.`,
@@ -193,7 +247,7 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
     }
   }
   const run = await runNonInteractive(cwd, ['rebase', skip ? '--skip' : '--continue']);
-  return summarize(git, run);
+  return summarize(git, cwd, run);
 }
 
 /**
@@ -227,8 +281,8 @@ export async function rebaseStatus({ cwd = process.cwd() } = {}) {
   if (!rebase) {
     return { status: 'idle', conflicts: [] };
   }
-  const conflicts = await getConflictedFiles(git);
-  return { status: 'conflict', conflicts, unstaged: await getUnstagedFiles(git, conflicts), rebase };
+  const { conflicts, unstaged } = await listWorkingFiles(git, cwd);
+  return { status: 'conflict', conflicts, unstaged, rebase };
 }
 
 /**

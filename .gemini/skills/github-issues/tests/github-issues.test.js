@@ -6,6 +6,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   describeProjectError,
+  parseScopeMessage,
+  projectAccessHint,
   getGhCliOctokit,
   getOctokit,
   getRepoDetails,
@@ -23,6 +25,7 @@ import {
   coerceFieldValue,
   describeGraphqlErrors,
   parseGraphqlArgs,
+  readQueryFile,
   runQuery,
   tokenizeGraphql,
 } from '../scripts/graphql_query.js';
@@ -44,6 +47,16 @@ import {
   parseReadArgs,
   readIssue,
 } from '../scripts/read_issue.js';
+
+/**
+ * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
+ * repeated mocks of one method in creation order, so stacking them would leave an earlier
+ * mock installed after the test ends and leak it into later tests.
+ */
+function mockMethod(t, obj, name, ...rest) {
+  obj[name]?.mock?.restore();
+  return t.mock.method(obj, name, ...rest);
+}
 
 function withEnv(vars, fn) {
   const saved = {};
@@ -112,7 +125,7 @@ test('github-issues skill - auth helpers', async (t) => {
   });
 
   await t.test('getRepoDetails prefers upstream remote when env is unset', async (tt) => {
-    tt.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(tt, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args[0] === 'remote' && args[2] === 'upstream') {
         return { stdout: 'git@github.com:upstream-org/upstream-repo.git\n' };
       }
@@ -128,7 +141,7 @@ test('github-issues skill - auth helpers', async (t) => {
 
   await t.test('getGhCliOctokit uses the gh login with GITHUB_TOKEN and GH_TOKEN cleared', async (tt) => {
     const calls = [];
-    tt.mock.method(sys, 'execFileAsync', async (cmd, args, opts) => {
+    mockMethod(tt, sys, 'execFileAsync', async (cmd, args, opts) => {
       calls.push({ cmd, args, env: opts?.env });
       return { stdout: 'gh-login-token\n' };
     });
@@ -145,9 +158,11 @@ test('github-issues skill - auth helpers', async (t) => {
   });
 
   await t.test('getGhCliOctokit fails clearly without a gh login', async (tt) => {
-    tt.mock.method(sys, 'execFileAsync', async () => ({ stdout: '\n' }));
+    // Mock once and swap the implementation: mocking the same method twice leaks the
+    // first mock into later tests when the tracker restores.
+    const exec = mockMethod(tt, sys, 'execFileAsync', async () => ({ stdout: '\n' }));
     await assert.rejects(() => getGhCliOctokit(), /No GitHub CLI login found.*gh auth login/);
-    tt.mock.method(sys, 'execFileAsync', async () => {
+    exec.mock.mockImplementation(async () => {
       throw new Error('gh: not found');
     });
     await withEnv({ GITHUB_TOKEN: 'env-token' }, async () => {
@@ -934,6 +949,27 @@ test('github-issues skill - projects', async (t) => {
     assert.match(projects.errors[0], /gh auth refresh -s read:project/);
   });
 
+  await t.test('fetchProjects keeps readable items when GitHub returns partial data with errors', async () => {
+    const partial = Object.assign(new Error('Request failed due to following response errors'), {
+      name: 'GraphqlResponseError',
+      data: projectsResponse([projectItem(), null]),
+      errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }],
+    });
+    const projects = await fetchProjects({
+      octokit: {
+        graphql: async () => {
+          throw partial;
+        },
+      },
+      owner: 'o',
+      repo: 'r',
+      number: 5,
+    });
+    assert.strictEqual(projects.items.length, 1);
+    assert.match(projects.errors[0], /^Some project data is missing: /);
+    assert.match(projects.errors[1], /1 project item\(s\) are hidden/);
+  });
+
   await t.test('fetchProjects reports truncation and errors without throwing', async () => {
     const truncated = await fetchProjects({
       octokit: { graphql: async () => projectsResponse([projectItem()], 60) },
@@ -979,6 +1015,24 @@ test('github-issues skill - projects', async (t) => {
     assert.match(PROJECT_ACCESS_HINT, /GITHUB_TOKEN and GH_TOKEN are ignored/);
     assert.match(describeProjectError(new Error('requires read:project')), /gh auth refresh/);
     assert.strictEqual(describeProjectError(new Error('boom')), 'boom');
+    // A different scope named by GitHub is reported instead of assuming read:project
+    const orgScope = {
+      name: 'GraphqlResponseError',
+      message: 'Request failed',
+      errors: [
+        {
+          type: 'INSUFFICIENT_SCOPES',
+          message:
+            "Your token has not been granted the required scopes to execute this query. The 'login' field requires one of the following scopes: ['read:org'], but your token has only been granted the: ['repo'] scopes.",
+        },
+      ],
+    };
+    assert.strictEqual(
+      describeProjectError(orgScope),
+      `The gh CLI token lacks the 'read:org' scope (it has: repo); ${projectAccessHint('read:org')}`,
+    );
+    assert.match(projectAccessHint('read:org'), /gh auth refresh -s read:org/);
+    assert.deepStrictEqual(parseScopeMessage('nothing here'), { scope: '', granted: '' });
     assert.strictEqual(describeProjectError('plain'), 'plain');
   });
 
@@ -1154,6 +1208,28 @@ test('github-issues skill - list_projects', async (t) => {
       withClosed.projects.map((p) => p.number),
       [1, 2],
     );
+  });
+
+  await t.test('listProjects keeps readable projects when GitHub returns partial data with errors', async () => {
+    const octokit = {
+      graphql: async () => {
+        throw Object.assign(new Error('Request failed due to following response errors'), {
+          name: 'GraphqlResponseError',
+          data: page([node(1), null], { totalCount: 2 }),
+          errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible' }],
+        });
+      },
+    };
+    const result = await listProjects({ octokit, owner: 'o' });
+    assert.deepStrictEqual(
+      result.projects.map((p) => p.number),
+      [1],
+    );
+    assert.match(result.warnings[0], /^Some project data is missing: /);
+    assert.match(result.warnings[1], /1 project\(s\) are hidden/);
+
+    const noData = { graphql: async () => Promise.reject(Object.assign(new Error('boom'), { data: null })) };
+    await assert.rejects(listProjects({ octokit: noData, owner: 'o' }), /boom/);
   });
 
   await t.test('listProjects stops and warns when the token cannot read projects', async () => {
@@ -1404,4 +1480,35 @@ test('github-issues skill - graphql_query', async (t) => {
     );
     assert.strictEqual(describeGraphqlErrors(undefined), 'The GraphQL request failed.');
   });
+});
+
+test('readQueryFile applies the repository and .aiexclude policy', async (t) => {
+  const os = await import('node:os');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gql-policy-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'repo');
+  fs.mkdirSync(path.join(repo, 'secret'), { recursive: true });
+  execFileSync('git', ['init', '-q', repo]);
+  fs.writeFileSync(path.join(repo, '.aiexclude'), 'secret/\n*.key\n');
+  fs.writeFileSync(path.join(repo, 'q.graphql'), '{ viewer { login } }');
+  fs.writeFileSync(path.join(repo, 'secret', 'q.graphql'), 'hidden');
+  fs.writeFileSync(path.join(repo, 'token.key'), 'hidden');
+  fs.symlinkSync(path.join(repo, 'secret', 'q.graphql'), path.join(repo, 'link.graphql'));
+  fs.writeFileSync(path.join(tmp, 'outside.graphql'), 'outside');
+  fs.symlinkSync(path.join(tmp, 'outside.graphql'), path.join(repo, 'out-link.graphql'));
+
+  assert.strictEqual(await readQueryFile('q.graphql', { root: repo, cwd: repo }), '{ viewer { login } }');
+  await assert.rejects(readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), /blocked by \.aiexclude/);
+  await assert.rejects(readQueryFile('token.key', { root: repo, cwd: repo }), /blocked by \.aiexclude/);
+  await assert.rejects(readQueryFile('link.graphql', { root: repo, cwd: repo }), /blocked by \.aiexclude/);
+  await assert.rejects(readQueryFile('../outside.graphql', { root: repo, cwd: repo }), /must be inside the repository/);
+  await assert.rejects(readQueryFile('out-link.graphql', { root: repo, cwd: repo }), /must be inside the repository/);
+  await assert.rejects(readQueryFile('missing.graphql', { root: repo, cwd: repo }), /Cannot read query file/);
+
+  fs.rmSync(path.join(repo, '.aiexclude'));
+  assert.strictEqual(await readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), 'hidden');
+});
+
+test('earlier tests leave no mocks installed', () => {
+  assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
 });

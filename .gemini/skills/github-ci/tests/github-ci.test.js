@@ -21,6 +21,16 @@ import { listRuns } from '../scripts/list_runs.js';
 import { parseSearchArgs, searchLogs } from '../scripts/search_logs.js';
 import { isFailedJob, parsePositiveInt, parseRunId } from '../scripts/utils.js';
 
+/**
+ * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
+ * repeated mocks of one method in creation order, so stacking them would leave an earlier
+ * mock installed after the test ends and leak it into later tests.
+ */
+function mockMethod(t, obj, name, ...rest) {
+  obj[name]?.mock?.restore();
+  return t.mock.method(obj, name, ...rest);
+}
+
 test('github-ci skill - getRepoDetails unit tests', async (t) => {
   await t.test('resolves owner and repo from GH_REPO env variable', async () => {
     const originalGhRepo = process.env.GH_REPO;
@@ -66,7 +76,7 @@ test('github-ci skill - getRepoDetails unit tests', async (t) => {
       delete process.env.GH_REPO;
       delete process.env.GITHUB_REPOSITORY;
 
-      t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+      mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
         if (cmd === 'git' && args.includes('upstream')) {
           return { stdout: 'git@github.com:remote-owner/remote-repo.git\n' };
         }
@@ -95,7 +105,7 @@ test('github-ci skill - getRepoDetails unit tests', async (t) => {
     const saved = { GH_REPO: process.env.GH_REPO, GITHUB_REPOSITORY: process.env.GITHUB_REPOSITORY };
     delete process.env.GH_REPO;
     delete process.env.GITHUB_REPOSITORY;
-    tc.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(tc, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args[0] === 'remote' && args[1] === 'get-url' && remotes[args[2]]) {
         return { stdout: `${remotes[args[2]]}\n` };
       }
@@ -184,7 +194,7 @@ test('github-ci skill - getRepoDetails unit tests', async (t) => {
 
 test('github-ci skill - getCurrentBranch and getGhCliToken unit tests', async (t) => {
   await t.test('getCurrentBranch resolves current branch from git', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/ci-fix\n' };
       }
@@ -196,7 +206,7 @@ test('github-ci skill - getCurrentBranch and getGhCliToken unit tests', async (t
   });
 
   await t.test('getCurrentBranch returns empty string on git failure', async () => {
-    t.mock.method(sys, 'execFileAsync', async () => {
+    mockMethod(t, sys, 'execFileAsync', async () => {
       throw new Error('git error');
     });
 
@@ -205,7 +215,7 @@ test('github-ci skill - getCurrentBranch and getGhCliToken unit tests', async (t
   });
 
   await t.test('getGhCliToken extracts token from gh auth token', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'gh' && args.includes('token')) {
         return { stdout: 'gho_secret123\n' };
       }
@@ -217,7 +227,7 @@ test('github-ci skill - getCurrentBranch and getGhCliToken unit tests', async (t
   });
 
   await t.test('getGhCliToken returns empty string on failure', async () => {
-    t.mock.method(sys, 'execFileAsync', async () => {
+    mockMethod(t, sys, 'execFileAsync', async () => {
       throw new Error('gh not installed');
     });
 
@@ -1299,10 +1309,10 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
   await t.test('downloadLogs defaults outputDir to a fresh mkdtemp directory per run', async (tc) => {
     const mkdirCalls = [];
     const mkdtempCalls = [];
-    tc.mock.method(fsp.default, 'mkdir', async (dir) => {
+    mockMethod(tc, fsp.default, 'mkdir', async (dir) => {
       mkdirCalls.push(dir);
     });
-    tc.mock.method(fsp.default, 'mkdtemp', async (prefix) => {
+    mockMethod(tc, fsp.default, 'mkdtemp', async (prefix) => {
       mkdtempCalls.push(prefix);
       return `${prefix}abc123`;
     });
@@ -1814,6 +1824,13 @@ test('github-ci skill - view_run', async (t) => {
       [1, 2, 3, 4, 5, '--', 8],
     );
     assert.strictEqual(flattenBlocks(blocks, 100).truncated, false);
+    const atBoundary = flattenBlocks(blocks, 5);
+    assert.strictEqual(atBoundary.truncated, true);
+    assert.deepStrictEqual(
+      atBoundary.entries.map((e) => (e.separator ? '--' : e.line)),
+      [1, 2, 3, 4, 5],
+      'no trailing separator when the limit is reached at a block boundary',
+    );
     assert.deepStrictEqual(
       grepLogLines(lines, () => false, 2),
       { blocks: [], matchCount: 0 },
@@ -2026,4 +2043,8 @@ test('github-ci skill - getOctokit GraphQL token fallback', async (t) => {
     await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
     assert.strictEqual(calls, 1);
   });
+});
+
+test('earlier tests leave no mocks installed', () => {
+  assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
 });

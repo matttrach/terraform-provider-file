@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { Buffer } from 'node:buffer';
 import { Command } from 'commander';
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stdin as input, stdout as output } from 'node:process';
@@ -49,18 +49,41 @@ export async function getGitDiff(targetRepoRoot) {
 }
 
 const MAX_UNTRACKED_PREVIEW_BYTES = 256 * 1024;
+const MAX_UNTRACKED_TOTAL_PREVIEW_BYTES = 1024 * 1024;
+
+/**
+ * Streams a file into SHA-256 so a large file is never held in memory.
+ * @param {string} fullPath
+ * @returns {Promise<string>} Hex digest
+ */
+async function sha256File(fullPath) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of createReadStream(fullPath)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
 
 /**
  * Describes untracked, non-ignored files as `=== New untracked file: <path> ===` sections.
  * `git diff HEAD` omits these files, but Phase 4 stages them, so they must be part of the
- * reviewed snapshot. Text files are shown in full. Binary files, files over 256 KiB, and
- * files blocked by .aiexclude are shown as their size and SHA-256 only, so any change
- * still alters the verification hash without printing the content.
+ * reviewed snapshot. Text files are shown in full until `maxTotalBytes` of previews have been
+ * printed. Binary files, files over `maxFileBytes` (256 KiB), files past the total budget, and
+ * files blocked by .aiexclude are shown as their size and SHA-256 only, so any change still
+ * alters the verification hash without printing the content. Hashes are streamed, and only
+ * files under the per-file limit are read into memory.
  * @param {string} root - Repository root
- * @param {{git?: import('simple-git').SimpleGit}} [options]
+ * @param {{git?: import('simple-git').SimpleGit, maxFileBytes?: number, maxTotalBytes?: number}} [options]
  * @returns {Promise<string>} The sections joined by blank lines, or '' when there are none
  */
-export async function getUntrackedSections(root, { git = simpleGit(root) } = {}) {
+export async function getUntrackedSections(
+  root,
+  {
+    git = simpleGit(root),
+    maxFileBytes = MAX_UNTRACKED_PREVIEW_BYTES,
+    maxTotalBytes = MAX_UNTRACKED_TOTAL_PREVIEW_BYTES,
+  } = {},
+) {
   const raw = await git.raw(['ls-files', '--others', '--exclude-standard', '-z']);
   const files = raw
     .split('\0')
@@ -71,35 +94,55 @@ export async function getUntrackedSections(root, { git = simpleGit(root) } = {})
   }
   const excluded = new Set(await findAIExcludedPaths(files, root));
   const sections = [];
+  let previewBytes = 0;
   for (const file of files) {
     const fullPath = path.join(root, file);
-    let content;
     try {
       const stat = await fs.lstat(fullPath);
       if (stat.isSymbolicLink()) {
-        content = Buffer.from(`symlink -> ${await fs.readlink(fullPath)}`);
-      } else if (stat.isFile()) {
-        content = await fs.readFile(fullPath);
-      } else {
+        const target = `symlink -> ${await fs.readlink(fullPath)}`;
+        const digest = crypto.createHash('sha256').update(target).digest('hex');
+        sections.push(
+          excluded.has(file)
+            ? `=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${digest}) ===`
+            : `=== New untracked file: ${file} ===\n${target}`,
+        );
+        continue;
+      }
+      if (!stat.isFile()) {
         // For example a nested repository, which git lists as `dir/`
         sections.push(`=== New untracked entry: ${file} (not a regular file) ===`);
         continue;
+      }
+      if (excluded.has(file)) {
+        sections.push(
+          `=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${await sha256File(fullPath)}) ===`,
+        );
+        continue;
+      }
+      if (stat.size > maxFileBytes) {
+        sections.push(
+          `=== New untracked file: ${file} (large, ${stat.size} bytes; sha256 ${await sha256File(fullPath)}) ===`,
+        );
+        continue;
+      }
+      const content = await fs.readFile(fullPath);
+      const digest = crypto.createHash('sha256').update(content).digest('hex');
+      if (content.includes(0)) {
+        sections.push(`=== New untracked file: ${file} (binary, ${content.length} bytes; sha256 ${digest}) ===`);
+      } else if (previewBytes + content.length > maxTotalBytes) {
+        sections.push(
+          `=== New untracked file: ${file} (preview budget used, ${content.length} bytes; sha256 ${digest}) ===`,
+        );
+      } else {
+        previewBytes += content.length;
+        sections.push(`=== New untracked file: ${file} ===\n${content.toString('utf8').trimEnd()}`);
       }
     } catch (err) {
       if (err.code === 'ENOENT') {
         continue;
       }
       throw err;
-    }
-    const digest = crypto.createHash('sha256').update(content).digest('hex');
-    const isBinary = content.includes(0);
-    if (excluded.has(file)) {
-      sections.push(`=== New untracked file: ${file} (content withheld by .aiexclude; sha256 ${digest}) ===`);
-    } else if (isBinary || content.length > MAX_UNTRACKED_PREVIEW_BYTES) {
-      const kind = isBinary ? 'binary' : 'large';
-      sections.push(`=== New untracked file: ${file} (${kind}, ${content.length} bytes; sha256 ${digest}) ===`);
-    } else {
-      sections.push(`=== New untracked file: ${file} ===\n${content.toString('utf8').trimEnd()}`);
     }
   }
   return sections.join('\n\n');

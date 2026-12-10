@@ -1,12 +1,16 @@
 import assert from 'node:assert';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
-import { getCommitLog } from '../scripts/get_commit_log.js';
+import { describeUnknownRefOrPath, getCommitLog } from '../scripts/get_commit_log.js';
 
+const execFileAsync = promisify(execFile);
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/get_commit_log.js');
 const runGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
 
 async function commitFile(dir, file, content, message) {
@@ -56,5 +60,25 @@ test('git skill - getCommitLog against a real repository', async (t) => {
 
   await t.test('rejects an unknown branch instead of returning an empty history', async () => {
     await assert.rejects(getCommitLog({ git, branch: 'no-such-branch' }));
+  });
+
+  await t.test('the CLI fails on a positional that is neither a commit nor a path with history', async () => {
+    const run = (...args) => execFileAsync('node', [SCRIPT, ...args], { cwd: dir });
+    await assert.rejects(run('feature/no-such-brnach'), (err) => {
+      assert.strictEqual(err.code, 1);
+      assert.match(err.stderr, /'feature\/no-such-brnach' is not a branch, tag, or commit[\s\S]*-b <branch>/);
+      return true;
+    });
+    // A branch, a file with history, and a deleted file with history still work
+    assert.match((await run('side')).stdout, /fix: side branch only/);
+    assert.match((await run('a.txt')).stdout, /fix: gamma handling/);
+    await commitFile(dir, 'gone.txt', 'x\n', 'feat: add gone');
+    runGit(dir, 'rm', '-q', 'gone.txt');
+    runGit(dir, 'commit', '-q', '--no-gpg-sign', '-m', 'chore: remove gone');
+    assert.match((await run('gone.txt')).stdout, /chore: remove gone/);
+    // An existing file without commits yet is an empty history, not an error
+    await fs.writeFile(path.join(dir, 'new.txt'), 'new\n');
+    assert.match((await run('new.txt')).stdout, /No commits found for file 'new\.txt'/);
+    assert.match(describeUnknownRefOrPath('x'), /'x' is not a branch/);
   });
 });

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { TextDecoder } from 'node:util';
 import { fileExists, getRepoRoot, isMainModule, makeTargetExists, resolveNodeBin, runCommand } from './utils.js';
 
 export const SUPPORTED_MODES = [
@@ -32,7 +33,7 @@ Modes:
   terraform       Lint Terraform configurations
   actionlint      Lint GitHub Actions workflow files
   eslint          Lint JavaScript/MJS codebase files
-  shellcheck      Lint shell scripts ('make lint-shellcheck', else shellcheck on tracked *.sh/*.bash)
+  shellcheck      Lint shell scripts ('make lint-shellcheck', else shellcheck on tracked *.sh/*.bash and shebang scripts)
   shfmt           Verify shell script formatting
   prettier        Verify formatting of JS, JSON, and MD files
   markdownlint    Validate Markdown semantic structure
@@ -280,10 +281,37 @@ async function runNonGoFmtTargets(commandRunner, workingDir, stdio) {
 }
 
 /**
- * Pathspecs (git wildcard syntax, matching in every directory) selecting the tracked shell scripts
- * checked by the direct `shellcheck` fallback.
+ * Extensions of the tracked shell scripts checked by the direct `shellcheck` fallback. Other
+ * tracked files are included when their first line is a sh or bash shebang (like `.envrc`),
+ * matching the CI lint script.
  */
 export const SHELL_SCRIPT_PATHSPECS = ['*.sh', '*.bash'];
+
+/** A first line naming sh or bash as the interpreter, e.g. `#!/bin/sh` or `#!/usr/bin/env bash`. */
+const SHELL_SHEBANG = /^#!\s*\S*(?:\/bash|\/sh|\s+bash|\s+sh)(?:\s|$)/;
+
+/** Files the CI lint script never treats as shell scripts, whatever their first line. */
+const NOT_SHELL_EXTENSIONS = new Set(['.md', '.js', '.mjs']);
+
+/**
+ * Reads up to the first 256 bytes of a file and reports whether it starts with a sh/bash shebang.
+ * @param {string} file
+ * @returns {Promise<boolean>}
+ */
+async function hasShellShebang(file) {
+  let handle;
+  try {
+    handle = await fs.open(file, 'r');
+    const buf = new Uint8Array(256);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    const firstLine = new TextDecoder().decode(buf.subarray(0, bytesRead)).split('\n')[0];
+    return SHELL_SHEBANG.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
+}
 
 /**
  * Prints a fallback warning when output is inherited and returns the warning line so it can be
@@ -348,13 +376,14 @@ export function explainMissingTool(result, stdio) {
 }
 
 /**
- * Lists tracked shell scripts that exist in the working tree, sorted by path.
+ * Lists tracked shell scripts that exist in the working tree, sorted by path: files ending in
+ * .sh/.bash, plus other tracked files (except .md/.js/.mjs) whose first line is a sh/bash shebang.
  * @param {Function} commandRunner
  * @param {string} workingDir
  * @returns {Promise<{files?: Array<string>, result?: object}>} `result` is set when git failed
  */
 export async function listTrackedShellScripts(commandRunner, workingDir) {
-  const res = await commandRunner('git', ['ls-files', '-z', '--', ...SHELL_SCRIPT_PATHSPECS], {
+  const res = await commandRunner('git', ['ls-files', '-z'], {
     cwd: workingDir,
     stdio: 'pipe',
   });
@@ -363,8 +392,15 @@ export async function listTrackedShellScripts(commandRunner, workingDir) {
   }
   const files = [];
   for (const file of (res.stdout || '').split('\0').filter(Boolean)) {
+    const full = path.join(workingDir, file);
+    const ext = path.extname(file);
+    const byExtension = SHELL_SCRIPT_PATHSPECS.some((spec) => spec === `*${ext}`);
     // Tracked files deleted from the working tree cannot be checked.
-    if (await fileExists(path.join(workingDir, file))) {
+    if (byExtension) {
+      if (await fileExists(full)) {
+        files.push(file);
+      }
+    } else if (!NOT_SHELL_EXTENSIONS.has(ext) && (await hasShellShebang(full))) {
       files.push(file);
     }
   }
@@ -380,7 +416,7 @@ export async function listTrackedShellScripts(commandRunner, workingDir) {
  */
 async function runShellcheckDirect(commandRunner, workingDir, stdio) {
   const note = warnFallback(
-    `make target 'lint-shellcheck' not found; running shellcheck directly on tracked ${SHELL_SCRIPT_PATHSPECS.join(', ')} files.`,
+    `make target 'lint-shellcheck' not found; running shellcheck directly on tracked ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts.`,
     stdio,
   );
   const { files, result } = await listTrackedShellScripts(commandRunner, workingDir);

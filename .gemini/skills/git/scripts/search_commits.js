@@ -5,9 +5,11 @@ import { isMainModule } from './is-main-module.js';
 
 export const DEFAULT_SEARCH_LIMIT = 20;
 
-// ASCII unit and record separators never appear in commit metadata, so they delimit fields safely.
+// ASCII unit and record separators delimit fields. They can still appear in diff text (with
+// --show-matches), so records are only split where a separator is followed by a full commit hash.
 const FIELD_SEP = '\x1f';
 const RECORD_SEP = '\x1e';
+const RECORD_START = new RegExp(`${RECORD_SEP}(?=[0-9a-f]{40}(?:[0-9a-f]{24})?${FIELD_SEP})`);
 const LOG_FORMAT = `${RECORD_SEP}%H${FIELD_SEP}%h${FIELD_SEP}%an${FIELD_SEP}%ae${FIELD_SEP}%aI${FIELD_SEP}%s${FIELD_SEP}%b${FIELD_SEP}`;
 
 const NO_COMMITS_PATTERN = /does not have any commits yet|bad default revision 'HEAD'/i;
@@ -429,7 +431,7 @@ export function parseSearchOutput(raw, includeFiles = false, matchOptions = null
   // One budget for the whole search, so many matching commits cannot flood the output
   let budget = MAX_MATCH_LINES;
   return raw
-    .split(RECORD_SEP)
+    .split(RECORD_START)
     .filter((record) => record.trim())
     .map((record) => {
       const [hash, shortHash, author, email, date, subject, body, ...restParts] = record.split(FIELD_SEP);
@@ -688,7 +690,7 @@ export function formatSearchResults(commits, options) {
       lines.push(...formatMatches(c.matches));
       if (c.matchesTruncated) {
         lines.push(
-          `    (Matching lines cut at ${MAX_MATCH_LINES} for the whole search. Narrow with -- <path>, -n, or lower -C.)`,
+          `    (Diff lines (matches plus context) cut at ${MAX_MATCH_LINES} for the whole search. Narrow with -- <path>, -n, or lower -C.)`,
         );
       }
     }
@@ -757,7 +759,8 @@ Scope:
 
 Output:
   -p, --show-matches          With -S or -G, print the changed lines that match, with diff context and
-                              line numbers (alias --patch). Replaces 'git log -p | grep -C N'
+                              line numbers (alias --patch). Replaces 'git log -p | grep -C N'.
+                              Prints at most ${MAX_MATCH_LINES} diff lines (matches plus context) per search
   -C, --context <lines>       Diff lines around each match with --show-matches (default: ${DEFAULT_MATCH_CONTEXT}; -A/-B
                               are accepted and use the larger value)
       --body                  Include the full commit message body

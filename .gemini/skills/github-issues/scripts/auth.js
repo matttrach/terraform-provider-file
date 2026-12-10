@@ -193,15 +193,47 @@ export function isGraphqlAuthError(error) {
  */
 export function describeProjectError(error) {
   const message = error?.message || String(error);
+  const errorList = Array.isArray(error?.errors) ? error.errors : [];
   const missingScope =
-    (Array.isArray(error?.errors) && error.errors.some((e) => e?.type === 'INSUFFICIENT_SCOPES')) ||
+    errorList.some((e) => e?.type === 'INSUFFICIENT_SCOPES') ||
     /read:project|INSUFFICIENT_SCOPES|required scopes/i.test(message);
   if (missingScope) {
-    const granted = message.match(/granted the: \[([^\]]*)\]/);
-    const grantedNote = granted ? ` (it has: ${granted[1].replace(/'/g, '')})` : '';
-    return `The gh CLI token lacks the 'read:project' scope${grantedNote}; ${PROJECT_ACCESS_HINT}`;
+    const texts = [message, ...errorList.map((e) => e?.message)].filter(Boolean);
+    const named = texts.map(parseScopeMessage).find((p) => p.scope) || {};
+    const granted = texts.map(parseScopeMessage).find((p) => p.granted)?.granted;
+    const scope = named.scope || 'read:project';
+    const grantedNote = granted ? ` (it has: ${granted})` : '';
+    return `The gh CLI token lacks the '${scope}' scope${grantedNote}; ${projectAccessHint(scope)}`;
   }
   return message;
+}
+
+/**
+ * Pulls the scope GitHub asked for (the first entry of `following scopes: [...]`) and the
+ * scopes the token has (`granted the: [...]`) out of an INSUFFICIENT_SCOPES message.
+ * @param {string} message
+ * @returns {{scope: string, granted: string}} Empty strings when not named
+ */
+export function parseScopeMessage(message) {
+  const text = String(message || '');
+  const required = text.match(/following scopes: \[([^\]]*)\]/);
+  const granted = text.match(/granted the: \[([^\]]*)\]/);
+  return {
+    scope: required ? required[1].replace(/['"]/g, '').split(',')[0].trim() : '',
+    granted: granted ? granted[1].replace(/['"]/g, '') : '',
+  };
+}
+
+/**
+ * Builds the access hint for a missing scope; PROJECT_ACCESS_HINT is the read:project form.
+ * @param {string} scope
+ * @returns {string}
+ */
+export function projectAccessHint(scope) {
+  return (
+    `ask the user to run 'gh auth refresh -s ${scope}' (projects are read with the gh CLI login; ` +
+    'GITHUB_TOKEN and GH_TOKEN are ignored), then retry.'
+  );
 }
 
 /**
@@ -210,8 +242,7 @@ export function describeProjectError(error) {
  * GitHub can also return `null` nodes (not an error) for projects a token cannot
  * read, so callers use this hint when items are silently hidden.
  */
-export const PROJECT_ACCESS_HINT =
-  "ask the user to run 'gh auth refresh -s read:project' (projects are read with the gh CLI login; GITHUB_TOKEN and GH_TOKEN are ignored), then retry.";
+export const PROJECT_ACCESS_HINT = projectAccessHint('read:project');
 
 /**
  * Parses an `owner/repo` string.

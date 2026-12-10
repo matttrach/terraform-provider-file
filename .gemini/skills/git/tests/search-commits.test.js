@@ -207,15 +207,17 @@ test('git skill - buildSearchArgs', async (t) => {
 test('git skill - parseSearchOutput and formatSearchResults', async (t) => {
   const F = '\x1f';
   const R = '\x1e';
+  const H1 = `aaaa1111${'0'.repeat(32)}`;
+  const H2 = `bbbb2222${'0'.repeat(32)}`;
   const raw =
-    `${R}aaaa1111${F}aaaa111${F}Alice${F}a@x${F}2026-01-02T03:04:05+00:00${F}fix: one${F}body line 1\nbody line 2\n${F}\n\nsrc/a.go\nsrc/b.go\n` +
-    `${R}bbbb2222${F}bbbb222${F}Bob${F}b@x${F}2026-01-01T00:00:00+00:00${F}feat: two${F}${F}\n`;
+    `${R}${H1}${F}aaaa111${F}Alice${F}a@x${F}2026-01-02T03:04:05+00:00${F}fix: one${F}body line 1\nbody line 2\n${F}\n\nsrc/a.go\nsrc/b.go\n` +
+    `${R}${H2}${F}bbbb222${F}Bob${F}b@x${F}2026-01-01T00:00:00+00:00${F}feat: two${F}${F}\n`;
 
   await t.test('parses fields, body, and files', () => {
     const commits = parseSearchOutput(raw, true);
     assert.strictEqual(commits.length, 2);
     assert.deepStrictEqual(commits[0], {
-      hash: 'aaaa1111',
+      hash: H1,
       shortHash: 'aaaa111',
       author: 'Alice',
       email: 'a@x',
@@ -443,8 +445,11 @@ test('git skill - search_commits --show-matches', async (t) => {
     };
     const record = (hash, name, count) =>
       `${R}${hash}${F}${hash.slice(0, 7)}${F}A${F}a@x${F}2026-01-01T00:00:00+00:00${F}s${F}${F}${commitPatch(name, count)}\n`;
+    const hex = (prefix) => prefix.padEnd(40, '0');
     const raw =
-      record('aaaa1111', 'one.txt', 200) + record('bbbb2222', 'two.txt', 200) + record('cccc3333', 'three.txt', 5);
+      record(hex('aaaa1111'), 'one.txt', 200) +
+      record(hex('bbbb2222'), 'two.txt', 200) +
+      record(hex('cccc3333'), 'three.txt', 5);
     const commits = parseSearchOutput(raw, false, { matcher: (s) => s.includes('needle'), context: 0 });
     const count = (c) => c.matches.reduce((n, f) => n + f.groups.reduce((m, g) => m + g.length, 0), 0);
     assert.deepStrictEqual(commits.map(count), [200, MAX_MATCH_LINES - 200, 0]);
@@ -456,6 +461,26 @@ test('git skill - search_commits --show-matches', async (t) => {
     assert.strictEqual(remaining, 15);
     const formatted = formatSearchResults(commits, { pickaxe: 'needle', showMatches: true });
     assert.match(formatted, /cut at 300 for the whole search/);
+  });
+
+  await t.test('parseSearchOutput keeps a record separator inside diff text in its commit', () => {
+    const F = '\x1f';
+    const R = '\x1e';
+    const hash = 'dddd4444'.padEnd(40, '0');
+    const patch = [
+      '',
+      'diff --git a/seq.json b/seq.json',
+      '--- /dev/null',
+      '+++ b/seq.json',
+      '@@ -0,0 +1,2 @@',
+      `+${R}{"needle": 1}`,
+      `+${R}{"needle": 2}`,
+    ].join('\n');
+    const raw = `${R}${hash}${F}dddd444${F}A${F}a@x${F}2026-01-01T00:00:00+00:00${F}s${F}${F}${patch}\n`;
+    const commits = parseSearchOutput(raw, false, { matcher: (s) => s.includes('needle'), context: 0 });
+    assert.strictEqual(commits.length, 1);
+    assert.strictEqual(commits[0].matches[0].groups[0].length, 2);
+    assert.doesNotThrow(() => formatSearchResults(commits, { pickaxe: 'needle', showMatches: true }));
   });
 
   await t.test('diffFileName handles tab-terminated and C-quoted names', () => {

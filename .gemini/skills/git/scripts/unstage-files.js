@@ -73,6 +73,24 @@ Options:
 `);
 }
 
+/**
+ * Parses unstage-files.js CLI arguments. Before `--`, only -A/--all may start with '-', so a
+ * mistyped flag never becomes a path; everything after `--` is a path.
+ * @param {Array<string>} args
+ * @returns {{files: Array<string>, all: boolean}}
+ */
+export function parseUnstageArgs(args = []) {
+  const sep = args.indexOf('--');
+  const optionArgs = sep === -1 ? args : args.slice(0, sep);
+  const unknown = optionArgs.find((a) => a.startsWith('-') && a !== '--all' && a !== '-A');
+  if (unknown) {
+    throw new Error(`Unknown option '${unknown}'. Put paths that start with '-' after '--'.`);
+  }
+  const all = optionArgs.includes('--all') || optionArgs.includes('-A');
+  const files = [...optionArgs.filter((a) => a !== '--all' && a !== '-A'), ...(sep === -1 ? [] : args.slice(sep + 1))];
+  return { files, all };
+}
+
 async function main() {
   const rawArgs = process.argv.slice(2);
   if (rawArgs.includes('-h') || rawArgs.includes('--help')) {
@@ -86,17 +104,14 @@ async function main() {
     process.exit(1);
   }
 
-  // Before `--`, only -A/--all may start with '-'; a mistyped flag must not become a path.
-  const sep = args.indexOf('--');
-  const optionArgs = sep === -1 ? args : args.slice(0, sep);
-  const unknown = optionArgs.find((a) => a.startsWith('-') && a !== '--all' && a !== '-A');
-  if (unknown) {
-    console.error(`❌ Error: Unknown option '${unknown}'. Put paths that start with '-' after '--'.`);
+  let files;
+  let all;
+  try {
+    ({ files, all } = parseUnstageArgs(args));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
     process.exit(1);
   }
-
-  const all = optionArgs.includes('--all') || optionArgs.includes('-A');
-  const files = [...optionArgs.filter((a) => a !== '--all' && a !== '-A'), ...(sep === -1 ? [] : args.slice(sep + 1))];
 
   try {
     const unstaged = await unstageFiles({ files, all });

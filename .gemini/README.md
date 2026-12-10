@@ -91,7 +91,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 ## 5. Execution Reference
 
-> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the `npm run update` and `./gemini-dir-update.js` wrappers) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook denies agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/`; it does not block the `npm run update` wrapper, and a broad glob or search over the repository is not filtered. Agents should ask the developer to run these commands rather than try to get around the hook.
+> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the `npm run update` and `./gemini-dir-update.js` wrappers) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook denies agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/` directly; it does not block the `npm run update` wrapper, a broad glob or search over the repository is not filtered, and it does not follow indirection such as a `cd` into `.gemini/` followed by a relative path, a shell alias, or a `sed` script that runs commands. It is a guard against mistakes, not a sandbox. Agents should ask the developer to run these commands rather than try to get around the hook.
 
 ### Starting the Developer Orchestrator
 

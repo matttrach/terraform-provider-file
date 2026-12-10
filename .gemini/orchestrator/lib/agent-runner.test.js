@@ -662,6 +662,46 @@ test('runAgentSession maxTurns override integration', async (t) => {
     }
   });
 
+  await t.test('runAgentSession returns to the idle timeout once a registry tool finishes', async () => {
+    const baseSession = GeminiCliAgent.prototype.session;
+    try {
+      GeminiCliAgent.prototype.session = function () {
+        const session = baseSession.call(this);
+        session.sendStream = async function* () {
+          yield { type: 'tool_call_request', value: { name: 'update_topic', args: {}, callId: 'c1' } };
+          yield { type: 'finished' };
+          const updateTopic = session.config?.toolRegistry?.getTool('update_topic');
+          assert.ok(updateTopic, 'the session must register update_topic');
+          const invocation = updateTopic.createInvocation ? updateTopic.createInvocation() : updateTopic;
+          await invocation.execute({ title: 'T', summary: 'S', strategic_intent: 'Check the watchdog' });
+          // The tool is done but the model stays silent: the stream idle timeout applies, not the tool timeout.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          yield { type: 'content', value: 'Too late' };
+        };
+        const origInit = session.initialize.bind(session);
+        session.initialize = async () => {
+          if (session.config) {
+            session.config.refreshAuth = async () => {};
+          }
+          return origInit();
+        };
+        return session;
+      };
+
+      await assert.rejects(
+        runAgentSession({
+          initialPrompt: 'Silent model after tool',
+          isolate: false,
+          streamIdleTimeoutMs: 50,
+          toolTimeoutMs: 5000,
+        }),
+        /Stream idle timeout exceeded/,
+      );
+    } finally {
+      GeminiCliAgent.prototype.session = baseSession;
+    }
+  });
+
   await t.test('StreamIdleWatchdog arms the tool timeout only while tool calls are in flight', () => {
     const timers = [];
     const fired = [];

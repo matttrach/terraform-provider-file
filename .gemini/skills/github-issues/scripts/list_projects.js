@@ -119,7 +119,15 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
     try {
       res = await octokit.graphql(PROJECTS_QUERY, { login: owner, first: PAGE_SIZE, after, search: search || null });
     } catch (err) {
-      throw new Error(describeProjectError(err), { cause: err });
+      // GitHub can return the readable projects alongside per-field errors; keep them.
+      if (!err?.data?.repositoryOwner) {
+        throw new Error(describeProjectError(err), { cause: err });
+      }
+      res = err.data;
+      const warning = `Some project data is missing: ${describeProjectError(err)}`;
+      if (!warnings.includes(warning)) {
+        warnings.push(warning);
+      }
     }
     const ownerNode = res?.repositoryOwner;
     if (!ownerNode) {

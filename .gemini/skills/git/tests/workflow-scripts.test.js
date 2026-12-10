@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
-import { diffRefs, fetchRemote, formatFetchResult, parseFetchArgs } from '../scripts/fetch.js';
+import { diffRefs, fetchRemote, formatFetchResult, nonInteractiveEnv, parseFetchArgs } from '../scripts/fetch.js';
 import {
   abortRebase,
   continueRebase,
@@ -300,6 +300,55 @@ test('git skill - fetch.js', async (t) => {
       }
       server.close();
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('gives up on a fetch that stalls instead of blocking forever', async () => {
+    const http = await import('node:http');
+    // Accept the request and never answer
+    const server = http.createServer(() => {});
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const dir = await makeRepo();
+    try {
+      runGit(dir, 'remote', 'add', 'origin', `http://127.0.0.1:${server.address().port}/repo.git`);
+      await assert.rejects(fetchRemote({ git: simpleGit(dir), timeoutMs: 500 }), /timed out after 1s/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('nonInteractiveEnv runs ssh in batch mode unless the user configured ssh', async () => {
+    const saved = { cmd: process.env.GIT_SSH_COMMAND, ssh: process.env.GIT_SSH };
+    const gitWith = (value) => ({ getConfig: async () => ({ value }) });
+    try {
+      delete process.env.GIT_SSH_COMMAND;
+      delete process.env.GIT_SSH;
+      let env = await nonInteractiveEnv(gitWith(null));
+      assert.strictEqual(env.GIT_TERMINAL_PROMPT, '0');
+      assert.strictEqual(env.GIT_SSH_COMMAND, 'ssh -o BatchMode=yes');
+      // core.sshCommand would be overridden by GIT_SSH_COMMAND, so it is left alone
+      env = await nonInteractiveEnv(gitWith('ssh -i ~/.ssh/deploy'));
+      assert.strictEqual(env.GIT_SSH_COMMAND, undefined);
+      process.env.GIT_SSH_COMMAND = 'my-ssh';
+      env = await nonInteractiveEnv(gitWith(null));
+      assert.strictEqual(env.GIT_SSH_COMMAND, 'my-ssh');
+      delete process.env.GIT_SSH_COMMAND;
+      process.env.GIT_SSH = '/usr/bin/plink';
+      env = await nonInteractiveEnv(gitWith(null));
+      assert.strictEqual(env.GIT_SSH_COMMAND, undefined);
+    } finally {
+      for (const [key, value] of [
+        ['GIT_SSH_COMMAND', saved.cmd],
+        ['GIT_SSH', saved.ssh],
+      ]) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
     }
   });
 });
@@ -606,6 +655,105 @@ test('git skill - rebase.js', async (t) => {
       assert.match(stdout, /Rebase aborted/);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('--fetch never waits on a credential prompt', async () => {
+    const http = await import('node:http');
+    const server = http.createServer((req, res) => {
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"' });
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const dir = await makeRepo();
+    const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+    try {
+      // Keep the developer's credential helpers out of the test
+      process.env.GIT_CONFIG_GLOBAL = os.devNull;
+      process.env.GIT_CONFIG_NOSYSTEM = '1';
+      await commitFile(dir, 'a.txt', 'a\n', 'base');
+      runGit(dir, 'remote', 'add', 'origin', `http://127.0.0.1:${server.address().port}/repo.git`);
+      await assert.rejects(
+        startRebase({ onto: 'origin/main', fetch: true, cwd: dir }),
+        /terminal prompts disabled[\s\S]*never prompts/,
+      );
+    } finally {
+      for (const [key, value] of [
+        ['GIT_CONFIG_GLOBAL', saved.global],
+        ['GIT_CONFIG_NOSYSTEM', saved.nosystem],
+      ]) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+      server.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('--fetch refuses a branch the fetch refspec does not cover, or a stale tracking ref', async () => {
+    const { root, seed, clone } = await makeClonedRepo();
+    try {
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:other');
+      // Narrow the clone's refspec to main only, as a single-branch clone does
+      runGit(clone, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+      runGit(clone, 'switch', '-q', '-c', 'fix/x');
+      await commitFile(clone, 'b.txt', 'b\n', 'fix change');
+      const before = runGit(clone, 'rev-parse', 'HEAD').trim();
+
+      await assert.rejects(
+        startRebase({ onto: 'origin/other', fetch: true, cwd: clone }),
+        /'origin\/other' was fetched to FETCH_HEAD only/,
+      );
+
+      // A leftover tracking ref at an older commit must not be rebased onto
+      const old = runGit(clone, 'rev-parse', 'origin/main').trim();
+      runGit(clone, 'update-ref', 'refs/remotes/origin/other', old);
+      await commitFile(seed, 'a.txt', 'two\n', 'upstream change');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:other');
+      await assert.rejects(
+        startRebase({ onto: 'origin/other', fetch: true, cwd: clone }),
+        /'origin\/other' was not updated by the fetch/,
+      );
+      assert.strictEqual(runGit(clone, 'rev-parse', 'HEAD').trim(), before);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('reports conflicted and unstaged paths relative to the working directory', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'sub/g.txt', 'g\n', 'other file');
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+
+      const sub = path.join(dir, 'sub');
+      const result = await startRebase({ onto: 'side', cwd: sub });
+      assert.strictEqual(result.status, 'conflict');
+      assert.deepStrictEqual(result.conflicts, ['../f.txt']);
+      await fs.writeFile(path.join(sub, 'g.txt'), 'local edit\n');
+      const status = await rebaseStatus({ cwd: sub });
+      assert.deepStrictEqual(status.conflicts, ['../f.txt']);
+      assert.deepStrictEqual(status.unstaged, ['g.txt']);
+      assert.deepStrictEqual((await rebaseStatus({ cwd: dir })).unstaged, ['sub/g.txt']);
+      await assert.rejects(continueRebase({ cwd: sub, skip: true }), /discard uncommitted changes to: g\.txt/);
+
+      // The printed paths work with stage-files.js from the same directory
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      await execFileAsync('node', [path.join(SCRIPTS, 'stage-files.js'), ...status.conflicts, ...status.unstaged], {
+        cwd: sub,
+      });
+      assert.deepStrictEqual((await rebaseStatus({ cwd: sub })).conflicts, []);
+      await abortRebase({ cwd: dir });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 });

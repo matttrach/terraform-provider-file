@@ -364,6 +364,29 @@ test('orchestrator review diff covers untracked files', async (t) => {
     }
   });
 
+  await t.test('getUntrackedSections caps each preview and the total preview size', async () => {
+    const { dir } = await makeTempRepo('untracked-caps-');
+    try {
+      await fs.writeFile(path.join(dir, 'a.txt'), 'aaaa\n');
+      await fs.writeFile(path.join(dir, 'b.txt'), 'bbbb\n');
+      await fs.writeFile(path.join(dir, 'big.txt'), 'x'.repeat(64));
+      const limits = { maxFileBytes: 32, maxTotalBytes: 8 };
+
+      const out = await getUntrackedSections(dir, limits);
+      assert.match(out, /=== New untracked file: a\.txt ===\naaaa/);
+      assert.match(out, /=== New untracked file: b\.txt \(preview budget used, 5 bytes; sha256 [0-9a-f]{64}\) ===/);
+      assert.doesNotMatch(out, /bbbb/);
+      assert.match(out, /=== New untracked file: big\.txt \(large, 64 bytes; sha256 [0-9a-f]{64}\) ===/);
+      assert.doesNotMatch(out, /xxxx/);
+
+      // The streamed hash of a large file still changes with its content.
+      await fs.writeFile(path.join(dir, 'big.txt'), 'y'.repeat(64));
+      assert.notStrictEqual(await getUntrackedSections(dir, limits), out);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('getGitDiff hash changes when an untracked file is added or edited', async () => {
     const { dir } = await makeTempRepo('untracked-hash-');
     try {

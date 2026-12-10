@@ -371,7 +371,11 @@
     "export EDITOR",
     "PAGER+=' -c id' git log",
     "GIT_SSH_COMMAND[0]='rm -rf .' git fetch",
-    "env GIT_SSH_COMMAND+='x' git fetch"
+    "env GIT_SSH_COMMAND+='x' git fetch",
+    "NODE_OPTIONS=--require=./evil.js npm test",
+    "NODE_OPTIONS=\"--max-old-space-size=4096 -r ./evil.js\" npm test",
+    "NODE_OPTIONS+=\" --import=./evil.mjs\" npm test",
+    "export NODE_OPTIONS=--loader=./evil.mjs"
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -384,7 +388,10 @@
     "printf '%s\\n' PAGER",
     "read -r line < file.txt",
     "export FOO=bar",
-    "GIT_PAGER=cat git log -1"
+    "GIT_PAGER=cat git log -1",
+    "ENV=test make unit",
+    "NODE_OPTIONS=--max-old-space-size=4096 npm test",
+    "NODE_OPTIONS=\"--max-old-space-size=4096 --enable-source-maps\" npm test"
   ],
   "newMutatingGitCommands": [
     "git am patch.mbox",
@@ -420,7 +427,10 @@
     "gh pr ready 12",
     "gh auth token",
     "gh extension install foo/bar",
-    "gh -R owner/repo secret list"
+    "gh -R owner/repo secret list",
+    "gh auth status -t",
+    "gh auth status --show-token",
+    "gh auth status --hostname github.com -at"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -431,7 +441,8 @@
     "gh workflow view ci.yml",
     "gh repo view",
     "gh auth status",
-    "gh issue list"
+    "gh issue list",
+    "gh auth status --hostname github.com"
   ],
   "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
@@ -500,6 +511,52 @@
       "tool_input": {
         "pattern": "**/.gemini/hooks/*.js"
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*"],
+        "file_filtering_options": {
+          "respect_git_ignore": false
+        }
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "paths": [".env"]
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".[e]nv*"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".gemini/hook[s]/*.js"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".gemini/{docs,hooks}/*.js"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "KEY",
+        "include_pattern": "{README.md,.env}"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".[d-f]nv*"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -539,6 +596,30 @@
       "tool_input": {
         "include": ["*/var/*.go"]
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.go"],
+        "file_filtering_options": {
+          "respect_git_ignore": true
+        }
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["README.md"],
+        "file_filtering_options": {
+          "respect_git_ignore": false
+        }
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "{internal,cmd}/**/*.[ch]"
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
@@ -573,7 +654,9 @@
     "git fetch -j 4 origin main:main",
     "git fetch --depth 1 origin -- main:main",
     "gh pr --subject a --match-head-commit b --author-email c merge 12",
-    "gh pr --web merge 12"
+    "gh pr --web merge 12",
+    "git fetch origin main:refs/heads/main",
+    "git fetch origin +refs/heads/main:refs/remotes/origin/main main:main"
   ],
   "commandRunnerAllowedCommands": [
     "awk '{print $1}' file.txt",
@@ -594,7 +677,9 @@
     "git fetch --refmap 'refs/heads/*:refs/remotes/origin/*' origin main",
     "gh issue list --search create",
     "gh pr view 12 --json state --jq .state",
-    "gh pr view close-out-branch"
+    "gh pr view close-out-branch",
+    "git fetch origin +refs/heads/main:refs/remotes/origin/main",
+    "git fetch origin \"refs/heads/*:refs/remotes/origin/*\""
   ],
   "blockedSearchPayloads": [
     {

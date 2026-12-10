@@ -1,8 +1,23 @@
 #!/usr/bin/env node
+import fs from 'node:fs/promises';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
 
 const NO_COMMITS_PATTERN = /does not have any commits yet|bad default revision 'HEAD'/i;
+
+/**
+ * Reports whether a path exists (relative to the current directory).
+ * @param {string} target
+ * @returns {Promise<boolean>}
+ */
+async function pathExists(target) {
+  try {
+    await fs.lstat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Gets concise commit log for current branch or specific file/branch.
@@ -170,6 +185,16 @@ export async function resolveRefOrPath({ git = simpleGit(), value }) {
 }
 
 /**
+ * Explains a positional that is neither a commit nor a path with history, which is usually a
+ * mistyped branch name.
+ * @param {string} value
+ * @returns {string}
+ */
+export function describeUnknownRefOrPath(value) {
+  return `'${value}' is not a branch, tag, or commit, and no commits touch a path by that name. Check the spelling (fetch.js first for a remote branch), or use -b <branch> / -- <file> to say which you mean.`;
+}
+
+/**
  * Parses CLI arguments for get_commit_log.js and returns only the limit.
  * @param {Array<string>} args
  * @returns {number}
@@ -221,6 +246,13 @@ async function main() {
     const commits = await getCommitLog({ limit: options.limit, file, branch });
     const scopeDesc = [file ? ` for file '${file}'` : '', branch ? ` on '${branch}'` : ''].join('');
     if (commits.length === 0) {
+      const guessed = options.refOrPath !== undefined && file === options.refOrPath;
+      if (guessed && !(await pathExists(file))) {
+        // A mistyped branch would otherwise look like a file with no history
+        console.error(`❌ Error: ${describeUnknownRefOrPath(options.refOrPath)}`);
+        process.exitCode = 1;
+        return;
+      }
       console.log(`No commits found${scopeDesc || ' on current branch'}.`);
       return;
     }

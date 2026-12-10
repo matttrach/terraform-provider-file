@@ -71,7 +71,6 @@ export const EXEC_ENV_VARS = new Set([
   'LESSOPEN',
   'LESSCLOSE',
   'BASH_ENV',
-  'ENV',
   'PROMPT_COMMAND',
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
@@ -84,6 +83,14 @@ export const EXEC_ENV_VARS = new Set([
  * Pager variables and git pager config may still be set to a plain pager (e.g.
  * `GIT_PAGER=cat git log`), which agents commonly do to avoid an interactive pager.
  */
+/**
+ * NODE_OPTIONS may be set when every option is one of these (memory and diagnostics only).
+ * `--require`, `--import`, `--loader`, and anything else that loads code are denied.
+ * `ENV` is not in EXEC_ENV_VARS: only interactive POSIX shells source it, and
+ * `ENV=staging make ...` is a common, harmless assignment.
+ */
+export const SAFE_NODE_OPTION = /^--(?:max-old-space-size=\d+|enable-source-maps|no-warnings|trace-warnings)$/;
+
 export const PAGER_VARS = new Set(['GIT_PAGER', 'PAGER', 'MANPAGER']);
 export const SAFE_PAGER_VALUE = /^(?:cat|less|more)?(?:\s+-[A-Za-z]+)*$/;
 
