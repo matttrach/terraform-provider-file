@@ -84,6 +84,17 @@ When a test starts:
    - Removes `.terraform.lock.hcl`.
    - Recursively deletes the dynamic `test/data/<id>` workspace.
 
+### Lifecycle Tests (`test/lifecycle`)
+
+The `test/lifecycle` package is a harness for walking a resource through every permutation a user runs: targeted apply, full apply, an idempotent re-plan, `-replace`, in-place changes, changes that force replacement, drift (contents, permissions, deletion), targeted destroy, import (the CLI and `import {}` blocks), and full destroy. It asserts both the planned action (`create`, `update`, `replace`, `no-op`) and what actually lands on disk.
+
+- `lifecycle.New(t)` creates an isolated workspace under `test/data/<id>` with its own state, data directory, and a generated `.terraformrc` that points `dev_overrides` at the absolute `<repo>/bin` path. Cleanup destroys and removes it.
+- `w.Config(hcl)` writes `main.tf`. The `terraform` block and `local.dir` (the directory the test manages files in) are added for you.
+- `w.Steps(...)` runs named steps as subtests in order and stops at the first failure, because each step depends on the state the previous one left.
+- A step with `KnownDefect` set documents a product defect. It is skipped with the description in the report unless `LIFECYCLE_KNOWN_DEFECTS=1`, and it does not block later steps. When such a step passes it logs `KNOWN DEFECT DID NOT REPRODUCE`; remove the field once the defect is fixed.
+
+Each resource has one suite: `test/lifecycle/file_local`, `test/lifecycle/directory`, and `test/lifecycle/snapshot`. Run them with `make et t=TestLifecycle`, or with `LIFECYCLE_KNOWN_DEFECTS=1 make et t=TestLifecycle` to also exercise the known defects.
+
 ---
 
 ## 4. The AWS Test Relay Harness (`test/test_relay`)
