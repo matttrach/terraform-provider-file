@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { describeProjectError, getOctokit, getRepoDetails, isMainModule, PROJECT_ACCESS_HINT } from './auth.js';
+import { describeProjectError, getGhCliOctokit, getRepoDetails, isMainModule, PROJECT_ACCESS_HINT } from './auth.js';
 import { formatDate } from './list_issues.js';
 
 const PAGE_SIZE = 50;
@@ -208,13 +208,13 @@ Examples:
   list_projects.js --owner rancher -n 5
   list_projects.js terraform --owner rancher --json
 
-Requires a token that can read projects. If projects are hidden or the query is
-denied: for gh/classic tokens run 'gh auth refresh -s read:project'; for
-fine-grained tokens add the 'Projects: Read-only' organization permission.
+Authentication: always uses the gh CLI login ('gh auth token' runs with
+GITHUB_TOKEN and GH_TOKEN set to ""), so environment tokens are ignored. The
+login needs the read:project scope; if projects are hidden or the query is
+denied, ask the user to run 'gh auth refresh -s read:project'.
 
 Environment Variables:
   GH_REPO / GITHUB_REPOSITORY  Target repository in 'owner/repo' format (overrides git remote detection)
-  GITHUB_TOKEN / GH_TOKEN      GitHub authentication token (falls back to 'gh auth token')
 `);
 }
 
@@ -235,7 +235,7 @@ async function main() {
 
   try {
     const owner = options.owner || (await getRepoDetails(options.repo)).owner;
-    const octokit = await getOctokit();
+    const octokit = await getGhCliOctokit();
     const result = await listProjects({ octokit, owner, ...options });
 
     if (options.json) {

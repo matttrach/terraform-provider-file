@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import {
   describeProjectError,
+  getGhCliOctokit,
   getOctokit,
   getRepoDetails,
   isMainModule,
@@ -493,6 +494,8 @@ export async function fetchProjects({ octokit, owner, repo, number }) {
  * @param {number} [params.last] - Only return the last N comments
  * @param {boolean} [params.related=false]
  * @param {boolean} [params.projects=false] - Include GitHub Projects (v2) membership and field values
+ * @param {() => Promise<import('octokit').Octokit>} [params.getProjectsOctokit] - Returns the client used for
+ *   projects (the CLI passes getGhCliOctokit so the gh login is used); defaults to `octokit`
  * @param {boolean} [params.raw=false] - Keep HTML comments in bodies
  * @returns {Promise<{issue: object, body: string, reactions: object, closedBy: string|null, comments: object[], totalComments: number, warnings: string[], related: object|null, projects?: object}>}
  */
@@ -505,6 +508,7 @@ export async function readIssue({
   last,
   related = false,
   projects = false,
+  getProjectsOctokit = async () => octokit,
   raw: keepRaw = false,
 }) {
   const { data: raw } = await octokit.rest.issues.get({ owner, repo, issue_number: number });
@@ -563,7 +567,15 @@ export async function readIssue({
     related: related ? await fetchRelated({ octokit, owner, repo, number }) : null,
   };
   if (projects) {
-    result.projects = await fetchProjects({ octokit, owner, repo, number });
+    let projectsOctokit;
+    try {
+      projectsOctokit = await getProjectsOctokit();
+    } catch (err) {
+      result.projects = { items: [], errors: [`Projects unavailable: ${err.message}`] };
+    }
+    if (projectsOctokit) {
+      result.projects = await fetchProjects({ octokit: projectsOctokit, owner, repo, number });
+    }
   }
   return result;
 }
@@ -732,7 +744,9 @@ Options:
       --last <n>               Only show the last N comments
   -r, --related                Include parent/sub-issues, linked PRs, cross-references, and commits
       --projects               Include the GitHub Projects the issue is in, with field values such as
-                               Status (needs the read:project token scope)
+                               Status. Uses the gh CLI login (GITHUB_TOKEN and GH_TOKEN are set to
+                               "" for it) and needs its read:project scope:
+                               gh auth refresh -s read:project
       --raw                    Keep HTML comments (e.g. template hints) in issue and comment bodies
       --json                   Output results as JSON (issue.html_url, title, state, created_at,
                                labels, ..., plus comments, related, and projects when requested)
@@ -794,6 +808,7 @@ async function main() {
       last: options.last,
       related: options.related,
       projects: options.projects,
+      getProjectsOctokit: getGhCliOctokit,
       raw: options.raw,
     });
 

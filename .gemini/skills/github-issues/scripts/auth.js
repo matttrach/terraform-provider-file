@@ -132,6 +132,23 @@ export async function getOctokit(tokenOverride) {
 }
 
 /**
+ * Returns an Octokit instance authenticated only with the token stored by the
+ * GitHub CLI login. `gh auth token` runs with GITHUB_TOKEN and GH_TOKEN set to
+ * "", so environment tokens (often fine-grained tokens without project access)
+ * are ignored. Used for GitHub Projects and ad-hoc GraphQL queries.
+ * @returns {Promise<Octokit>}
+ */
+export async function getGhCliOctokit() {
+  const token = await getGhCliToken();
+  if (!token) {
+    throw new Error(
+      "No GitHub CLI login found. This script uses the gh login (GITHUB_TOKEN and GH_TOKEN are ignored); run 'gh auth login' and retry.",
+    );
+  }
+  return new Octokit({ auth: token });
+}
+
+/**
  * Reports whether a GraphQL error is an authorization failure carried in the response payload.
  * @param {Error & {errors?: Array<{type?: string}>}} error
  * @returns {boolean}
@@ -147,7 +164,8 @@ export function isGraphqlAuthError(error) {
 /**
  * Describes a GitHub Projects (v2) GraphQL error. Projects need the
  * `read:project` token scope, which `gh auth login` does not grant by default,
- * so a missing scope gets an actionable hint.
+ * so a missing scope gets a short, actionable message instead of GitHub's
+ * per-field error list.
  * @param {Error & {errors?: Array<{type?: string, message?: string}>}} error
  * @returns {string}
  */
@@ -157,18 +175,21 @@ export function describeProjectError(error) {
     (Array.isArray(error?.errors) && error.errors.some((e) => e?.type === 'INSUFFICIENT_SCOPES')) ||
     /read:project|INSUFFICIENT_SCOPES|required scopes/i.test(message);
   if (missingScope) {
-    return `${message} The token lacks the 'read:project' scope; ${PROJECT_ACCESS_HINT}`;
+    const granted = message.match(/granted the: \[([^\]]*)\]/);
+    const grantedNote = granted ? ` (it has: ${granted[1].replace(/'/g, '')})` : '';
+    return `The gh CLI token lacks the 'read:project' scope${grantedNote}; ${PROJECT_ACCESS_HINT}`;
   }
   return message;
 }
 
 /**
- * How to grant a token access to GitHub Projects (v2). GitHub returns `null`
- * nodes (not an error) for projects the token cannot read, so callers also use
- * this hint when items are silently hidden.
+ * How to grant the gh CLI login access to GitHub Projects (v2). Project scripts
+ * use the gh login (see getGhCliOctokit), so environment tokens do not apply.
+ * GitHub can also return `null` nodes (not an error) for projects a token cannot
+ * read, so callers use this hint when items are silently hidden.
  */
 export const PROJECT_ACCESS_HINT =
-  "grant project read access (gh/classic token: run 'gh auth refresh -s read:project'; fine-grained token: add the 'Projects: Read-only' organization permission) and retry.";
+  "ask the user to run 'gh auth refresh -s read:project' (projects are read with the gh CLI login; GITHUB_TOKEN and GH_TOKEN are ignored), then retry.";
 
 /**
  * Parses an `owner/repo` string.

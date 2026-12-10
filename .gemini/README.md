@@ -189,6 +189,9 @@ node .gemini/skills/github-issues/scripts/read_issue.js 2673 --projects --no-com
 
 # An organization's projects (instead of gh project list)
 node .gemini/skills/github-issues/scripts/list_projects.js --owner rancher
+
+# Any other read-only GraphQL query (instead of gh api graphql; same -f/-F flags, mutations rejected)
+node .gemini/skills/github-issues/scripts/graphql_query.js -F owner=rancher -f query='query($owner: String!) { organization(login: $owner) { name } }'
 ```
 
 ### Running Codebase Search Operations

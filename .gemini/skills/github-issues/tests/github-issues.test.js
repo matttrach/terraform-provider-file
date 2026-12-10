@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   describeProjectError,
+  getGhCliOctokit,
   getOctokit,
   getRepoDetails,
   isGraphqlAuthError,
@@ -15,6 +16,15 @@ import {
   PROJECT_ACCESS_HINT,
   sys,
 } from '../scripts/auth.js';
+import {
+  assertReadOnly,
+  buildVariables,
+  coerceFieldValue,
+  describeGraphqlErrors,
+  parseGraphqlArgs,
+  runQuery,
+  tokenizeGraphql,
+} from '../scripts/graphql_query.js';
 import {
   buildSearchQuery,
   formatDate,
@@ -112,6 +122,35 @@ test('github-issues skill - auth helpers', async (t) => {
     });
     await withEnv({ GH_REPO: undefined, GITHUB_REPOSITORY: undefined }, async () => {
       assert.deepStrictEqual(await getRepoDetails(), { owner: 'upstream-org', repo: 'upstream-repo' });
+    });
+  });
+
+  await t.test('getGhCliOctokit uses the gh login with GITHUB_TOKEN and GH_TOKEN cleared', async (tt) => {
+    const calls = [];
+    tt.mock.method(sys, 'execFileAsync', async (cmd, args, opts) => {
+      calls.push({ cmd, args, env: opts?.env });
+      return { stdout: 'gh-login-token\n' };
+    });
+    await withEnv({ GITHUB_TOKEN: 'env-token', GH_TOKEN: 'other-env-token' }, async () => {
+      const octokit = await getGhCliOctokit();
+      const auth = await octokit.auth();
+      assert.strictEqual(auth.token, 'gh-login-token');
+    });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].cmd, 'gh');
+    assert.deepStrictEqual(calls[0].args, ['auth', 'token']);
+    assert.strictEqual(calls[0].env.GITHUB_TOKEN, '');
+    assert.strictEqual(calls[0].env.GH_TOKEN, '');
+  });
+
+  await t.test('getGhCliOctokit fails clearly without a gh login', async (tt) => {
+    tt.mock.method(sys, 'execFileAsync', async () => ({ stdout: '\n' }));
+    await assert.rejects(() => getGhCliOctokit(), /No GitHub CLI login found.*gh auth login/);
+    tt.mock.method(sys, 'execFileAsync', async () => {
+      throw new Error('gh: not found');
+    });
+    await withEnv({ GITHUB_TOKEN: 'env-token' }, async () => {
+      await assert.rejects(() => getGhCliOctokit(), /No GitHub CLI login found/);
     });
   });
 
@@ -861,16 +900,78 @@ test('github-issues skill - projects', async (t) => {
     assert.match(failed.errors[0], /^Projects unavailable: .*gh auth refresh -s read:project/);
   });
 
-  await t.test('describeProjectError adds a hint only for scope errors', () => {
-    assert.match(
+  await t.test('describeProjectError replaces scope errors with a short hint', () => {
+    assert.strictEqual(
       describeProjectError({ message: 'denied', errors: [{ type: 'INSUFFICIENT_SCOPES' }] }),
-      new RegExp(
-        `denied The token lacks the 'read:project' scope; ${PROJECT_ACCESS_HINT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
-      ),
+      `The gh CLI token lacks the 'read:project' scope; ${PROJECT_ACCESS_HINT}`,
     );
+    const github = new Error(
+      "Your token has not been granted the required scopes to execute this query. The 'title' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'read:org', 'repo'] scopes.",
+    );
+    assert.strictEqual(
+      describeProjectError(github),
+      `The gh CLI token lacks the 'read:project' scope (it has: gist, read:org, repo); ${PROJECT_ACCESS_HINT}`,
+    );
+    assert.match(PROJECT_ACCESS_HINT, /gh auth refresh -s read:project/);
+    assert.match(PROJECT_ACCESS_HINT, /GITHUB_TOKEN and GH_TOKEN are ignored/);
     assert.match(describeProjectError(new Error('requires read:project')), /gh auth refresh/);
     assert.strictEqual(describeProjectError(new Error('boom')), 'boom');
     assert.strictEqual(describeProjectError('plain'), 'plain');
+  });
+
+  await t.test('readIssue reads projects with the getProjectsOctokit client', async () => {
+    let mainGraphqlCalls = 0;
+    const octokit = {
+      graphql: async () => {
+        mainGraphqlCalls++;
+        return projectsResponse([]);
+      },
+      rest: { issues: { get: async () => ({ data: rawIssue() }) } },
+    };
+    const projectsClient = { graphql: async () => projectsResponse([projectItem()]) };
+    const result = await readIssue({
+      octokit,
+      owner: 'o',
+      repo: 'r',
+      number: 1,
+      includeComments: false,
+      projects: true,
+      getProjectsOctokit: async () => projectsClient,
+    });
+    assert.strictEqual(mainGraphqlCalls, 0);
+    assert.strictEqual(result.projects.items[0].title, 'Board');
+
+    let factoryCalls = 0;
+    const noProjects = await readIssue({
+      octokit,
+      owner: 'o',
+      repo: 'r',
+      number: 1,
+      includeComments: false,
+      getProjectsOctokit: async () => {
+        factoryCalls++;
+        return projectsClient;
+      },
+    });
+    assert.strictEqual(factoryCalls, 0);
+    assert.strictEqual(Object.hasOwn(noProjects, 'projects'), false);
+
+    const failed = await readIssue({
+      octokit,
+      owner: 'o',
+      repo: 'r',
+      number: 1,
+      includeComments: false,
+      projects: true,
+      getProjectsOctokit: async () => {
+        throw new Error('No GitHub CLI login found.');
+      },
+    });
+    assert.deepStrictEqual(failed.projects, {
+      items: [],
+      errors: ['Projects unavailable: No GitHub CLI login found.'],
+    });
+    assert.strictEqual(failed.issue.title, 'Example issue');
   });
 
   await t.test('readIssue adds projects only when requested and formatIssue renders them', async () => {
@@ -1024,7 +1125,7 @@ test('github-issues skill - list_projects', async (t) => {
           },
           owner: 'o',
         }),
-      /denied The token lacks the 'read:project' scope/,
+      /The gh CLI token lacks the 'read:project' scope/,
     );
   });
 
@@ -1038,5 +1139,206 @@ test('github-issues skill - list_projects', async (t) => {
       /^#1 {2}Project 1 {2}\(10 items, public, updated .+\)\n {6}https:\/\/github\.com\/orgs\/o\/projects\/1\n {6}QA board/,
     );
     assert.match(text, /#2 {2}Project 2 {2}\(CLOSED, 20 items, private, updated .+\)/);
+  });
+});
+
+test('github-issues skill - graphql_query', async (t) => {
+  await t.test('tokenizeGraphql collapses strings and skips comments and commas', () => {
+    const tokens = tokenizeGraphql(
+      '# mutation\nquery($n: Int = -1, $s: String = "a\\"b") { f(x: """mutation""") ...F }',
+    );
+    const values = tokens.map((tok) => tok.value ?? tok.type);
+    assert.deepStrictEqual(values, [
+      'query',
+      '(',
+      '$',
+      'n',
+      ':',
+      'Int',
+      '=',
+      '-1',
+      '$',
+      's',
+      ':',
+      'String',
+      '=',
+      'string',
+      ')',
+      '{',
+      'f',
+      '(',
+      'x',
+      ':',
+      'string',
+      ')',
+      '...',
+      'F',
+      '}',
+    ]);
+    assert.throws(() => tokenizeGraphql('{ f(x: "open) }'), /Unterminated string/);
+    assert.throws(() => tokenizeGraphql('{ f(x: """open) }'), /Unterminated block string/);
+    assert.throws(() => tokenizeGraphql('{ f; }'), /Unexpected character ';'/);
+  });
+
+  await t.test('assertReadOnly accepts queries and fragments', () => {
+    const accepted = [
+      '{ viewer { login } }',
+      'query { viewer { login } }',
+      'query Named($owner: String!, $first: Int = 5) { repositoryOwner(login: $owner) { login } }',
+      'query($filter: IssueFilters = { states: [OPEN] }) { viewer { issues(first: 1, filterBy: $filter) { totalCount } } }',
+      'query Q @cached(ttl: 5) { viewer { ...UserFields } }\nfragment UserFields on User { login name }',
+      '# mutation { deleteRepository }\n{ search(query: "mutation subscription", type: ISSUE, first: 1) { issueCount } }',
+      '{ f(body: """\nmutation { x }\n""") }',
+      '{ mutation subscription { id } }',
+      'query mutation { viewer { login } }',
+    ];
+    for (const query of accepted) {
+      assert.doesNotThrow(() => assertReadOnly(query), query);
+    }
+  });
+
+  await t.test('assertReadOnly rejects mutations, subscriptions, and malformed documents', () => {
+    const readOnly = /Only read-only queries are allowed/;
+    assert.throws(() => assertReadOnly('mutation { addStar(input: {}) { clientMutationId } }'), readOnly);
+    assert.throws(() => assertReadOnly('  # comment\n mutation M { x }'), readOnly);
+    assert.throws(() => assertReadOnly('subscription { s }'), readOnly);
+    assert.throws(() => assertReadOnly('query { viewer { login } }\nmutation { addStar { id } }'), readOnly);
+    assert.throws(() => assertReadOnly('fragment F on User { login } mutation { x { ...F } }'), readOnly);
+    assert.throws(() => assertReadOnly('{ a } { b } subscription { c }'), readOnly);
+    assert.throws(() => assertReadOnly(''), /The query is empty/);
+    assert.throws(() => assertReadOnly('# only a comment'), /The query is empty/);
+    assert.throws(() => assertReadOnly(undefined), /The query is empty/);
+    assert.throws(() => assertReadOnly('{ viewer { login }'), /Incomplete query/);
+    assert.throws(() => assertReadOnly('query Q'), /Incomplete query/);
+    assert.throws(() => assertReadOnly('{ viewer { login } } }'), /Unexpected '}' at the top level/);
+    assert.throws(() => assertReadOnly('query ($a: [Int) { x }'), /Unbalanced '\)'/);
+    assert.throws(() => assertReadOnly('schema { query: Query }'), /Unexpected 'schema' at the top level/);
+    assert.throws(() => assertReadOnly('"desc" query { x }'), /Unexpected 'string' at the top level/);
+  });
+
+  await t.test('coerceFieldValue types values like gh api -F', () => {
+    assert.strictEqual(coerceFieldValue('true'), true);
+    assert.strictEqual(coerceFieldValue('false'), false);
+    assert.strictEqual(coerceFieldValue('null'), null);
+    assert.strictEqual(coerceFieldValue('2728'), 2728);
+    assert.strictEqual(coerceFieldValue('-3'), -3);
+    assert.strictEqual(coerceFieldValue('1.5'), '1.5');
+    assert.strictEqual(coerceFieldValue('rancher'), 'rancher');
+    assert.strictEqual(coerceFieldValue(''), '');
+    assert.deepStrictEqual(coerceFieldValue('["OPEN","CLOSED"]'), ['OPEN', 'CLOSED']);
+    assert.deepStrictEqual(coerceFieldValue('{"states":["OPEN"]}'), { states: ['OPEN'] });
+    assert.throws(() => coerceFieldValue('[WIP] title', 'title'), /Invalid JSON for -F title.*-f title=/);
+  });
+
+  await t.test('buildVariables handles query, operationName, lists, and errors', () => {
+    assert.deepStrictEqual(
+      buildVariables({
+        rawFields: ['query=query { x }', 'owner=rancher', 'number=12', 'url=https://x?a=b'],
+        fields: ['number2=12', 'labels[]=bug', 'labels[]=docs', 'operationName=Q', 'method=GET'],
+      }),
+      {
+        query: 'query { x }',
+        operationName: 'Q',
+        variables: {
+          owner: 'rancher',
+          number: '12',
+          url: 'https://x?a=b',
+          number2: 12,
+          labels: ['bug', 'docs'],
+          method: 'GET',
+        },
+      },
+    );
+    assert.deepStrictEqual(buildVariables({ fields: ['query=@q.graphql'] }), {
+      queryFile: 'q.graphql',
+      variables: {},
+    });
+    assert.deepStrictEqual(buildVariables({ rawFields: ['query=@not-a-file'] }), {
+      query: '@not-a-file',
+      variables: {},
+    });
+    assert.deepStrictEqual(buildVariables({}), { variables: {} });
+    assert.throws(() => buildVariables({ rawFields: ['novalue'] }), /Invalid -f 'novalue'/);
+    assert.throws(() => buildVariables({ fields: ['=x'] }), /Invalid -F '=x'/);
+    assert.throws(() => buildVariables({ fields: ['bad-key=x'] }), /Invalid -F 'bad-key=x'/);
+    assert.throws(() => buildVariables({ rawFields: ['a=1', 'a=2'] }), /Variable 'a' was given more than once/);
+    assert.throws(() => buildVariables({ rawFields: ['a=1', 'a[]=2'] }), /Variable 'a' was given more than once/);
+    assert.throws(() => buildVariables({ rawFields: ['query={a}'], fields: ['query={b}'] }), /more than once/);
+    assert.throws(() => buildVariables({ fields: ['body=@file.txt'] }), /only supported for the query/);
+  });
+
+  await t.test('parseGraphqlArgs takes the query from one source', () => {
+    assert.deepStrictEqual(parseGraphqlArgs(['{ viewer { login } }']), {
+      help: false,
+      variables: {},
+      query: '{ viewer { login } }',
+    });
+    assert.deepStrictEqual(parseGraphqlArgs(['-F', 'n=1', '-f', 'query={ x }', '--operation-name', 'Op']), {
+      help: false,
+      variables: { n: 1 },
+      query: '{ x }',
+      operationName: 'Op',
+    });
+    assert.deepStrictEqual(parseGraphqlArgs(['--query-file', 'q.graphql']), {
+      help: false,
+      variables: {},
+      queryFile: 'q.graphql',
+    });
+    assert.deepStrictEqual(parseGraphqlArgs(['-F', 'query=@q.graphql', '-f', 'operationName=A']), {
+      help: false,
+      variables: {},
+      queryFile: 'q.graphql',
+      operationName: 'A',
+    });
+    assert.deepStrictEqual(parseGraphqlArgs(['-h']), { help: true, variables: {} });
+    assert.throws(() => parseGraphqlArgs([]), /A query is required/);
+    assert.throws(() => parseGraphqlArgs(['-F', 'n=1']), /A query is required/);
+    assert.throws(() => parseGraphqlArgs(['{ x }', '-f', 'query={ y }']), /given more than once/);
+    assert.throws(() => parseGraphqlArgs(['{ x }', '--query-file', 'q']), /given more than once/);
+    assert.throws(() => parseGraphqlArgs(['{ x }', '{ y }']), /Unexpected argument '\{ y \}'/);
+    assert.throws(() => parseGraphqlArgs(['--query-file', '']), /query file path is empty/);
+    assert.throws(() => parseGraphqlArgs(['--bogus']), /Unknown option/);
+  });
+
+  await t.test('runQuery posts read-only queries and never sends mutations', async () => {
+    const requests = [];
+    const octokit = {
+      request: async (route, body) => {
+        requests.push({ route, body });
+        return { data: { data: { viewer: { login: 'me' } } } };
+      },
+    };
+    const data = await runQuery({ octokit, query: '{ viewer { login } }', variables: { query: 'x', url: 'y' } });
+    assert.deepStrictEqual(data, { data: { viewer: { login: 'me' } } });
+    assert.deepStrictEqual(requests[0], {
+      route: 'POST /graphql',
+      body: { query: '{ viewer { login } }', variables: { query: 'x', url: 'y' } },
+    });
+
+    await runQuery({ octokit, query: 'query A { a } query B { b }', operationName: 'B' });
+    assert.strictEqual(requests[1].body.operationName, 'B');
+    assert.deepStrictEqual(requests[1].body.variables, {});
+
+    await assert.rejects(() => runQuery({ octokit, query: 'mutation { x }' }), /Only read-only queries/);
+    assert.strictEqual(requests.length, 2);
+  });
+
+  await t.test('describeGraphqlErrors names the missing scope', () => {
+    assert.strictEqual(
+      describeGraphqlErrors([
+        {
+          type: 'INSUFFICIENT_SCOPES',
+          message:
+            "Your token has not been granted the required scopes to execute this query. The 'title' field requires one of the following scopes: ['read:project'], but your token has only been granted the: ['gist', 'repo'] scopes.",
+        },
+      ]),
+      "The gh CLI token lacks a required scope ('read:project') (it has: gist, repo); ask the user to run 'gh auth refresh -s read:project', then retry.",
+    );
+    assert.match(describeGraphqlErrors([{ type: 'INSUFFICIENT_SCOPES' }]), /gh auth refresh -s <scope>/);
+    assert.strictEqual(
+      describeGraphqlErrors([{ message: 'Could not resolve' }, { message: 'Could not resolve' }, { message: 'Bad' }]),
+      'Could not resolve; Bad',
+    );
+    assert.strictEqual(describeGraphqlErrors(undefined), 'The GraphQL request failed.');
   });
 });

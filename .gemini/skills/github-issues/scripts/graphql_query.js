@@ -1,0 +1,465 @@
+#!/usr/bin/env node
+import { readFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { getGhCliOctokit, isMainModule } from './auth.js';
+
+const READ_ONLY_ERROR =
+  'Only read-only queries are allowed; mutations and subscriptions are rejected. ' +
+  'Use the dedicated skill scripts for changes, or ask the user.';
+
+const PUNCTUATORS = new Set(['!', '$', '&', '(', ')', ':', '=', '@', '[', ']', '{', '}', '|']);
+const OPENERS = { '(': ')', '[': ']', '{': '}' };
+const CLOSERS = new Set([')', ']', '}']);
+const NAME_RE = /[_A-Za-z][_0-9A-Za-z]*/y;
+const NUMBER_RE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+const FIELD_KEY_RE = /^[_A-Za-z][_0-9A-Za-z]*(\[\])?$/;
+
+/**
+ * Splits a GraphQL document into tokens. Comments, whitespace, and commas are
+ * skipped; string and block-string contents are reduced to a single `string`
+ * token so keywords inside them are never mistaken for operations.
+ * @param {string} source
+ * @returns {Array<{type: 'name'|'punct'|'number'|'string', value?: string}>}
+ */
+export function tokenizeGraphql(source) {
+  const tokens = [];
+  const n = source.length;
+  let i = 0;
+  while (i < n) {
+    const ch = source[i];
+    if (ch === '#') {
+      while (i < n && source[i] !== '\n' && source[i] !== '\r') {
+        i++;
+      }
+      continue;
+    }
+    if (ch === ',' || ch === '\uFEFF' || /\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (source.startsWith('"""', i)) {
+      let j = i + 3;
+      let closed = false;
+      while (j < n) {
+        if (source.startsWith('\\"""', j)) {
+          j += 4;
+        } else if (source.startsWith('"""', j)) {
+          closed = true;
+          j += 3;
+          break;
+        } else {
+          j++;
+        }
+      }
+      if (!closed) {
+        throw new Error('Unterminated block string in the query.');
+      }
+      tokens.push({ type: 'string' });
+      i = j;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < n) {
+        const c = source[j];
+        if (c === '\\') {
+          j += 2;
+        } else if (c === '"') {
+          closed = true;
+          j++;
+          break;
+        } else if (c === '\n' || c === '\r') {
+          break;
+        } else {
+          j++;
+        }
+      }
+      if (!closed) {
+        throw new Error('Unterminated string in the query.');
+      }
+      tokens.push({ type: 'string' });
+      i = j;
+      continue;
+    }
+    if (source.startsWith('...', i)) {
+      tokens.push({ type: 'punct', value: '...' });
+      i += 3;
+      continue;
+    }
+    if (PUNCTUATORS.has(ch)) {
+      tokens.push({ type: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    NAME_RE.lastIndex = i;
+    const name = NAME_RE.exec(source);
+    if (name) {
+      tokens.push({ type: 'name', value: name[0] });
+      i += name[0].length;
+      continue;
+    }
+    NUMBER_RE.lastIndex = i;
+    const number = NUMBER_RE.exec(source);
+    if (number) {
+      tokens.push({ type: 'number', value: number[0] });
+      i += number[0].length;
+      continue;
+    }
+    throw new Error(`Unexpected character '${ch}' in the query.`);
+  }
+  return tokens;
+}
+
+/**
+ * Throws unless every top-level definition in the document is a query (named
+ * or shorthand `{ ... }`) or a fragment. Mutations, subscriptions, and
+ * anything else at the top level are rejected before the request is sent.
+ * @param {string} query
+ */
+export function assertReadOnly(query) {
+  const tokens = tokenizeGraphql(String(query ?? ''));
+  if (tokens.length === 0) {
+    throw new Error('The query is empty.');
+  }
+
+  let i = 0;
+  while (i < tokens.length) {
+    const first = tokens[i];
+    if (first.type === 'name' && (first.value === 'mutation' || first.value === 'subscription')) {
+      throw new Error(READ_ONLY_ERROR);
+    }
+    const isShorthand = first.type === 'punct' && first.value === '{';
+    const isQueryOrFragment = first.type === 'name' && (first.value === 'query' || first.value === 'fragment');
+    if (!isShorthand && !isQueryOrFragment) {
+      throw new Error(
+        `Unexpected '${first.value ?? first.type}' at the top level of the query; expected 'query', 'fragment', or '{'.`,
+      );
+    }
+
+    // Consume the definition up to the end of its top-level selection set. Brackets in
+    // variable definitions, default values, and directive arguments are balanced too.
+    const stack = [];
+    let inSelection = false;
+    let done = false;
+    for (; i < tokens.length; i++) {
+      const value = tokens[i].type === 'punct' ? tokens[i].value : null;
+      if (value && OPENERS[value]) {
+        if (value === '{' && stack.length === 0) {
+          inSelection = true;
+        }
+        stack.push(value);
+      } else if (value && CLOSERS.has(value)) {
+        const opener = stack.pop();
+        if (!opener || OPENERS[opener] !== value) {
+          throw new Error(`Unbalanced '${value}' in the query.`);
+        }
+        if (inSelection && stack.length === 0) {
+          i++;
+          done = true;
+          break;
+        }
+      }
+    }
+    if (!done) {
+      throw new Error('Incomplete query: a selection set is missing or a bracket is not closed.');
+    }
+  }
+}
+
+/**
+ * Converts a `-F key=value` value like `gh api graphql` does: true, false,
+ * null, and integers become typed values. Values starting with `[` or `{` are
+ * parsed as JSON (for list and input-object variables). Everything else stays
+ * a string.
+ * @param {string} value
+ * @param {string} [key] - Field name used in error messages
+ * @returns {unknown}
+ */
+export function coerceFieldValue(value, key = 'field') {
+  if (value === 'true') {
+    return true;
+  }
+  if (value === 'false') {
+    return false;
+  }
+  if (value === 'null') {
+    return null;
+  }
+  if (/^-?\d+$/.test(value)) {
+    return Number(value);
+  }
+  if (/^[[{]/.test(value)) {
+    try {
+      return JSON.parse(value);
+    } catch {
+      throw new Error(
+        `Invalid JSON for -F ${key}. Use -f ${key}=... to pass a value that starts with '[' or '{' as a plain string.`,
+      );
+    }
+  }
+  return value;
+}
+
+/**
+ * Splits `key=value` at the first '='.
+ * @param {string} pair
+ * @param {string} flag - '-f' or '-F', for error messages
+ * @returns {{key: string, value: string}}
+ */
+function splitField(pair, flag) {
+  const eq = pair.indexOf('=');
+  const key = eq > 0 ? pair.slice(0, eq) : '';
+  if (!key || !FIELD_KEY_RE.test(key)) {
+    throw new Error(`Invalid ${flag} '${pair}'. Expected key=value with a GraphQL variable name as the key.`);
+  }
+  return { key, value: pair.slice(eq + 1) };
+}
+
+/**
+ * Builds the request from `-f` (raw string) and `-F` (typed) fields. The
+ * `query` and `operationName` keys set the query and operation name, as with
+ * `gh api graphql`; `-F query=@file` reads the query from a file. A key ending
+ * in `[]` collects repeated values into a list.
+ * @param {{rawFields?: string[], fields?: string[]}} params
+ * @returns {{query?: string, queryFile?: string, operationName?: string, variables: object}}
+ */
+export function buildVariables({ rawFields = [], fields = [] }) {
+  const result = { variables: {} };
+  const entries = [
+    ...rawFields.map((pair) => ({ ...splitField(pair, '-f'), typed: false })),
+    ...fields.map((pair) => ({ ...splitField(pair, '-F'), typed: true })),
+  ];
+  for (const { key, value, typed } of entries) {
+    if (key === 'query') {
+      if (result.query !== undefined || result.queryFile !== undefined) {
+        throw new Error('The query was given more than once.');
+      }
+      if (typed && value.startsWith('@')) {
+        result.queryFile = value.slice(1);
+      } else {
+        result.query = value;
+      }
+      continue;
+    }
+    if (key === 'operationName') {
+      result.operationName = value;
+      continue;
+    }
+    if (typed && value.startsWith('@')) {
+      throw new Error(`Reading -F ${key} from a file is only supported for the query (-F query=@file).`);
+    }
+    const coerced = typed ? coerceFieldValue(value, key) : value;
+    if (key.endsWith('[]')) {
+      const name = key.slice(0, -2);
+      if (name in result.variables && !Array.isArray(result.variables[name])) {
+        throw new Error(`Variable '${name}' was given more than once.`);
+      }
+      result.variables[name] = [...(result.variables[name] || []), coerced];
+      continue;
+    }
+    if (key in result.variables) {
+      throw new Error(`Variable '${key}' was given more than once. Use '${key}[]=value' to build a list.`);
+    }
+    result.variables[key] = coerced;
+  }
+  return result;
+}
+
+/**
+ * Parses CLI arguments for graphql_query.js.
+ * @param {string[]} argv
+ * @returns {{help: boolean, query?: string, queryFile?: string, operationName?: string, variables: object}}
+ */
+export function parseGraphqlArgs(argv) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    strict: true,
+    options: {
+      'raw-field': { type: 'string', short: 'f', multiple: true },
+      field: { type: 'string', short: 'F', multiple: true },
+      'query-file': { type: 'string' },
+      'operation-name': { type: 'string' },
+      help: { type: 'boolean', short: 'h', default: false },
+    },
+  });
+  if (values.help) {
+    return { help: true, variables: {} };
+  }
+  if (positionals.length > 1) {
+    throw new Error(`Unexpected argument '${positionals[1]}'. Pass the query as a single quoted argument.`);
+  }
+
+  const built = buildVariables({ rawFields: values['raw-field'], fields: values.field });
+  const sources = [
+    positionals[0] !== undefined,
+    values['query-file'] !== undefined,
+    built.query !== undefined || built.queryFile !== undefined,
+  ].filter(Boolean).length;
+  if (sources === 0) {
+    throw new Error("A query is required: pass it as an argument, with -f query='...', or with --query-file <path>.");
+  }
+  if (sources > 1) {
+    throw new Error('The query was given more than once; use only one of the argument, -f/-F query=, or --query-file.');
+  }
+
+  const options = { help: false, variables: built.variables };
+  const query = positionals[0] ?? built.query;
+  const queryFile = values['query-file'] ?? built.queryFile;
+  if (query !== undefined) {
+    options.query = query;
+  }
+  if (queryFile !== undefined) {
+    if (!queryFile) {
+      throw new Error('The query file path is empty.');
+    }
+    options.queryFile = queryFile;
+  }
+  const operationName = values['operation-name'] ?? built.operationName;
+  if (operationName !== undefined) {
+    options.operationName = operationName;
+  }
+  return options;
+}
+
+/**
+ * Turns GraphQL response errors into one actionable message. Missing token
+ * scopes get a `gh auth refresh` hint naming the scope GitHub asked for.
+ * @param {Array<{type?: string, message?: string}>} errors
+ * @returns {string}
+ */
+export function describeGraphqlErrors(errors) {
+  const list = Array.isArray(errors) ? errors : [];
+  const scopeError = list.find((e) => e?.type === 'INSUFFICIENT_SCOPES');
+  if (scopeError) {
+    const required = String(scopeError.message || '').match(/following scopes: \[([^\]]*)\]/);
+    const scope = required ? required[1].replace(/['"]/g, '').split(',')[0].trim() : '';
+    const granted = String(scopeError.message || '').match(/granted the: \[([^\]]*)\]/);
+    const grantedNote = granted ? ` (it has: ${granted[1].replace(/['"]/g, '')})` : '';
+    const refresh = scope ? `gh auth refresh -s ${scope}` : 'gh auth refresh -s <scope>';
+    return (
+      `The gh CLI token lacks a required scope${scope ? ` ('${scope}')` : ''}${grantedNote}; ` +
+      `ask the user to run '${refresh}', then retry.`
+    );
+  }
+  const messages = [...new Set(list.map((e) => e?.message).filter(Boolean))];
+  return messages.length ? messages.join('; ') : 'The GraphQL request failed.';
+}
+
+/**
+ * Runs a read-only GraphQL query. The document is checked with assertReadOnly
+ * before anything is sent. Variables travel in the request body, so any
+ * variable name (including `query`, `url`, or `method`) is allowed.
+ * @param {object} params
+ * @param {import('octokit').Octokit} params.octokit
+ * @param {string} params.query
+ * @param {object} [params.variables]
+ * @param {string} [params.operationName]
+ * @returns {Promise<{data: unknown, errors?: object[]}>} The GraphQL response body
+ */
+export async function runQuery({ octokit, query, variables = {}, operationName }) {
+  assertReadOnly(query);
+  const body = { query, variables };
+  if (operationName) {
+    body.operationName = operationName;
+  }
+  const { data } = await octokit.request('POST /graphql', body);
+  return data;
+}
+
+/**
+ * Prints help and usage information.
+ */
+export function printHelp() {
+  console.log(`Usage: graphql_query.js [query] [options]
+
+Runs a read-only GitHub GraphQL query and prints the JSON response. Use this
+instead of 'gh api graphql' for reads; the flags mirror it, so -f/-F commands
+carry over unchanged. Mutations and subscriptions are rejected before anything
+is sent. Prefer the dedicated scripts when they cover the need (read_issue.js
+--projects/--related, list_projects.js, list_issues.js).
+
+Arguments:
+  query                        The GraphQL query (or use -f query=... / --query-file)
+
+Options:
+  -f, --raw-field <key=value>  Add a string variable (repeatable); -f query=... sets the query
+  -F, --field <key=value>      Add a typed variable (repeatable): true, false, null, and integers
+                               are converted, values starting with [ or { are parsed as JSON,
+                               anything else is a string; -F query=@file reads the query from a file
+                               Use key[]=value to build a list
+      --query-file <path>      Read the query from a file
+      --operation-name <name>  Operation to run when the document has several (also -f operationName=)
+  -h, --help                   Show this help message
+
+Examples:
+  graphql_query.js 'query { viewer { login } }'
+  graphql_query.js -F owner=rancher -F repo=terraform-provider-rancher2 -F number=2728 -f query='
+    query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        issue(number: $number) {
+          title
+          projectItems(first: 10) { nodes { project { title } fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name } } } }
+        }
+      }
+    }'
+  graphql_query.js --query-file query.graphql -F first=5
+
+Authentication: always uses the gh CLI login ('gh auth token' runs with
+GITHUB_TOKEN and GH_TOKEN set to ""), so environment tokens are ignored. If a
+scope is missing (e.g. read:project), the error names the
+'gh auth refresh -s <scope>' command for the user to run.
+
+Exit status is 1 when the request fails or the response contains errors; any
+partial data is still printed.
+`);
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseGraphqlArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`❌ ${err.message}`);
+    console.error('Run with --help for usage.');
+    process.exit(1);
+  }
+
+  if (options.help) {
+    printHelp();
+    process.exit(0);
+  }
+
+  try {
+    const query = options.queryFile ? await readFile(options.queryFile, 'utf8') : options.query;
+    assertReadOnly(query);
+    const octokit = await getGhCliOctokit();
+    const response = await runQuery({
+      octokit,
+      query,
+      variables: options.variables,
+      operationName: options.operationName,
+    });
+    console.log(JSON.stringify(response, null, 2));
+    if (Array.isArray(response?.errors) && response.errors.length > 0) {
+      console.error(`❌ GraphQL errors: ${describeGraphqlErrors(response.errors)}`);
+      process.exitCode = 1;
+    }
+  } catch (err) {
+    const errors = err?.response?.data?.errors;
+    if (err?.response?.data) {
+      console.log(JSON.stringify(err.response.data, null, 2));
+    }
+    console.error(`❌ ${Array.isArray(errors) && errors.length ? describeGraphqlErrors(errors) : err.message}`);
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
+}
