@@ -287,7 +287,7 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
  * one of these sub-verbs, e.g. `git reflog expire` or `git submodule foreach`.
  */
 export const GIT_MUTATING_SUBVERBS = new Map([
-  ['reflog', new Set(['expire', 'delete'])],
+  ['reflog', new Set(['expire', 'delete', 'drop'])],
   ['notes', new Set(['add', 'append', 'copy', 'edit', 'merge', 'prune', 'remove'])],
   [
     'submodule',

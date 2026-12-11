@@ -8,6 +8,7 @@ import {
   getRepoRoot,
   isMainModule,
   makeTargetExists,
+  makeTargetStatus,
   resolveNodeBin,
   runCommand,
 } from './utils.js';
@@ -414,15 +415,28 @@ export async function listShellScripts(commandRunner, workingDir) {
 }
 
 /**
+ * Explains why a lint mode runs its tools directly instead of its make target.
+ * @param {string} target - The make target
+ * @param {'missing'|'no-make'} status - Result of makeTargetStatus
+ * @returns {string}
+ */
+export function fallbackReason(target, status) {
+  return status === 'no-make'
+    ? `'make' is not installed (needed for target '${target}')`
+    : `make target '${target}' not found`;
+}
+
+/**
  * Runs shellcheck directly on the repository's shell scripts (used when `make lint-shellcheck` is missing).
  * @param {Function} commandRunner
  * @param {string} workingDir
  * @param {'inherit'|'pipe'} stdio
+ * @param {'missing'|'no-make'} [status] - Why the make target is not used
  * @returns {Promise<object>}
  */
-async function runShellcheckDirect(commandRunner, workingDir, stdio) {
+async function runShellcheckDirect(commandRunner, workingDir, stdio, status = 'missing') {
   const note = warnFallback(
-    `make target 'lint-shellcheck' not found; running shellcheck directly on ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts that git does not ignore (an approximation of the CI file selection: only a first-line shebang counts).`,
+    `${fallbackReason('lint-shellcheck', status)}; running shellcheck directly on ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts that git does not ignore (an approximation of the CI file selection: only a first-line shebang counts).`,
     stdio,
   );
   const { files, result } = await listShellScripts(commandRunner, workingDir);
@@ -449,9 +463,10 @@ async function runShellcheckDirect(commandRunner, workingDir, stdio) {
  * @param {Function} commandRunner
  * @param {string} workingDir
  * @param {'inherit'|'pipe'} stdio
+ * @param {'missing'|'no-make'} [status] - Why the make target is not used
  * @returns {Promise<object>}
  */
-async function runTestModuleLintDirect(commandRunner, workingDir, stdio) {
+async function runTestModuleLintDirect(commandRunner, workingDir, stdio, status = 'missing') {
   const testDir = path.join(workingDir, 'test');
   if (!(await fileExists(path.join(testDir, 'go.mod')))) {
     return {
@@ -462,7 +477,7 @@ async function runTestModuleLintDirect(commandRunner, workingDir, stdio) {
     };
   }
   const note = warnFallback(
-    "make target 'lint-tests' not found; running golangci-lint and gofmt directly in test/.",
+    `${fallbackReason('lint-tests', status)}; running golangci-lint and gofmt directly in test/.`,
     stdio,
   );
 
@@ -594,22 +609,26 @@ export async function runLint({
     case 'terraform':
       result = await commandRunner('terraform', ['fmt', fix ? '.' : '-check'], { cwd: workingDir, stdio });
       break;
-    case 'shellcheck':
+    case 'shellcheck': {
       // Prefer the repository's own target; fall back to running shellcheck on the shell scripts directly.
-      if (await makeTargetExists('lint-shellcheck', { cwd: workingDir, commandRunner })) {
+      const shellcheckStatus = await makeTargetStatus('lint-shellcheck', { cwd: workingDir, commandRunner });
+      if (shellcheckStatus === 'exists') {
         result = await commandRunner('make', ['lint-shellcheck'], { cwd: workingDir, stdio });
       } else {
-        result = await runShellcheckDirect(commandRunner, workingDir, stdio);
+        result = await runShellcheckDirect(commandRunner, workingDir, stdio, shellcheckStatus);
       }
       break;
-    case 'tests':
+    }
+    case 'tests': {
       // Prefer the repository's own target; fall back to linting the test/ Go module directly.
-      if (await makeTargetExists('lint-tests', { cwd: workingDir, commandRunner })) {
+      const testsStatus = await makeTargetStatus('lint-tests', { cwd: workingDir, commandRunner });
+      if (testsStatus === 'exists') {
         result = await commandRunner('make', ['lint-tests'], { cwd: workingDir, stdio });
       } else {
-        result = await runTestModuleLintDirect(commandRunner, workingDir, stdio);
+        result = await runTestModuleLintDirect(commandRunner, workingDir, stdio, testsStatus);
       }
       break;
+    }
     default:
       result = await commandRunner('make', [mode === 'all' ? 'lint' : `lint-${mode}`], { cwd: workingDir, stdio });
       break;

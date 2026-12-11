@@ -2,7 +2,7 @@
 import { simpleGit } from 'simple-git';
 import { checkSpelling, getRepoRoot, listDiffPaths, parseCommitArgs, validateCommit } from './commit.js';
 import { fileAffectsProduct, resolveProductRoots } from './product-roots.js';
-import { getDefaultBranches, isProtectedBranch, pushBranch, validatePushTarget } from './push.js';
+import { getDefaultBranches, isProtectedBranch, protectedBranchHint, pushBranch, validatePushTarget } from './push.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
@@ -136,7 +136,9 @@ export async function amendCommit({
 
   const defaultBranches = await getDefaultBranches(git);
   if (isProtectedBranch(currentBranch, defaultBranches)) {
-    throw new Error(`Amending commits directly on protected branch '${currentBranch}' is strictly prohibited.`);
+    throw new Error(
+      `Amending commits directly on protected branch '${currentBranch}' is strictly prohibited.${protectedBranchHint(currentBranch)}`,
+    );
   }
 
   if (branch && branch !== currentBranch) {

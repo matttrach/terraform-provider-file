@@ -46,6 +46,7 @@ import {
   assertPlainBranchName,
   pushBranch,
   validatePushTarget,
+  protectedBranchHint,
 } from '../scripts/push.js';
 import { detectProductRoots, readConfiguredProductRoots, resolveProductRoots } from '../scripts/product-roots.js';
 import { isExcludedByAIExclude, readIgnoredFile } from '../scripts/read-ignored-file.js';
@@ -2225,7 +2226,7 @@ test('git skill - createCommit unit tests', async (t) => {
     };
     await assert.rejects(
       createCommit({ git: mockGitDevelop, message: 'fix: test message' }),
-      /Commits directly to the protected 'develop' branch are not allowed/,
+      /Commits directly to the protected 'develop' branch are not allowed\. 'develop' is protected because it is the default branch/,
     );
     const mockGitLeaf = { branch: async () => ({ current: 'fix/main' }), raw: async () => '' };
     await assert.rejects(
@@ -2659,10 +2660,19 @@ test('git skill - validatePushTarget guardrails', async (t) => {
     const remotesList = [{ name: 'origin', refs: { push: 'git@github.com:alice/provider.git' } }];
     assert.throws(
       () => validatePushTarget({ remote: 'origin', branch: 'develop', remotesList, defaultBranches: ['develop'] }),
-      /protected branch 'develop'/,
+      /protected branch 'develop'.*default branch \(HEAD\) of a remote.*git remote set-head <remote> --auto/,
     );
     assert.doesNotThrow(() =>
       validatePushTarget({ remote: 'origin', branch: 'develop', remotesList, defaultBranches: ['trunk'] }),
+    );
+  });
+
+  await t.test('protectedBranchHint explains only the remote-default protection', () => {
+    assert.strictEqual(protectedBranchHint('main'), '');
+    assert.strictEqual(protectedBranchHint('fix/Master'), '');
+    assert.match(
+      protectedBranchHint('develop'),
+      /'develop' is protected because it is the default branch \(HEAD\) of a remote/,
     );
   });
 });
@@ -3159,7 +3169,10 @@ test('git skill - amendCommit unit tests', async (t) => {
 
   await t.test('throws on a remote default branch, the same policy push, rename, and rebase use', async () => {
     const { git } = makeRepoMock({ branch: 'develop', defaultBranch: 'develop' });
-    await assert.rejects(amendCommit({ git, ...builtinChecks }), /protected branch 'develop'/);
+    await assert.rejects(
+      amendCommit({ git, ...builtinChecks }),
+      /protected branch 'develop'.*default branch \(HEAD\) of a remote/,
+    );
   });
 
   await t.test('throws when branch argument does not match current checked out branch', async () => {

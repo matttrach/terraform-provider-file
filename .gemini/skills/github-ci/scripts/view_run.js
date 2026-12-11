@@ -136,19 +136,25 @@ export function tailLogLines(lines, limit) {
 
 /**
  * Filters jobs by --job (numeric ID, or case-insensitive name substring) and --failed.
+ * With idOnly (the job came from a /job/<id> URL), only the job ID is matched, so an ID
+ * missing from the run is an error rather than a name match on its digits.
  * @param {Array<object>} jobs
- * @param {{job?: string, failed?: boolean}} [filters]
+ * @param {{job?: string, failed?: boolean, idOnly?: boolean}} [filters]
  * @returns {Array<object>}
  */
-export function selectJobs(jobs, { job, failed = false } = {}) {
+export function selectJobs(jobs, { job, failed = false, idOnly = false } = {}) {
   let selected = jobs;
   if (job) {
     const wanted = String(job).trim();
     const byId = /^\d+$/.test(wanted) ? jobs.filter((j) => String(j.id) === wanted) : [];
-    selected = byId.length > 0 ? byId : jobs.filter((j) => (j.name || '').toLowerCase().includes(wanted.toLowerCase()));
+    selected =
+      byId.length > 0 || idOnly
+        ? byId
+        : jobs.filter((j) => (j.name || '').toLowerCase().includes(wanted.toLowerCase()));
     if (selected.length === 0) {
       const names = jobs.map((j) => `'${j.name}' (${j.id})`).join(', ');
-      throw new Error(`No job matches '${wanted}'. Jobs in this run: ${names || 'none'}`);
+      const what = idOnly ? `No job has ID ${wanted}` : `No job matches '${wanted}'`;
+      throw new Error(`${what}. Jobs in this run: ${names || 'none'}`);
     }
   }
   if (failed) {
@@ -365,6 +371,7 @@ export function resolveRunTarget(runRef, repoOverride) {
  * @param {number} [params.limit]
  * @param {boolean} [params.timestamps]
  * @param {number} [params.attempt] - Show this run attempt instead of the latest one
+ * @param {boolean} [params.jobIdOnly] - Match `job` by ID only (it came from a /job/<id> URL)
  * @returns {Promise<{run: object, jobs: Array<object>, totalJobs: number, logs?: Array<object>}>}
  */
 export async function viewRun({
@@ -382,6 +389,7 @@ export async function viewRun({
   limit = DEFAULT_LOG_LIMIT,
   timestamps = false,
   attempt,
+  jobIdOnly = false,
 }) {
   // Validate the pattern before any API call.
   const matcher = grep !== undefined ? buildLogMatcher(grep, { fixed: fixedStrings, ignoreCase }) : null;
@@ -417,7 +425,7 @@ export async function viewRun({
       ? allJobs.filter((j) => j.run_attempt === undefined || j.run_attempt === run.run_attempt)
       : allJobs;
   const idMatch = byJobId ? allJobs.find((j) => String(j.id) === String(job).trim()) : undefined;
-  const jobs = selectJobs(idMatch ? allJobs : latestJobs, { job, failed });
+  const jobs = selectJobs(idMatch ? allJobs : latestJobs, { job, failed, idOnly: jobIdOnly });
   // A job from an earlier attempt is counted among that attempt's jobs ("job 1 of 3").
   const countedJobs =
     idMatch?.run_attempt !== undefined && run?.run_attempt && idMatch.run_attempt !== run.run_attempt
@@ -623,14 +631,17 @@ Environment Variables:
 
 /**
  * Picks the job and attempt to show: an explicit -j/--job wins over the job in a /job/<id> URL.
+ * A job from a URL is matched by ID only.
  * @param {{job?: string}} opts - Parsed CLI options
  * @param {{jobId?: number|string, attempt?: number}} target - Result of resolveRunTarget
- * @returns {{job: string|undefined, attempt: number|undefined}}
+ * @returns {{job: string|undefined, attempt: number|undefined, jobIdOnly: boolean}}
  */
 export function buildViewRunParams(opts, target) {
+  const fromUrl = opts.job === undefined && Boolean(target.jobId);
   return {
-    job: opts.job ?? (target.jobId ? String(target.jobId) : undefined),
+    job: opts.job ?? (fromUrl ? String(target.jobId) : undefined),
     attempt: target.attempt,
+    jobIdOnly: fromUrl,
   };
 }
 
@@ -652,10 +663,10 @@ async function main() {
 
   const { owner, repo } = await getRepoDetails(target.repoSpec);
   const octokit = await getOctokit();
-  const { job, attempt } = buildViewRunParams(opts, target);
+  const { job, attempt, jobIdOnly } = buildViewRunParams(opts, target);
 
   try {
-    const result = await viewRun({ ...opts, octokit, owner, repo, runId: target.runId, job, attempt });
+    const result = await viewRun({ ...opts, octokit, owner, repo, runId: target.runId, job, attempt, jobIdOnly });
     if (opts.json) {
       console.log(JSON.stringify(toJsonResult(result), null, 2));
     } else {

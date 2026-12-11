@@ -139,7 +139,9 @@ export function printHelp() {
   console.log(`Usage: create-branch.js <branch-name> [base-branch] [--base <base-branch>]
 
 Creates and checks out a new branch, synchronizing base from upstream or origin.
-Replaces 'git switch -c <branch> [base]' and 'git checkout -b <branch> [base]'.
+Replaces 'git switch -c <branch> [base]' and 'git checkout -b <branch> [base]'. Pass the new
+branch name first and without -b: here -b means --base, so '-b fix/x main' would use fix/x as
+the base of a new branch named main.
 
 Arguments:
   branch-name                  Name of the new branch to create

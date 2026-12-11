@@ -1670,7 +1670,15 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
       repo: 'r',
       attempt: 2,
     });
-    for (const bad of ['abc', '12abc', 'https://github.com/o/r/pull/5', '', undefined]) {
+    for (const bad of [
+      'abc',
+      '12abc',
+      'https://github.com/o/r/pull/5',
+      '',
+      undefined,
+      // A job ID of 0 is not a job; the URL is rejected rather than showing the whole run
+      'https://github.com/o/r/actions/runs/55/job/0',
+    ]) {
       assert.strictEqual(parseRunRef(bad), null, String(bad));
     }
   });
@@ -1985,8 +1993,12 @@ test('github-ci skill - view_run', async (t) => {
 
     // The job in a /job/<id> URL reaches viewRun, and an explicit -j wins over it
     const jobUrl = resolveRunTarget('https://github.com/o/r/actions/runs/5/job/6');
-    assert.deepStrictEqual(buildViewRunParams({}, jobUrl), { job: '6', attempt: jobUrl.attempt });
-    assert.strictEqual(buildViewRunParams({ job: 'lint' }, jobUrl).job, 'lint');
+    assert.deepStrictEqual(buildViewRunParams({}, jobUrl), { job: '6', attempt: jobUrl.attempt, jobIdOnly: true });
+    assert.deepStrictEqual(buildViewRunParams({ job: 'lint' }, jobUrl), {
+      job: 'lint',
+      attempt: jobUrl.attempt,
+      jobIdOnly: false,
+    });
     assert.strictEqual(buildViewRunParams({}, resolveRunTarget('5')).job, undefined);
     assert.deepStrictEqual(resolveRunTarget('https://github.com/o/r/actions/runs/5/attempts/3'), {
       runId: 5,
@@ -2068,6 +2080,16 @@ test('github-ci skill - view_run', async (t) => {
       [21],
     );
     assert.strictEqual(byName.totalJobs, 2);
+    // ...but a job ID from a /job/<id> URL is matched by ID only
+    await assert.rejects(
+      viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: '1', jobIdOnly: true }),
+      /No job has ID 1/,
+    );
+    const fromUrl = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: '11', jobIdOnly: true });
+    assert.deepStrictEqual(
+      fromUrl.jobs.map((j) => j.id),
+      [11],
+    );
     // The header shows the latest attempt, so a job from an earlier one is labeled
     const oldText = formatViewRun({ ...old, run: { ...old.run, name: 'CI', run_number: 1 } });
     assert.match(oldText, /shard 1 \[id 11\] \(attempt 1\) failure/);
@@ -2161,6 +2183,26 @@ test('github-ci skill - view_run', async (t) => {
     assert.throws(
       () => selectJobs(jobs, { job: 'lint' }),
       /No job matches 'lint'\. Jobs in this run: 'Label Related Issue'/,
+    );
+  });
+
+  await t.test('selectJobs matches a job from a URL by ID only', () => {
+    const named = [
+      { id: 7, name: 'shard 1' },
+      { id: 8, name: 'shard 2' },
+    ];
+    // Typed by hand, digits that are not an ID fall back to the job names
+    assert.deepStrictEqual(
+      selectJobs(named, { job: '1' }).map((j) => j.id),
+      [7],
+    );
+    assert.throws(
+      () => selectJobs(named, { job: '1', idOnly: true }),
+      /No job has ID 1\. Jobs in this run: 'shard 1' \(7\)/,
+    );
+    assert.deepStrictEqual(
+      selectJobs(named, { job: '8', idOnly: true }).map((j) => j.id),
+      [8],
     );
   });
 

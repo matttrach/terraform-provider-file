@@ -107,6 +107,8 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   node ./scripts/create-branch.js <branch-name> [base-branch]
   ```
 
+  Pass the new branch name first, without `-b`: in this script `-b` is short for `--base`.
+
 - **Switch Branch**:
   Safely switches between existing local or remote branches:
 

@@ -56,6 +56,21 @@ export function isProtectedBranch(branch, defaultBranches = []) {
 }
 
 /**
+ * Explains why a branch whose name is not main/master is protected: it is the default branch
+ * (`refs/remotes/<remote>/HEAD`) of a remote. Returns '' for main/master names, which need no
+ * explanation. Appended to every protected-branch error so an agent knows how to recover.
+ * @param {string} branch
+ * @returns {string}
+ */
+export function protectedBranchHint(branch) {
+  const leaf = branch.toLowerCase().trim().split('/').pop();
+  if (PROTECTED_BRANCHES.includes(leaf)) {
+    return '';
+  }
+  return ` '${branch}' is protected because it is the default branch (HEAD) of a remote. Work on another branch, or, if that remote's HEAD is out of date, ask the developer to run 'git remote set-head <remote> --auto'.`;
+}
+
+/**
  * Rejects branch arguments that git would read as a refspec or that are not valid branch
  * names. `feat:main`, `HEAD:main`, `:feature` (delete) and `+feat` (forced refspec) would
  * otherwise slip past the protected-branch checks, which only inspect the string itself.
@@ -108,7 +123,7 @@ export function validatePushTarget({
 
   if (isProtectedBranch(branch, defaultBranches)) {
     throw new Error(
-      `Pushing directly to protected branch '${branch}' is strictly prohibited. Pushes must target non-main feature or bugfix branches.`,
+      `Pushing directly to protected branch '${branch}' is strictly prohibited. Pushes must target non-main feature or bugfix branches.${protectedBranchHint(branch)}`,
     );
   }
 

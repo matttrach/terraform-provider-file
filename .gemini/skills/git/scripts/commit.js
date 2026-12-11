@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { DEFAULT_PRODUCT_ROOTS, fileAffectsProduct, resolveProductRoots } from './product-roots.js';
-import { getDefaultBranches, isProtectedBranch, pushBranch } from './push.js';
+import { getDefaultBranches, isProtectedBranch, protectedBranchHint, pushBranch } from './push.js';
 import { chunkPaths } from './chunk-paths.js';
 import { isMainModule } from './is-main-module.js';
 import { findAIExcludedPaths } from './path-policy.js';
@@ -443,7 +443,9 @@ export async function createCommit({
   // The same policy push.js and amend.js enforce, so --push can never strand a commit on a
   // branch that cannot be pushed or amended
   if (isProtectedBranch(currentBranch, await getDefaultBranches(git))) {
-    throw new Error(`Commits directly to the protected '${currentBranch}' branch are not allowed.`);
+    throw new Error(
+      `Commits directly to the protected '${currentBranch}' branch are not allowed.${protectedBranchHint(currentBranch)}`,
+    );
   }
 
   const scoped = Array.isArray(files) && files.length > 0;

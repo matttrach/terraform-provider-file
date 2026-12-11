@@ -2150,6 +2150,8 @@ test('codebase-search skill - read-lines.js', async (t) => {
         );
         assert.match(res.error, /blocked by \.aiexclude policy/);
         assert.strictEqual(readCalled, false, 'Blocked files must not be read');
+        // An excluded directory gets the policy answer, not "is a directory"
+        assert.match((await readLines('blocked-read-lines-dir', {})).error, /blocked by \.aiexclude policy/);
       });
     } finally {
       await fs.rm(blockedDir, { recursive: true, force: true });

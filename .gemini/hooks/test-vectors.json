@@ -513,7 +513,9 @@
     "git symbolic-ref HEAD refs/heads/x",
     "git symbolic-ref -d HEAD",
     "git symbolic-ref -m msg HEAD refs/heads/x",
-    "git symbolic-ref $REF"
+    "git symbolic-ref $REF",
+    "git reflog drop --all",
+    "git reflog drop main"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -1192,7 +1194,12 @@
     "cat .e${x}nv",
     "cat ${x:-${y:-.env}}",
     "cat ${x:-\"a b/.env\"}",
-    "cat ${x:-\"a .env\"}"
+    "cat ${x:-\"a .env\"}",
+    "patch -p1 <<'EOF'\n--- a/.gemini/settings.json\n+++ b/.gemini/settings.json\n@@ -1 +1 @@\n-x\n+y\nEOF",
+    "patch -p1 <<'EOF'\ndiff --git a/README.md b/.gemini/hooks/constants.mjs\nrename from README.md\nrename to .gemini/hooks/constants.mjs\nEOF",
+    "patch -p1 <<< '--- a/.env\n+++ b/.env\n'",
+    "patch -p1 <<'EOF'\n--- \"a/.gemini/settings\\056json\"\n+++ \"b/.gemini/settings\\056json\"\nEOF",
+    "printf -- '--- a/.env\\n+++ b/README.md\\n@@ -1 +1 @@\\n-a\\n+b\\n' | patch -p1"
   ],
   "shellPathIndirectionAllowedCommands": [
     "grep -E '.*error' build.log",
@@ -1203,7 +1210,9 @@
     "cat ${dir}/go.mod",
     "echo \"${HOME}\"",
     "echo $PATH",
-    "go test ${PKG:-./...}"
+    "go test ${PKG:-./...}",
+    "patch -p1 <<'EOF'\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-x\n+y\nEOF",
+    "cat <<'EOF' > notes.txt\n--- a/.gemini/settings.json\nEOF"
   ],
   "hiddenCommandBlockedCommands": [
     "/bin/r[m] -rf x",
@@ -1410,7 +1419,16 @@
     "cat <<EOF\nEO\\\nF\nrm -rf x\nEOF",
     "cat <<-EOF\n\tEO\\\nF\nrm -rf x\nEOF",
     "cat <<-EOF\n\t\\\n\tEOF\nrm -rf x\nEOF",
-    "cat <<'EOF'\nfoo \\\nEOF\nrm -rf x"
+    "cat <<'EOF'\nfoo \\\nEOF\nrm -rf x",
+    "echo a \\\n#'\nrm -rf /tmp/zz\n#'",
+    "x=a\\\n'' rm -rf y",
+    "x=\"a\\\n\" rm -rf y",
+    "cat a\\\n'' .env",
+    "cat a\\\n'' .gemini/settings.json",
+    "x=a\\\n'' git push --force",
+    "bash -c 'x=a\\\n\"\" rm -rf y'",
+    "echo $\\\n'a\\'b'; rm -rf /",
+    "cat <\\\n<'EOF'\nit's\nEOF\nrm -rf /"
   ],
   "shellCommentAllowedCommands": [
     "# we're on main\ngit status",
@@ -1434,7 +1452,11 @@
     "cat <<EOF",
     "cat <<EOF\nfoo \\\nEOF\nrm -rf x\nEOF",
     "cat <<-EOF\n\tEO\\\n\tF\nrm -rf x\nEOF",
-    "cat <<\\EOF\nEO\\\nF\nrm -rf x\nEOF"
+    "cat <<\\EOF\nEO\\\nF\nrm -rf x\nEOF",
+    "echo one \\\n  two",
+    "ls -la \\\n  docs",
+    "node .agents/skills/git/scripts/status.js \\\n  --json",
+    "echo \"a\\\nb\""
   ],
   "outputRedirectBlockedCommands": [
     "echo 'rm -rf x' | bash 2>&1",

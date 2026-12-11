@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   fileExists,
   getRepoRoot,
@@ -487,19 +488,21 @@ export async function readLines(filePath, options = {}, { fsRead = fs.readFile, 
   if (!(await fileExists(resolvedPath))) {
     return { ...empty, error: `File not found: ${filePath}` };
   }
-  // A directory (including the repository root, whose relative path is empty) can never be read,
-  // so say so before the .aiexclude check, which cannot evaluate an empty path.
+  // Check .aiexclude before saying what kind of file the path is, so an excluded path gets the
+  // same answer whether it is a file or a directory. The repository root (an empty relative path)
+  // cannot be evaluated and is not excluded; it is reported as a directory below.
+  if (path.relative(repoRoot, resolvedPath) !== '') {
+    try {
+      if (await isExcludedByAIExclude(resolvedPath, repoRoot)) {
+        return { ...empty, error: `Access to '${filePath}' is blocked by .aiexclude policy.` };
+      }
+    } catch (err) {
+      return { ...empty, error: `Security policy check failed for '${filePath}': ${err.message}` };
+    }
+  }
   const stat = await fs.stat(resolvedPath).catch(() => null);
   if (stat?.isDirectory()) {
     return { ...empty, error: `'${filePath}' is a directory. Use find-files.js to list its files.` };
-  }
-
-  try {
-    if (await isExcludedByAIExclude(resolvedPath, repoRoot)) {
-      return { ...empty, error: `Access to '${filePath}' is blocked by .aiexclude policy.` };
-    }
-  } catch (err) {
-    return { ...empty, error: `Security policy check failed for '${filePath}': ${err.message}` };
   }
   if (stat && !stat.isFile()) {
     // A FIFO, socket, or device would block or stream forever instead of returning lines

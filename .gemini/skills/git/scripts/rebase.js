@@ -6,7 +6,7 @@ import path from 'node:path';
 import { simpleGit } from 'simple-git';
 import { fetchRemote, nonInteractiveEnv } from './fetch.js';
 import { isMainModule } from './is-main-module.js';
-import { assertPlainBranchName, getDefaultBranches, isProtectedBranch } from './push.js';
+import { assertPlainBranchName, getDefaultBranches, isProtectedBranch, protectedBranchHint } from './push.js';
 import { getInProgressOperations, rebaseSubject } from './status.js';
 
 /**
@@ -280,7 +280,9 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
   }
   const branch = branches.current;
   if (isProtectedBranch(branch, await getDefaultBranches(git))) {
-    throw new Error(`Rebasing the protected branch '${branch}' is not allowed. Switch to a feature branch first.`);
+    throw new Error(
+      `Rebasing the protected branch '${branch}' is not allowed. Switch to a feature branch first.${protectedBranchHint(branch)}`,
+    );
   }
   const dirty = await git.raw(['status', '--porcelain', '--untracked-files=no']);
   if (dirty.trim()) {
@@ -372,7 +374,7 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
   // A rebase of a protected branch started outside this script must not be finished by it either
   if (rebase.branch && isProtectedBranch(rebase.branch, await getDefaultBranches(git))) {
     throw new Error(
-      `Rebasing the protected branch '${rebase.branch}' is not allowed. Run rebase.js --abort to restore it.`,
+      `Rebasing the protected branch '${rebase.branch}' is not allowed. Run rebase.js --abort to restore it.${protectedBranchHint(rebase.branch)}`,
     );
   }
   if (!skip) {

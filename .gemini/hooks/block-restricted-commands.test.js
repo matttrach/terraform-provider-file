@@ -842,6 +842,67 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
   assert.doesNotThrow(() => normalizeShellSource('cat <<EOF\n\\$(rm x)\nEOF'));
 });
 
+test('normalizeShellSource removes line continuations the way bash does', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
+  const cases = [
+    ['echo one \\\n  two', 'echo one   two'],
+    ['echo "a\\\nb"', 'echo "ab"'],
+    // Single quotes keep the backslash and the newline
+    ["echo 'a\\\nb'", "echo 'a\\\nb'"],
+    // A `#` that starts a word after the continuation starts a comment; one inside a word does not
+    ["echo a \\\n#'\nls", 'echo a \nls'],
+    ['echo a\\\n#b', 'echo a#b'],
+    // An escaped backslash before the newline is not a continuation
+    ['echo a\\\\\nls', 'echo a\\\\\nls'],
+    // The here-document body starts after the continued line
+    ["cat <<'EOF' \\\n  -n\nit's\nEOF\nls", "cat <<< 'EOF'   -n\n\nls"],
+  ];
+  for (const [input, expected] of cases) {
+    const normalized = normalizeShellSource(input);
+    assert.strictEqual(normalized, expected, input);
+    assert.strictEqual(normalizeShellSource(normalized), normalized, `not a fixed point: ${input}`);
+  }
+  // Joining `$` with a quote or `<` with `<` would form an ANSI-C string or a here-document
+  // operator the scan has already passed
+  for (const input of ["echo $\\\n'a\\'b'; rm -rf /", "cat <\\\n<'EOF'\nit's\nEOF\nrm -rf /"]) {
+    assert.throws(() => normalizeShellSource(input), /Line continuation after/, input);
+  }
+});
+
+test('normalizeShellSource reports here-document bodies when asked', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
+  const bodies = [];
+  normalizeShellSource("cat <<'A' <<-B\nfirst\n\tsecond\nA\n\tB\nls", bodies);
+  assert.deepStrictEqual(bodies, ['first\n\tsecond\n', '']);
+});
+
+test('diffHeaderPaths lists the files a diff names', async () => {
+  const { diffHeaderPaths } = await import('./block-restricted-commands.mjs');
+  const diff = [
+    'diff --git a/x.txt "b/y\\056txt"',
+    'Index: idx.txt',
+    'rename from old.txt',
+    'rename to new name.txt',
+    '--- a/x.txt\t2024-01-01 00:00:00',
+    '+++ b/y.txt',
+    '*** ctx.txt',
+    ' unchanged --- line',
+  ].join('\n');
+  assert.deepStrictEqual(diffHeaderPaths(diff), [
+    'a/x.txt',
+    'b/y.txt',
+    'idx.txt',
+    'old.txt',
+    'new',
+    'new name.txt',
+    'ctx.txt',
+  ]);
+  // In shell text a header can start after a quote, `<<<` or a literal \n
+  assert.deepStrictEqual(diffHeaderPaths("patch <<< '--- a/.env\n+++ b/x'"), ["b/x'", 'a/.env', 'b/x']);
+  assert.deepStrictEqual(diffHeaderPaths("printf '--- a/.env\\n+++ b/x\\n' | patch"), ['a/.env', 'b/x']);
+  assert.deepStrictEqual(diffHeaderPaths('patch <<<--- a/.env'), ['a/.env']);
+});
+
 test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single quotes', async () => {
   const { hasUnanalyzableExpansion } = await import('./block-restricted-commands.mjs');
   for (const text of [

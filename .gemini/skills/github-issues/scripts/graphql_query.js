@@ -565,7 +565,17 @@ export async function readQueryFile(
   file,
   { root, cwd = process.cwd(), policyRoots, maxBytes = MAX_QUERY_FILE_BYTES } = {},
 ) {
-  const repoRoot = root || (await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd })).stdout.trim();
+  let repoRoot = root;
+  if (!repoRoot) {
+    try {
+      repoRoot = (await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd })).stdout.trim();
+    } catch (err) {
+      throw new Error(
+        `Query file '${file}' must be inside a git repository: run from the repository, or pass the query inline.`,
+        { cause: err },
+      );
+    }
+  }
   const givenPath = path.resolve(cwd, file);
   let realFile;
   try {

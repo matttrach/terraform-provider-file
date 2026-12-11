@@ -172,6 +172,9 @@ export function parseRunRef(value) {
   }
   if (match[4]) {
     ref.jobId = parseRunId(match[4]);
+    if (ref.jobId === null) {
+      return null;
+    }
   }
   if (match[5]) {
     ref.attempt = parseRunId(match[5]);

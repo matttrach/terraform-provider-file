@@ -1212,6 +1212,7 @@ export function buildBatchSuggestionImplementationPrompt({
     'node .gemini/skills/code-validation/scripts/test.js all',
   ],
   skillsContext = '',
+  heldDeclineIds = [],
 } = {}) {
   const diff = stateBefore?.diff || '';
   const modifiedFiles = stateBefore?.modifiedFilesContext || '';
@@ -1254,6 +1255,15 @@ Prioritize resolving these failures cleanly.
 `;
   }
 
+  // A decline is held when code changes from an earlier attempt are still unaccounted for;
+  // without saying so, the agent would repeat the same decline every attempt.
+  const heldDeclineBlock =
+    heldDeclineIds.length > 0
+      ? `
+NOTE: Your previous decline of suggestion(s) ${heldDeclineIds.map((id) => `#${id}`).join(', ')} was not accepted because code changes made since the last accepted suggestion are still in the workspace and are not accounted for. Either claim the suggestion those changes implement with a <completed_suggestion> tag, or revert those changes before declining again.
+`
+      : '';
+
   const formattedRemaining = remainingSuggestions
     .map((s, idx) => `${idx + 1}. [${s.severity}] (Original #${s.id}) ${s.text}`)
     .join('\n');
@@ -1265,7 +1275,7 @@ There are ${remainingSuggestions.length} remaining suggestion(s) to implement:
 <remaining_suggestions>
 ${formattedRemaining}
 </remaining_suggestions>
-${validationBlock}
+${validationBlock}${heldDeclineBlock}
 Instructions & Constraints:
 - On your first turn, call update_topic with a descriptive "title", "summary", and a granular "strategic_intent" (e.g. title: "Implement Suggestions ${currentSuggestionIndex}-${Math.min(currentSuggestionIndex + 2, totalSuggestions)}/${totalSuggestions}", strategic_intent: "Implement suggestion ${currentSuggestionIndex} in the affected file"). Update the topic with a new "strategic_intent" whenever your concrete objective changes.
 - You may implement UP TO 3 SUGGESTIONS in this single turn if they are related or straightforward. Do not overwhelm the turn budget.
@@ -2067,6 +2077,8 @@ export async function runImplementationRalphLoop(options = {}) {
   // State when suggestions were last accepted (or the loop started). A change made in an
   // attempt whose validation failed still counts as evidence when a later attempt claims it.
   let acceptedBaseline = null;
+  // IDs whose decline was held back in the previous attempt, so the next prompt can explain why.
+  let heldDeclineIds = [];
 
   while (remaining.length > 0 && innerIteration < maxTotalAttempts) {
     innerIteration++;
@@ -2111,7 +2123,9 @@ export async function runImplementationRalphLoop(options = {}) {
       totalSuggestions,
       validationCommands,
       skillsContext,
+      heldDeclineIds,
     });
+    heldDeclineIds = [];
 
     const instructions = implementerInstructions;
 
@@ -2228,6 +2242,7 @@ export async function runImplementationRalphLoop(options = {}) {
     if (declinedNow.length > 0) {
       const unacceptedChange = hasCodeChange(detectFn(acceptedBaseline, stateAfter));
       if (unacceptedChange) {
+        heldDeclineIds = declinedNow.map((d) => d.id);
         logger(
           `⚠️ [Inner Loop] Implementer declined suggestion ID(s) ${declinedNow.map((d) => d.id).join(', ')}, but code changes since the last accepted suggestion are not accounted for. Keeping them pending.`,
         );

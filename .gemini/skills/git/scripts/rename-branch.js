@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
-import { assertPlainBranchName, getDefaultBranches, isProtectedBranch } from './push.js';
+import { assertPlainBranchName, getDefaultBranches, isProtectedBranch, protectedBranchHint } from './push.js';
 
 // The protected-branch policy lives in push.js so rename, rebase, push, and amend agree.
 export { getDefaultBranches, isProtectedBranch } from './push.js';
@@ -42,10 +42,12 @@ export async function renameBranch({ git = simpleGit(), oldName, newName } = {})
 
   const defaultBranches = await getDefaultBranches(git);
   if (isProtectedBranch(source, defaultBranches)) {
-    throw new Error(`Renaming the protected branch '${source}' is not allowed.`);
+    throw new Error(`Renaming the protected branch '${source}' is not allowed.${protectedBranchHint(source)}`);
   }
   if (isProtectedBranch(newName, defaultBranches)) {
-    throw new Error(`Renaming a branch to the protected name '${newName}' is not allowed.`);
+    throw new Error(
+      `Renaming a branch to the protected name '${newName}' is not allowed.${protectedBranchHint(newName)}`,
+    );
   }
 
   try {

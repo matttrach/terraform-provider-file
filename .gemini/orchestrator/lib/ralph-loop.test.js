@@ -3132,6 +3132,18 @@ Validate nil pointer before lookup.
     assert.deepStrictEqual(extractDeclinedSuggestions(prompt, [{ id: 4 }, { id: 1 }]), []);
   });
 
+  await t.test('buildBatchSuggestionImplementationPrompt explains a decline that was not accepted', () => {
+    const remainingSuggestions = [
+      { id: 4, severity: 'minor', text: 'Rename x' },
+      { id: 7, severity: 'minor', text: 'Drop y' },
+    ];
+    const held = buildBatchSuggestionImplementationPrompt({ remainingSuggestions, heldDeclineIds: [4, 7] });
+    assert.match(held, /previous decline of suggestion\(s\) #4, #7 was not accepted/);
+    assert.match(held, /claim the suggestion those changes implement .* or revert those changes/);
+    const plain = buildBatchSuggestionImplementationPrompt({ remainingSuggestions });
+    assert.doesNotMatch(plain, /was not accepted/);
+  });
+
   await t.test('runImplementationRalphLoop accepts a declined suggestion without a repository change', async () => {
     const loggedMessages = [];
     let stageCalled = false;
@@ -3334,6 +3346,7 @@ Validate nil pointer before lookup.
     let sessions = 0;
     let stageCalled = false;
     const loggedMessages = [];
+    const prompts = [];
     const result = await runImplementationRalphLoop({
       suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
       maxIterations: 3,
@@ -3344,18 +3357,57 @@ Validate nil pointer before lookup.
       stageFn: async () => {
         stageCalled = true;
       },
-      sessionRunner: async () =>
-        ++sessions === 1
+      sessionRunner: async ({ initialPrompt }) => {
+        prompts.push(initialPrompt);
+        return ++sessions === 1
           ? '<completed_suggestion id="1">COMPLETE</completed_suggestion>'
-          : '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>',
+          : '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>';
+      },
       validator: async () => ({ success: false, stdout: '', stderr: 'test failed' }),
       logger: (msg) => loggedMessages.push(msg),
     });
     assert.strictEqual(sessions, 4);
+    // The agent is told why its decline did not count, from the attempt after the first held decline.
+    const held = prompts.map((p) => p.includes('previous decline of suggestion(s) #1 was not accepted'));
+    assert.deepStrictEqual(held, [false, false, true, true]);
     assert.deepStrictEqual(result.declined, []);
     assert.strictEqual(result.success, false);
     assert.strictEqual(stageCalled, false);
     assert.ok(loggedMessages.some((m) => m.includes('declined suggestion ID(s) 1, but code changes')));
+  });
+
+  await t.test('runImplementationRalphLoop drops the held-decline note once the agent stops declining', async () => {
+    // Attempt 1 edits for suggestion 1 and fails validation; attempt 2 declines it (held);
+    // attempt 3 claims it and is accepted. Attempt 4 must not repeat the note about the decline.
+    const hashes = ['h0', 'h1'];
+    let captures = 0;
+    let sessions = 0;
+    let validations = 0;
+    const prompts = [];
+    await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Add a nil check' },
+        { id: 2, severity: 'medium', text: 'Rename x' },
+      ],
+      maxIterations: 4,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      sessionRunner: async ({ initialPrompt }) => {
+        prompts.push(initialPrompt);
+        sessions++;
+        if (sessions === 2) {
+          return '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>';
+        }
+        return `<completed_suggestion id="${sessions <= 3 ? 1 : 2}">Done</completed_suggestion>`;
+      },
+      validator: async () => ({ success: ++validations > 1, stdout: '', stderr: 'flaky' }),
+      logger: () => {},
+    });
+    const held = prompts.map((p) => p.includes('was not accepted'));
+    assert.deepStrictEqual(held.slice(0, 4), [false, false, true, false]);
   });
 
   await t.test('runImplementationRalphLoop does not stage edits from a failed attempt under a decline', async () => {

@@ -870,13 +870,17 @@ class UnanalyzableShellError extends Error {}
  * - The body of a here-document is removed and `<<DELIM` becomes the here-string `<<< DELIM`,
  *   so the command still reads stdin. An unquoted delimiter expands the body, so a body with a
  *   command substitution (`$(` or a backtick) cannot be analysed.
+ * - A line continuation (backslash-newline outside single quotes and here-document bodies) is
+ *   removed, as bash removes it before splitting words. After a `$` or `<` it could join an
+ *   ANSI-C string or a here-document operator this scan has already passed, so it is refused.
  * Text that ends inside a quote cannot be analysed either. The output is a fixed point: it
  * normalizes to itself.
  * @param {string} src - Shell text
+ * @param {string[]} [heredocBodies] - When given, receives the text of each here-document body
  * @returns {string}
  * @throws {UnanalyzableShellError}
  */
-export function normalizeShellSource(src) {
+export function normalizeShellSource(src, heredocBodies) {
   let out = '';
   let inSingleQuote = false;
   let inDoubleQuote = false;
@@ -903,6 +907,10 @@ export function normalizeShellSource(src) {
       continue;
     }
     if (inDoubleQuote) {
+      if (char === '\\' && src[i + 1] === '\n') {
+        i++;
+        continue;
+      }
       out += char;
       if (char === '\\') {
         escape = true;
@@ -1026,12 +1034,21 @@ export function normalizeShellSource(src) {
         if (doc.expands && /`|\$\(/.test(body.replace(/\\[\s\S]/g, ''))) {
           throw new UnanalyzableShellError('Command substitution in a here-document');
         }
+        heredocBodies?.push(body);
       }
       pending = [];
       // Continue with the newline that ends the last delimiter line, which ends the statement
       i = lineStart - 2;
       wordStart = true;
       dollarRun = 0;
+      continue;
+    }
+    if (char === '\\' && src[i + 1] === '\n') {
+      if (/[$<]$/.test(out)) {
+        throw new UnanalyzableShellError('Line continuation after `$` or `<`');
+      }
+      // Bash removes the pair before splitting words, so wordStart and dollarRun carry over
+      i++;
       continue;
     }
     out += char;
@@ -2241,6 +2258,63 @@ function isReadOnlyGitForm(subCmd, subArgs) {
   return subCmd === 'worktree' && subArgs[0] === 'list';
 }
 
+/**
+ * Returns the file paths named by the diff headers in `text`: unified and context headers
+ * (`--- a/x`, `+++ b/x`, `*** x`), `diff --git a/x b/y`, `Index: x`, and git's rename/copy
+ * lines. In shell text a header may also start after a quote, `<<<` or a literal `\n`, as in
+ * `patch <<< '--- a/x…'` or `printf '--- a/x\n…' | patch`.
+ * A name in double quotes is decoded the way git writes it and patch reads it (`\056` is `.`);
+ * an unquoted name is returned both as its first word and up to the first tab, since patch
+ * accepts names with spaces.
+ * @param {string} text - Shell text or a here-document body
+ * @returns {string[]}
+ */
+export function diffHeaderPaths(text) {
+  const paths = [];
+  // Reads the names in `rest`: quoted names, then unquoted words (or, with `whole`, the rest of the line)
+  const readNames = (rest, whole) => {
+    const names = [];
+    let i = 0;
+    while (i < rest.length) {
+      if (/\s/.test(rest[i])) {
+        i++;
+      } else if (rest[i] === '"') {
+        let end = i + 1;
+        while (end < rest.length && rest[end] !== '"') {
+          end += rest[end] === '\\' ? 2 : 1;
+        }
+        names.push(decodeAnsiCString(rest.slice(i + 1, end)));
+        i = end + 1;
+      } else {
+        const tail = rest.slice(i);
+        names.push(tail.split(/\s/)[0]);
+        if (whole) {
+          names.push(tail.split('\t')[0].trim());
+          break;
+        }
+        i += names[names.length - 1].length;
+      }
+    }
+    return names;
+  };
+  for (const segment of [...text.split(/\r?\n/), ...text.split(/\r?\n|\\n|<<<|['"]/)]) {
+    const header = segment.trimStart();
+    const single = header.match(/^(?:---|\+\+\+|\*\*\*|Index:)[ \t]+(.*)$/);
+    if (single) {
+      paths.push(...readNames(single[1], true));
+    }
+    const git = header.match(/^diff --git[ \t]+(.*)$/);
+    if (git) {
+      paths.push(...readNames(git[1], false));
+    }
+    const renamed = header.match(/^(?:rename|copy) (?:from|to) (.*)$/);
+    if (renamed) {
+      paths.push(...readNames(renamed[1], true));
+    }
+  }
+  return [...new Set(paths.filter(Boolean))];
+}
+
 /** A `${name<op>word}` expansion whose word is used when the variable is unset, empty, or set. */
 const PARAMETER_EXPANSION_WITH_WORD = /\$\{(?:[A-Za-z_]\w*|\d+):?[-=+?]([^{}]*)\}/g;
 /** A plain `${name}` or `$name` expansion. */
@@ -2521,9 +2595,10 @@ function evaluateRules(tool_name, tool_input) {
   }
   // Read comments, ANSI-C strings and here-documents the way bash does before any check.
   // Normalize the untrimmed text: trimming first would drop the \r of a final `EOF\r` delimiter line.
+  const heredocBodies = [];
   if (cmdStr) {
     try {
-      cmdStr = normalizeShellSource(tool_input.command).trim();
+      cmdStr = normalizeShellSource(tool_input.command, heredocBodies).trim();
     } catch {
       return 'deny';
     }
@@ -2647,6 +2722,16 @@ function evaluateRules(tool_name, tool_input) {
       );
       if (candidates.flatMap((candidate) => [candidate, ...inShellDir(candidate)]).some(isPathBlacklisted)) {
         return 'deny';
+      }
+    }
+    // `patch` reads the files to change from the diff headers, which an inline diff (a
+    // here-document or here-string) puts in the command text itself.
+    if (execs.some((exec) => exec.baseName === 'patch')) {
+      for (const target of [cmdStr, ...heredocBodies].flatMap(diffHeaderPaths)) {
+        const canonical = path.posix.normalize(target.replace(/\\/g, '/').toLowerCase());
+        if ([canonical, ...inShellDir(canonical)].some(isPathBlacklisted)) {
+          return 'deny';
+        }
       }
     }
     for (const exec of execs) {

@@ -1758,6 +1758,11 @@ test('readQueryFile applies the repository and .aiexclude policy', async (t) => 
   await assert.rejects(readQueryFile('../outside.graphql', { root: repo, cwd: repo }), /must be inside the repository/);
   await assert.rejects(readQueryFile('out-link.graphql', { root: repo, cwd: repo }), /must be inside the repository/);
   await assert.rejects(readQueryFile('missing.graphql', { root: repo, cwd: repo }), /Cannot read query file/);
+  // Outside any repository the error says why, instead of git's raw failure
+  await assert.rejects(
+    readQueryFile('outside.graphql', { cwd: tmp }),
+    /Query file 'outside\.graphql' must be inside a git repository/,
+  );
   // The path is matched literally: '*.graphql' must not match the excluded secret/q.graphql
   fs.writeFileSync(path.join(repo, '*.graphql'), 'literal');
   assert.strictEqual(await readQueryFile('*.graphql', { root: repo, cwd: repo }), 'literal');

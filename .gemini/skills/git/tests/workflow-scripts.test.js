@@ -540,10 +540,19 @@ test('git skill - rename-branch.js', async (t) => {
       assert.deepStrictEqual((await getDefaultBranches(git)).sort(), ['develop', 'release']);
 
       runGit(dir, 'branch', 'develop');
-      await assert.rejects(renameBranch({ git, oldName: 'develop', newName: 'x' }), /protected branch 'develop'/);
-      await assert.rejects(renameBranch({ git, newName: 'release' }), /protected name 'release'/);
+      await assert.rejects(
+        renameBranch({ git, oldName: 'develop', newName: 'x' }),
+        /protected branch 'develop'.*default branch \(HEAD\) of a remote/,
+      );
+      await assert.rejects(
+        renameBranch({ git, newName: 'release' }),
+        /protected name 'release'.*default branch \(HEAD\) of a remote/,
+      );
       runGit(dir, 'switch', '-q', 'develop');
-      await assert.rejects(startRebase({ gpgSign: false, onto: 'feature', cwd: dir }), /protected branch 'develop'/);
+      await assert.rejects(
+        startRebase({ gpgSign: false, onto: 'feature', cwd: dir }),
+        /protected branch 'develop'.*default branch \(HEAD\) of a remote/,
+      );
       runGit(dir, 'switch', '-q', 'feature');
 
       // origin/HEAD is listed alongside the other remotes' default branches.
@@ -571,7 +580,10 @@ test('git skill - rename-branch.js', async (t) => {
       assert.strictEqual(named.current, false);
 
       await assert.rejects(renameBranch({ git, newName: 'other-2' }), /already exists/);
-      await assert.rejects(renameBranch({ git, oldName: 'main', newName: 'x' }), /protected branch 'main'/);
+      await assert.rejects(
+        renameBranch({ git, oldName: 'main', newName: 'x' }),
+        /protected branch 'main' is not allowed\.$/,
+      );
       await assert.rejects(renameBranch({ git, newName: 'master' }), /protected name 'master'/);
       await assert.rejects(renameBranch({ git, oldName: 'nope', newName: 'x' }), /does not exist/);
       await assert.rejects(renameBranch({ git, newName: 'bad..name' }), /Invalid branch name/);

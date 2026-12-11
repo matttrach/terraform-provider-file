@@ -15,6 +15,7 @@ import {
   parseRulePrerequisites,
   parseLintArgs,
   runLint,
+  fallbackReason,
   SUPPORTED_MODES as LINT_MODES,
   listShellScripts,
 } from '../scripts/lint.js';
@@ -1605,9 +1606,26 @@ test('code-validation skill - downstream layout support', async (t) => {
       const res = await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: runner });
       assert.strictEqual(res.success, true);
       assert.deepStrictEqual(executed, ['make', 'git', 'shellcheck']);
+      // The note names the real cause rather than a missing target
+      const output = `${res.stdout}\n${res.stderr}`;
+      assert.match(output, /'make' is not installed \(needed for target 'lint-shellcheck'\); running shellcheck/);
+      assert.doesNotMatch(output, /not found/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  await t.test('runLint tests says make is missing, not the target, when it falls back', async () => {
+    await withTempRepo({ 'test/go.mod': 'module x\n' }, async (dir) => {
+      const runner = async (cmd) =>
+        cmd === 'make'
+          ? { success: false, code: 1, stdout: '', stderr: 'spawn make ENOENT' }
+          : { success: true, code: 0, stdout: '', stderr: '' };
+      const res = await runLint({ mode: 'tests', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, true);
+      assert.match(`${res.stdout}\n${res.stderr}`, /'make' is not installed \(needed for target 'lint-tests'\)/);
+    });
+    assert.strictEqual(fallbackReason('lint-tests', 'missing'), "make target 'lint-tests' not found");
   });
 
   await t.test('makeTargetExists works against a real makefile', async () => {
