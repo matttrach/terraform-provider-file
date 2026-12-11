@@ -43,6 +43,7 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
+#!/usr/bin/env bash
 # IDENTIFIER="$(echo -n "path/to/file" sha256sum | awk '{print $1}')"
 terraform import file_local_directory.example "IDENTIFIER"
 

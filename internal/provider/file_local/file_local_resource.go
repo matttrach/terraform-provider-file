@@ -32,8 +32,12 @@ import (
 // These will fail at compilation time if the implementation is not satisfied.
 var _ resource.Resource = &LocalResource{}
 var _ resource.ResourceWithImportState = &LocalResource{}
+var _ resource.ResourceWithModifyPlan = &LocalResource{}
 
 const unprotectedHmacSecret = "this-is-the-hmac-secret-key-that-will-be-used-to-calculate-the-hash-of-unprotected-files"
+
+// hmacSecretKeyEnv is the environment variable holding the key for protected files.
+const hmacSecretKeyEnv = "TF_FILE_HMAC_SECRET_KEY" //nolint:gosec // G101: the name of an environment variable, not a credential.
 
 func NewLocalResource() resource.Resource {
 	return &LocalResource{
@@ -115,7 +119,8 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 				MarkdownDescription: "Whether or not to fail update or create if the calculated id doesn't match the given id. " +
 					"When this is true, the 'id' field is required and must match what we calculate as the hash at both create and update times. " +
 					"If the 'id' configured doesn't match what we calculate then the provider will error rather than updating or creating the file. " +
-					"When setting this to true, you will need to either set the `TF_FILE_HMAC_SECRET_KEY` environment variable or set the hmac_secret_key argument. ",
+					"When setting this to true, you will need to either set the `TF_FILE_HMAC_SECRET_KEY` environment variable or set the hmac_secret_key argument. " +
+					"Without the key that verifies the id, every plan and apply that includes the file fails, including plans without changes and destroy.",
 				Optional: true,
 				Computed: true,
 				// This tells Terraform that if this argument is changed, then we need to recreate the resource rather than updating it.
@@ -142,6 +147,62 @@ func (r *LocalResource) Configure(_ context.Context, req resource.ConfigureReque
 	if req.ProviderData == nil {
 		return
 	}
+}
+
+// ModifyPlan fails the plan for a protected file unless the secret key, from the hmac_secret_key
+// argument or the TF_FILE_HMAC_SECRET_KEY environment variable, verifies its id.
+// The prior state is verified so that a protected file can't be changed or destroyed without the key,
+// and the planned values are verified so that a protected file can't be created or rewritten without it.
+// Create, Update and Delete repeat these checks at apply time.
+func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.State.Raw.IsNull() {
+		var state LocalResourceModel
+		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if state.Protected.ValueBool() {
+			key := secretKey(state.HmacSecretKey)
+			if err := validateProtected(true, state.ID.ValueString(), key, state.Contents.ValueString()); err != nil {
+				resp.Diagnostics.AddError("Protected file can't be verified: ", "The existing file's id can't be verified: "+err.Error())
+				return
+			}
+		}
+	}
+
+	if req.Plan.Raw.IsNull() {
+		return // destroy
+	}
+	var plan LocalResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !plan.Protected.ValueBool() {
+		return
+	}
+	// The plan holds an unknown key whenever the argument isn't configured, so read the key from the config.
+	var configuredKey types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("hmac_secret_key"), &configuredKey)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if plan.ID.IsUnknown() || plan.Contents.IsUnknown() || configuredKey.IsUnknown() {
+		// Values that are only known at apply time are verified by Create and Update.
+		return
+	}
+	key := secretKey(configuredKey)
+	if err := validateProtected(true, plan.ID.ValueString(), key, plan.Contents.ValueString()); err != nil {
+		resp.Diagnostics.AddError("Protected file can't be verified: ", err.Error())
+	}
+}
+
+// secretKey returns the configured key, falling back to the TF_FILE_HMAC_SECRET_KEY environment variable.
+func secretKey(configured types.String) string {
+	if key := configured.ValueString(); key != "" {
+		return key
+	}
+	return os.Getenv(hmacSecretKeyEnv)
 }
 
 // We should:
@@ -219,7 +280,6 @@ func (r *LocalResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	sDirectory := state.Directory.ValueString()
 	sContents := state.Contents.ValueString()
 	sPerm := state.Permissions.ValueString()
-	sHmacSecretKey := state.HmacSecretKey.ValueString()
 
 	// If Possible, we should avoid reading the file into memory
 
@@ -239,19 +299,21 @@ func (r *LocalResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	if contents != sContents {
 		// update state with actual contents
 		state.Contents = types.StringValue(contents)
-		// if we are updating the state contents, should we also update the state id?
-		// state should reflect reality, but we want to make sure that protected files don't change without the correct id
-		// we can't error here because then the user won't have the chance to update to the proper id?
-		if sHmacSecretKey == "" {
-			sHmacSecretKey = os.Getenv("TF_FILE_HMAC_SECRET_KEY")
+		// State should reflect reality, so the id follows the contents, using the same key that Create and Update use.
+		// We can't error here because then the user won't have the chance to update to the proper id,
+		// instead the plan fails in ModifyPlan when a protected file's key is missing or wrong.
+		key := unprotectedHmacSecret
+		if state.Protected.ValueBool() {
+			key = secretKey(state.HmacSecretKey)
 		}
-
-		id, err := calculateID(contents, sHmacSecretKey)
-		if err != nil {
-			resp.Diagnostics.AddError("Error reading file: ", "Problem calculating id from key: "+err.Error())
-			return
+		if key != "" {
+			id, err := calculateID(contents, key)
+			if err != nil {
+				resp.Diagnostics.AddError("Error reading file: ", "Problem calculating id from key: "+err.Error())
+				return
+			}
+			state.ID = types.StringValue(id)
 		}
-		state.ID = types.StringValue(id)
 	}
 
 	if perm != sPerm {

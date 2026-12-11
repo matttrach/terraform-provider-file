@@ -90,11 +90,28 @@ func TestProtectedProtects(t *testing.T) {
 	t.Log("testing file name change")
 	terraformOptions.EnvVars["TF_FILE_HMAC_SECRET_KEY"] = "this-is-the-wrong-key"
 	terraformOptions.Vars["name"] = "wrong_key_test.txt" // if plan doesn't detect a change, then the resource's update func is never called.
+	if _, err = terraform.InitAndPlanE(t, terraformOptions); err == nil {
+		t.Error("Plan with the wrong key succeeded, want it rejected")
+	}
 	_, err = terraform.InitAndApplyE(t, terraformOptions)
 	if err == nil {
 		t.Error("Apply with the wrong key succeeded, want it rejected")
 	} else {
 		t.Log("Apply failed as expected...")
+	}
+	// The plan fails before anything is applied, so even the file with an explicit key keeps its name.
+	for name, want := range map[string]bool{
+		"a_protected_test.txt": true,
+		"b_protected_test.txt": true,
+		"a_wrong_key_test.txt": false,
+		"b_wrong_key_test.txt": false,
+	} {
+		exists, err := util.CheckFileExists(filepath.Join(testDir, name))
+		if err != nil {
+			t.Errorf("Error checking file %s: %s", name, err)
+		} else if exists != want {
+			t.Errorf("%s exists = %t, want %t", name, exists, want)
+		}
 	}
 
 	if t.Failed() {

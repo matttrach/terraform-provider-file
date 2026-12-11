@@ -16,8 +16,6 @@ const unprotectedKey = "this-is-the-hmac-secret-key-that-will-be-used-to-calcula
 
 const importDefect = "file_local ImportState passes only the id through, so the import Read has no name or directory and drops the resource; import ID format pending maintainer decision"
 
-const modeDefect = "file_local Update rewrites contents but never applies the configured mode to an existing file (OsFileClient.Update); fix pending maintainer decision"
-
 // fileLocal renders a file_local resource block. dir is an HCL expression.
 type fileLocal struct {
 	label, dir, name, contents, permissions, extra string
@@ -137,10 +135,8 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("sub/b.txt", "bravo", 0o640)
 			w.RequireNoChanges()
 		}},
-		// product-map: file_local update:permissions known-defect
-		lifecycle.Step{Name: "permissions change updates in place", KnownDefect: modeDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
-			// Work on a copy so a failure here does not leak into later steps.
-			b := b
+		// product-map: file_local update:permissions
+		lifecycle.Step{Name: "permissions change updates in place", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			b.permissions = "0600"
 			w.Config(config(a, b, p))
 			lifecycle.RequireAction(t, w.Plan(), "file_local.b", lifecycle.ActionUpdate)
@@ -202,9 +198,8 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 			w.RequireNoChanges()
 		}},
-		// product-map: file_local drift known-defect
-		lifecycle.Step{Name: "permissions drift is restored", KnownDefect: modeDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
-			lifecycle.RestoreOnFailure(t, func() { w.Chmod("a-renamed.txt", 0o600) })
+		// product-map: file_local drift
+		lifecycle.Step{Name: "permissions drift is restored", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.Chmod("a-renamed.txt", 0o644)
 			lifecycle.RequireAction(t, w.Plan(), "file_local.a", lifecycle.ActionUpdate)
 			w.Apply()
@@ -243,6 +238,95 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.Destroy()
 			w.RequireState()
 			w.RequireAbsent("a.txt", "a-renamed.txt", "b.txt", "sub/b.txt", "protected.txt")
+		}},
+	)
+}
+
+// hmacKeyEnv is the environment variable holding the key for protected files.
+const hmacKeyEnv = "TF_FILE_HMAC_SECRET_KEY"
+
+// requirePlanRejected fails the step unless a plan errors with a message containing want.
+// Terraform wraps diagnostics, so whitespace runs in the output compare as single spaces.
+func requirePlanRejected(t *testing.T, w *lifecycle.Workspace, want string) {
+	t.Helper()
+	out, err := w.PlanE()
+	if err == nil {
+		t.Fatalf("plan succeeded, want it rejected with %q", want)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
+		t.Errorf("plan output does not contain %q:\n%s", want, out)
+	}
+}
+
+// TestLifecycleFileLocalProtectedEnv checks that a protected file whose key
+// comes from the environment fails plan and apply, including no-op plans and
+// destroy, unless the environment holds the key that verifies its id.
+// product-map: workflow.local-protected
+func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
+	t.Parallel()
+	ws := lifecycle.New(t)
+	const key = "env-key"
+	p := fileLocal{label: "p", dir: "local.dir", name: "p.txt", contents: "env secret"}
+	p.extra = fmt.Sprintf("  protected = true\n  id        = %q\n", lifecycle.HMAC(p.contents, key))
+	cfg := func(f fileLocal) string { return f.hcl() }
+
+	ws.Steps(
+		lifecycle.Step{Name: "create without the key fails plan and apply", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, "")
+			w.Config(cfg(p))
+			requirePlanRejected(t, w, "no hmac secret key was provided")
+			if _, err := w.ApplyE(); err == nil {
+				t.Fatal("apply succeeded without the key")
+			}
+			w.RequireAbsent("p.txt")
+		}},
+		lifecycle.Step{Name: "create with the wrong key fails plan", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, "wrong-key")
+			requirePlanRejected(t, w, "doesn't match our calculations")
+			w.RequireAbsent("p.txt")
+		}},
+		lifecycle.Step{Name: "create with the key succeeds", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, key)
+			w.Apply()
+			w.RequireFile("p.txt", "env secret", 0o600)
+			w.RequireNoChanges()
+		}},
+		lifecycle.Step{Name: "plan without the key fails even without changes", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key) })
+			w.Setenv(hmacKeyEnv, "")
+			requirePlanRejected(t, w, "existing file's id can't be verified")
+			w.Setenv(hmacKeyEnv, key)
+		}},
+		lifecycle.Step{Name: "update without the key fails plan and apply", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key); w.Config(cfg(p)) })
+			changed := p
+			changed.contents = "env secret two"
+			changed.extra = fmt.Sprintf("  protected = true\n  id        = %q\n", lifecycle.HMAC(changed.contents, key))
+			w.Config(cfg(changed))
+			w.Setenv(hmacKeyEnv, "")
+			requirePlanRejected(t, w, "existing file's id can't be verified")
+			if _, err := w.ApplyE(); err == nil {
+				t.Fatal("apply succeeded without the key")
+			}
+			w.RequireFile("p.txt", "env secret", 0o600)
+			w.Setenv(hmacKeyEnv, key)
+			w.Config(cfg(p))
+		}},
+		lifecycle.Step{Name: "destroy without the key fails", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key) })
+			w.Setenv(hmacKeyEnv, "")
+			if _, err := w.DestroyE(); err == nil {
+				t.Fatal("destroy succeeded without the key")
+			}
+			w.RequireState("file_local.p")
+			w.RequireFile("p.txt", "env secret", 0o600)
+			w.Setenv(hmacKeyEnv, key)
+		}},
+		lifecycle.Step{Name: "destroy with the key succeeds", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, key)
+			w.Destroy()
+			w.RequireState()
+			w.RequireAbsent("p.txt")
 		}},
 	)
 }

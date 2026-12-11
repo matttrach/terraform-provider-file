@@ -8,8 +8,8 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 | Status       | Count |
 | ------------ | ----- |
-| covered      | 45    |
-| KNOWN DEFECT | 4     |
+| covered      | 46    |
+| KNOWN DEFECT | 3     |
 | MISSING      | 0     |
 | exempt       | 0     |
 
@@ -19,23 +19,23 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 Writes a file to the local filesystem and keeps its contents, location and mode in step with the configuration. A protected file must carry an id that matches the HMAC of its contents.
 
-| Permutation             | Status                | Tests                                         |
-| ----------------------- | --------------------- | --------------------------------------------- |
-| create                  | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| targeted-apply          | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| replan                  | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| forced-replace          | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| drift                   | covered, KNOWN DEFECT | `test/lifecycle/file_local/lifecycle_test.go` |
-| targeted-destroy        | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| import                  | KNOWN DEFECT          | `test/lifecycle/file_local/lifecycle_test.go` |
-| destroy                 | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:contents         | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:directory        | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| replace:hmac_secret_key | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:id               | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:name             | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:permissions      | KNOWN DEFECT          | `test/lifecycle/file_local/lifecycle_test.go` |
-| replace:protected       | covered               | `test/lifecycle/file_local/lifecycle_test.go` |
+| Permutation             | Status       | Tests                                         |
+| ----------------------- | ------------ | --------------------------------------------- |
+| create                  | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| targeted-apply          | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| replan                  | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| forced-replace          | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| drift                   | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| targeted-destroy        | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| import                  | KNOWN DEFECT | `test/lifecycle/file_local/lifecycle_test.go` |
+| destroy                 | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:contents         | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:directory        | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| replace:hmac_secret_key | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:id               | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:name             | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:permissions      | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| replace:protected       | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
 
 ### `file_local_directory`
 
@@ -58,20 +58,20 @@ Creates a directory and any missing parents, and on destroy removes only the dir
 
 Captures a file's contents into state, optionally compressed, and refreshes the capture only when update_trigger changes.
 
-| Permutation           | Status                | Tests                                                                                    |
-| --------------------- | --------------------- | ---------------------------------------------------------------------------------------- |
-| create                | covered               | `test/lifecycle/snapshot/lifecycle_test.go`, `test/local_snapshot/basic/example_test.go` |
-| targeted-apply        | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replan                | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| forced-replace        | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| drift                 | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| targeted-destroy      | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| import                | KNOWN DEFECT          | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| destroy               | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replace:compress      | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replace:directory     | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replace:name          | covered               | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| update:update_trigger | covered, KNOWN DEFECT | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| Permutation           | Status       | Tests                                                                                    |
+| --------------------- | ------------ | ---------------------------------------------------------------------------------------- |
+| create                | covered      | `test/lifecycle/snapshot/lifecycle_test.go`, `test/local_snapshot/basic/example_test.go` |
+| targeted-apply        | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replan                | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| forced-replace        | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| drift                 | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| targeted-destroy      | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| import                | KNOWN DEFECT | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| destroy               | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replace:compress      | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replace:directory     | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replace:name          | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| update:update_trigger | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
 
 ## Data sources
 
@@ -113,9 +113,9 @@ Write a file with only the required arguments and read it back (examples/use-cas
 
 Manage a protected file whose id is the HMAC of its contents, with the key in configuration or in TF_FILE_HMAC_SECRET_KEY, and read it back (examples/use-cases/local_protected).
 
-| Tier   | Uses                            | Status  | Tests                                                                          |
-| ------ | ------------------------------- | ------- | ------------------------------------------------------------------------------ |
-| medium | `file_local`, `data.file_local` | covered | `test/local/protected/basic_test.go`, `test/local/protected/protected_test.go` |
+| Tier   | Uses                            | Status  | Tests                                                                                                                         |
+| ------ | ------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| medium | `file_local`, `data.file_local` | covered | `test/lifecycle/file_local/lifecycle_test.go`, `test/local/protected/basic_test.go`, `test/local/protected/protected_test.go` |
 
 ### `local-directory-basic`
 

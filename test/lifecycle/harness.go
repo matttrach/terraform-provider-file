@@ -148,11 +148,16 @@ func (w *Workspace) ApplyE(args ...string) (string, error) {
 // Destroy runs `terraform destroy`; pass -target arguments for a targeted destroy.
 func (w *Workspace) Destroy(args ...string) string {
 	w.t.Helper()
-	out, err := w.run(append([]string{"destroy", "-auto-approve", "-input=false"}, args...)...)
+	out, err := w.DestroyE(args...)
 	if err != nil {
 		w.t.Fatalf("terraform destroy %v: %v", args, err)
 	}
 	return out
+}
+
+// DestroyE runs `terraform destroy` and returns its output and error.
+func (w *Workspace) DestroyE(args ...string) (string, error) {
+	return w.run(append([]string{"destroy", "-auto-approve", "-input=false"}, args...)...)
 }
 
 // Import runs `terraform import <address> <id>`.
@@ -185,6 +190,13 @@ func (w *Workspace) Plan(args ...string) *terraform.PlanStruct {
 		w.t.Fatalf("parsing plan JSON: %v", err)
 	}
 	return plan
+}
+
+// PlanE runs `terraform plan` and returns its output and error, for steps
+// that expect the plan to fail.
+func (w *Workspace) PlanE(args ...string) (string, error) {
+	_, out, err := w.planExitCode(args...)
+	return out, err
 }
 
 // PlanExitCode runs `terraform plan -detailed-exitcode` and returns

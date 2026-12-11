@@ -220,6 +220,38 @@ func TestLocalResourceRead(t *testing.T) {
 				},
 			},
 			{
+				"Unprotected with content update",
+				LocalResource{client: &c.MemoryFileClient{}},
+				// have
+				getReadRequest(t, map[string]string{
+					"id":              "60cef95046105ff4522c0c1f1aeeeba43d0d729dbcabdd8846c317c98cac60a2",
+					"name":            "read_content.tmp",
+					"directory":       defaultDirectory,
+					"permissions":     defaultPerm,
+					"contents":        "this is an unprotected read test",
+					"protected":       defaultProtected,
+					"hmac_secret_key": defaultHmacSecretKey,
+				}),
+				// want: the id is recalculated with the hard coded key used for unprotected files
+				// printf '%s' "this is a change in contents in the real file" | openssl dgst -sha256 -hmac "$UNPROTECTED_KEY"  #.
+				getReadResponse(t, map[string]string{
+					"id":              "5f083e2e71a762404e4e5fa7d9d1696e28d0752d4d77cb9fc59582a8c3ce666f",
+					"name":            "read_content.tmp",
+					"directory":       defaultDirectory,
+					"permissions":     defaultPerm,
+					"contents":        "this is a change in contents in the real file",
+					"protected":       defaultProtected,
+					"hmac_secret_key": defaultHmacSecretKey,
+				}),
+				// reality
+				map[string]string{
+					"mode":      defaultPerm,
+					"directory": defaultDirectory,
+					"name":      "read_content.tmp",
+					"contents":  "this is a change in contents in the real file",
+				},
+			},
+			{
 				"Protected",
 				LocalResource{client: &c.MemoryFileClient{}},
 				// have
