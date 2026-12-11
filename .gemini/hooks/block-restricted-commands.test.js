@@ -967,10 +967,25 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
     '.git/c*',
     '.agents/orch*/**',
     'id_*',
+    // A leading wildcard reaches dot directories, as the glob tools do
+    '**/constants.mjs',
+    '**/hooks/*.mjs',
+    '*/hooks/*',
+    '**/test-vectors.json',
   ]) {
     assert.strictEqual(globTargetsProtectedPath(pattern), true, pattern);
   }
-  for (const pattern of ['**/*.js', '**/*', '*.json', '.gemini/*/SKILL.md', 'internal/**/*.go', '.gemini/hooks/x.js']) {
+  for (const pattern of [
+    '**/*.js',
+    '**/*',
+    '*.json',
+    '.gemini/*/SKILL.md',
+    'internal/**/*.go',
+    '.gemini/hooks/x.js',
+    '**/*.mjs',
+    '**/config',
+    'e*',
+  ]) {
     assert.strictEqual(globTargetsProtectedPath(pattern), false, pattern);
   }
 });

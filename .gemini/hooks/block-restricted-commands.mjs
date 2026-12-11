@@ -2585,10 +2585,17 @@ export function globTargetsProtectedPath(pattern) {
   for (let i = 1; i < segments.length && !/[*?[{]/.test(segments[i - 1]); i++) {
     suffixes.push(segments.slice(i).join('/'));
   }
+  // matchesGlob has no dot option, so `*` and `**` never match a segment starting with `.`,
+  // while the glob tools match dot directories. Each sample is also tried with the leading dot
+  // removed from its directory segments (not the last one, so `e*` still misses `.env`), which
+  // lets `**/constants.mjs` and `*/hooks/*` reach the hook files.
+  const undot = (p) => p.replace(/(^|\/)\.(?=[^/]*\/)/g, '$1');
+  const names = (suffix, sample, decoy) =>
+    path.posix.matchesGlob(sample, suffix) && !path.posix.matchesGlob(decoy, suffix);
   try {
     return suffixes.some((suffix) =>
       PROTECTED_GLOB_SAMPLES.some(
-        ([sample, decoy]) => path.posix.matchesGlob(sample, suffix) && !path.posix.matchesGlob(decoy, suffix),
+        ([sample, decoy]) => names(suffix, sample, decoy) || names(suffix, undot(sample), undot(decoy)),
       ),
     );
   } catch {

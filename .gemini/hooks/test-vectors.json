@@ -922,6 +922,18 @@
       "tool_input": {
         "file_path": "/home/u/.gemini/oauth_creds.json"
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/constants.mjs"]
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "*/hooks/*"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -1049,6 +1061,12 @@
         "dir_path": "/home/u/repo",
         "pattern": "**/*.go"
       }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/*.mjs"
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
@@ -1123,7 +1141,10 @@
     "bash -x ./script.sh arg",
     "bash -- script.sh",
     "perl -v",
-    "python3 -m pytest"
+    "python3 -m pytest",
+    "deno eval \"console.log(1)\"",
+    "php -r \"echo 1;\"",
+    "git -C .gemini log --oneline"
   ],
   "blockedSearchPayloads": [
     {
