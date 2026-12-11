@@ -536,6 +536,42 @@ function shellCommandStringIndex(tokens, flagIdx) {
 const NON_SHELL_INTERPRETERS = new Set(['node', 'python', 'python2', 'python3', 'ruby', 'perl']);
 
 /**
+ * Maps a versioned interpreter name (`python3.12`, `perl5.34`, `node18`) or `nodejs` to the
+ * name the rules use, so its inline code and stdin are checked like `python3` and `node`.
+ * @param {string} name - A lowercased command base name
+ * @returns {string}
+ */
+export function canonicalInterpreterName(name) {
+  if (NON_SHELL_INTERPRETERS.has(name)) {
+    return name;
+  }
+  if (name === 'nodejs') {
+    return 'node';
+  }
+  const versioned = name.match(/^(python[23]?|perl|ruby|node)\.?\d+(?:\.\d+)*$/);
+  return versioned ? versioned[1] : name;
+}
+
+/**
+ * Returns the words inside awk or sed program text that may name a file: awk string literals
+ * (`print > ".gemini/settings.json"`, `getline < ".env"`) and what follows a sed `w`, `W`, `r`,
+ * or `R` command or `s///w` flag, up to the end of the line. The program is one shell word with
+ * spaces, so the check of each argument as a path does not see these names.
+ * @param {string} baseName - Command base name
+ * @param {string} word - One argument, possibly an option with the program attached (`-e'w f'`)
+ * @returns {string[]}
+ */
+export function programTextFileWords(baseName, word) {
+  if (AWK_BINS.has(baseName)) {
+    return [...word.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+  }
+  if (baseName === 'sed' || baseName === 'gsed') {
+    return [...word.matchAll(/[wWrR][ \t]*([^\n]+)/g)].map((m) => m[1].trim());
+  }
+  return [];
+}
+
+/**
  * Interpreter flags that run something other than stdin (`node --test`, `python3 -m pytest`)
  * or only print information, so an interpreter given one of them and no operand is allowed.
  * Per interpreter, because the same letter differs: `node -v` prints the version, while
@@ -1510,7 +1546,7 @@ function extractExecutables(rawTokens, depth = 0) {
       return executables;
     }
 
-    const baseName = path.basename(token).toLowerCase();
+    const baseName = canonicalInterpreterName(path.basename(token).toLowerCase());
 
     if (baseName.includes('$')) {
       executables.push({ executable: 'rm', baseName: 'rm', args: [] });
@@ -3048,6 +3084,13 @@ function evaluateRules(tool_name, tool_input) {
       }
       const patternOperands = patternOperandIndexes(exec.baseName, exec.args);
       for (const [argIndex, rawArg] of exec.args.entries()) {
+        // awk and sed can write or read a file named inside their program text
+        for (const word of programTextFileWords(exec.baseName, rawArg)) {
+          const canonicalWord = path.posix.normalize(word.replace(/\\/g, '/').toLowerCase());
+          if ([canonicalWord, ...inShellDir(canonicalWord)].some(isPathBlacklisted)) {
+            return 'deny';
+          }
+        }
         if (patternOperands.has(argIndex)) {
           continue;
         }

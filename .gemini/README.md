@@ -106,7 +106,8 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 - A parameter expansion whose default word, or whose value when the variable is empty, names a protected path (`cat ${x:-.env}`, `cat .e${x}nv`), and a variable assigned a protected path (`f=.env`, `export f=.env`, `env f=.env`). System directories in values such as `PATH=/usr/local/bin:$PATH` are allowed.
 - The real command behind the wrappers listed in `SHELL_WRAPPERS` in `.gemini/hooks/constants.mjs` (such as `env`, `sudo`, `xargs`, `timeout`, and shell or script interpreters), and the commands run by `nix develop -c`, `nix shell -c`, `nix-shell --run`, and `direnv exec`, are checked like any other command. Wrapper options are read like getopt reads them, so a value-taking letter inside a cluster (`sudo -Eu root`, `xargs -rn 1`, `env -iS'cmd'`) is found.
 - Shells and script runners the hook cannot read (`csh`, `tcsh`, `mksh`, `yash`, `pwsh`, `expect`, `tclsh`, `wish`), `npx -c`/`npm exec -c`, and wrappers that start a shell reading stdin when no command follows (`sudo -s`, `sudo -i`, `doas -s`, `su` without `-c`, `chroot DIR`, `unshare`).
-- Inline code (`-e`, `-p`, python `-c`) for `node`, `python`, `ruby`, and `perl`.
+- Inline code (`-e`, `-p`, python `-c`) for `node`, `python`, `ruby`, and `perl`, including versioned names such as `python3.12`, `perl5.34`, and `nodejs`.
+- An `awk` or `sed` program that names a protected file: an awk string literal (`print > ".gemini/settings.json"`, `getline < ".env"`) or the file of a sed `w`, `r`, or `s///w` command.
 
 #### Not detected (known gaps)
 

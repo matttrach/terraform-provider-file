@@ -1034,6 +1034,28 @@ test('globTargetsProtectedPath denies a glob that anchors a protected name at it
   }
 });
 
+test('canonicalInterpreterName maps versioned interpreter names', async () => {
+  const { canonicalInterpreterName } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(canonicalInterpreterName('python3.12'), 'python3');
+  assert.strictEqual(canonicalInterpreterName('python2.7'), 'python2');
+  assert.strictEqual(canonicalInterpreterName('python3'), 'python3');
+  assert.strictEqual(canonicalInterpreterName('perl5.34'), 'perl');
+  assert.strictEqual(canonicalInterpreterName('ruby3.2'), 'ruby');
+  assert.strictEqual(canonicalInterpreterName('node18'), 'node');
+  assert.strictEqual(canonicalInterpreterName('nodejs'), 'node');
+  assert.strictEqual(canonicalInterpreterName('python3-config'), 'python3-config');
+  assert.strictEqual(canonicalInterpreterName('go'), 'go');
+});
+
+test('programTextFileWords finds file names in awk and sed programs', async () => {
+  const { programTextFileWords } = await import('./block-restricted-commands.mjs');
+  assert.deepStrictEqual(programTextFileWords('awk', '{getline l < ".env"; print l > "out"}'), ['.env', 'out']);
+  assert.deepStrictEqual(programTextFileWords('sed', 'w .env'), ['.env']);
+  assert.ok(programTextFileWords('sed', 's/x/y/w .env').includes('.env'));
+  assert.ok(programTextFileWords('sed', '1r .env').includes('.env'));
+  assert.deepStrictEqual(programTextFileWords('grep', 'w .env'), []);
+});
+
 test('shortOptionValueIndex reads a short-option cluster like getopt', async () => {
   const { shortOptionValueIndex } = await import('./block-restricted-commands.mjs');
   assert.strictEqual(shortOptionValueIndex('sudo', '-Eu'), 2);

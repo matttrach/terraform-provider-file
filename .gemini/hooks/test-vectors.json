@@ -1439,7 +1439,9 @@
     "echo x | doas -s",
     "echo x | chroot /",
     "echo x | unshare",
-    "echo x | unshare -r"
+    "echo x | unshare -r",
+    "echo x | python3.12",
+    "echo x | nodejs"
   ],
   "stdinInterpreterAllowedCommands": [
     "node --test",
@@ -1651,7 +1653,12 @@
     "perl -0777ne 'system(\"rm -rf x\")' file",
     "ruby -wle 'system(\"rm -rf x\")'",
     "node -pe 'require(\"fs\").rmSync(\"x\")'",
-    "python3 -cprint(1)"
+    "python3 -cprint(1)",
+    "python3.12 -c 'print(1)'",
+    "perl5.34 -e 1",
+    "/usr/bin/perl5.34 -e 1",
+    "nodejs -e 1",
+    "ruby3.2 -e 1"
   ],
   "interpreterOptionAllowedCommands": [
     "ruby -Itest test/foo_test.rb",
@@ -1665,7 +1672,10 @@
     "perl -v",
     "python3 -V",
     "node -c foo.js",
-    "ruby -c foo.rb"
+    "ruby -c foo.rb",
+    "python3.12 script.py",
+    "nodejs app.js",
+    "node18 --version"
   ],
   "shellCommandStringBlockedCommands": [
     "bash -ce 'rm -rf x'",
@@ -1812,7 +1822,13 @@
     "echo hi >&2; rm -rf y",
     "ls 2>&1 & rm -rf z",
     "git 2>&1 config core.fsmonitor \"touch /tmp/pwned\"",
-    "git >| /dev/null config core.fsmonitor \"touch /tmp/pwned\""
+    "git >| /dev/null config core.fsmonitor \"touch /tmp/pwned\"",
+    "awk 'BEGIN{print \"{}\" > \".gemini/settings.json\"}'",
+    "awk '{getline l < \".env\"; print l}' x",
+    "sed -n 'w .gemini/settings.json' f",
+    "sed 's/x/y/w .env' f",
+    "sed -e'w .env' f",
+    "sed '1r .env' f"
   ],
   "outputRedirectAllowedCommands": [
     "git branch --show-current 2>/dev/null",
@@ -1828,6 +1844,10 @@
     "node --version > /tmp/v",
     "node script.js 2>&1 >/tmp/x",
     "git 2>&1 config --list",
-    "git >| /tmp/out.txt status"
+    "git >| /tmp/out.txt status",
+    "awk -F, '{print $2 > \"out.txt\"}' f",
+    "awk 'BEGIN{print \"hello world\"}'",
+    "sed 's/error/warning/g' f",
+    "sed '/^#/d; s/x/y/' f"
   ]
 }
