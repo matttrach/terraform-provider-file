@@ -21,7 +21,7 @@ This document describes all static analysis modes, test suites, formatting tools
 | `gitleaks`      | `gitleaks`               | Scans the working tree (`--no-git`, not history) for hardcoded credentials                                             | No            |
 | `cspell`        | `cspell`                 | Verifies code and documentation spelling against dictionary                                                            | No            |
 
-The `shellcheck` fallback checks tracked and untracked files that git does not ignore, and detects scripts only by their first-line shebang. It approximates, rather than mirrors, a make target's file selection and exclude rules.
+The `shellcheck` fallback checks tracked and untracked files that git does not ignore, and detects scripts only by their first-line shebang. Like the CI lint script, it skips the top-level `.git/`, `.terraform/`, `bin/`, and `node_modules/` directories. It approximates, rather than mirrors, a make target's file selection and exclude rules.
 
 ## Test Suites (`test.js`)
 

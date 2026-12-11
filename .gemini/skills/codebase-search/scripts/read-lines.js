@@ -612,8 +612,6 @@ export function formatReadLinesFooter(result) {
       `... [${result.remainingLines} more lines in the selection. ` +
         `Continue with: --lines ${result.nextLine}:${result.requestedEnd}]`,
     );
-  } else if (result.truncated && !result.cutLine) {
-    notes.push('... [line truncated to fit --max-bytes]');
   }
   return notes;
 }

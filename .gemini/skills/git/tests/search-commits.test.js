@@ -124,6 +124,10 @@ test('git skill - parseSearchArgs', async (t) => {
     assert.throws(() => parseSearchArgs(['--bogus']), /Unknown option: --bogus/);
     assert.throws(() => parseSearchArgs(['-n']), /requires a value/);
     assert.throws(() => parseSearchArgs(['--grep=']), /requires a value/);
+    // An empty separate value or positional would match every commit, or drop the filter silently
+    assert.throws(() => parseSearchArgs(['--grep', '']), /requires a value/);
+    assert.throws(() => parseSearchArgs(['-S', '', '--author', 'x']), /requires a value/);
+    assert.throws(() => parseSearchArgs(['']), /search term must not be empty/);
     assert.throws(() => parseSearchArgs(['-n', '0']), /positive integer/);
     assert.throws(() => parseSearchArgs(['-n', 'ten']), /positive integer/);
   });

@@ -233,8 +233,9 @@ export async function resolvePlaceholders(names, { getRepo = getRepoDetails } = 
  * Converts a `-F key=value` value like `gh api graphql` does: true, false,
  * null, and integers become typed values. A value containing `{owner}`, `{repo}`,
  * or `{branch}` is a string with each placeholder replaced from `placeholders`. Other values
- * starting with `[` or `{` are parsed as JSON (for list and input-object variables).
- * Everything else stays a string.
+ * that are valid JSON arrays or objects are parsed (for list and input-object variables); a
+ * value such as `[WIP] fix` that starts with `[` or `{` but is not valid JSON stays a string,
+ * as `gh api -F` sends it. Everything else stays a string.
  * @param {string} value
  * @param {string} [key] - Field name used in error messages
  * @param {Record<string, string>} [placeholders] - Values for gh placeholders
@@ -269,9 +270,7 @@ export function coerceFieldValue(value, key = 'field', placeholders = {}) {
     try {
       return JSON.parse(value);
     } catch {
-      throw new Error(
-        `Invalid JSON for -F ${key}. Use -f ${key}=... to pass a value that starts with '[' or '{' as a plain string.`,
-      );
+      // Not JSON, so it is a plain string, as gh sends it
     }
   }
   return value;
@@ -482,8 +481,9 @@ Arguments:
 Options:
   -f, --raw-field <key=value>  Add a string variable (repeatable); -f query=... sets the query
   -F, --field <key=value>      Add a typed variable (repeatable): true, false, null, and integers
-                               are converted, values starting with [ or { are parsed as JSON,
-                               anything else is a string; -F query=@file reads the query from a file
+                               are converted, valid JSON arrays and objects are parsed (a value
+                               like '[WIP] fix' that is not valid JSON stays a string), anything
+                               else is a string; -F query=@file reads the query from a file
                                Use key[]=value to build a list. As with gh, a value of {owner},
                                {repo}, or {branch} is filled in from the current repository
       --query-file <path>      Read the query from a file inside the repository (.aiexclude applies);

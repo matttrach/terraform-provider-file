@@ -14,6 +14,7 @@ import {
   sys,
   wrapGraphqlWithFallback,
   hasPartialData,
+  isGraphqlMutation,
 } from '../scripts/auth.js';
 import { downloadLogs, parseDownloadArgs, resolveDownloadTarget, safeJobFileName } from '../scripts/download_logs.js';
 import { findFailedRuns, parseRunArgs } from '../scripts/find_failed_runs.js';
@@ -21,7 +22,7 @@ import { getFailedLog, parseFailedLogArgs } from '../scripts/get_failed_log.js';
 import { listRuns } from '../scripts/list_runs.js';
 import { parseSearchArgs, searchLogs } from '../scripts/search_logs.js';
 import { summarizeJob } from '../scripts/view_run.js';
-import { isFailedJob, parsePositiveInt, parseRunId, viewRunHint } from '../scripts/utils.js';
+import { isFailedJob, parsePositiveInt, parseRunId, scriptPath, viewRunHint } from '../scripts/utils.js';
 
 /**
  * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
@@ -2261,6 +2262,10 @@ test('github-ci skill - view_run', async (t) => {
     assert.match(text, /search_logs\.js <dir> <pattern>/);
     assert.doesNotMatch(text, /grep\.js|read-lines\.js/);
     assert.match(text, /download_logs\.js/);
+    // Both commands are runnable from the current directory, not bare script names
+    assert.ok(text.includes(`node ${scriptPath('download_logs.js')} 99`), text);
+    assert.ok(text.includes(`node ${scriptPath('search_logs.js')} <dir> <pattern>`), text);
+    assert.match(text, /node \S+\/scripts\/download_logs\.js/);
     assert.strictEqual(toJsonResult(result).logs[0].omitted, 3);
     // The download hint names the run and, when given, the repository it came from
     assert.match(formatViewRun(result, { limit: 2, repoSpec: 'other/repo' }), /download_logs\.js \d+ -R other\/repo /);
@@ -2365,8 +2370,13 @@ test('every script entrypoint runs through async main().catch', async () => {
 test('run listing hints name the repository so copied commands target it', async () => {
   assert.strictEqual(
     viewRunHint('rancher', 'terraform-provider-rancher2', '--log'),
-    '\nDetails: node view_run.js <run_id> -R rancher/terraform-provider-rancher2  (add --log)',
+    `\nDetails: node ${scriptPath('view_run.js')} <run_id> -R rancher/terraform-provider-rancher2  (add --log)`,
   );
+  // The hint names the script by a path that works from the current directory, not a bare name
+  const scriptsDir = path.dirname(new URL('../scripts/view_run.js', import.meta.url).pathname);
+  assert.strictEqual(scriptPath('view_run.js'), path.relative(process.cwd(), path.join(scriptsDir, 'view_run.js')));
+  assert.notStrictEqual(process.cwd(), scriptsDir, 'run the tests from the repository root');
+  assert.match(viewRunHint('o', 'r', '--log'), /node \S+\/scripts\/view_run\.js <run_id>/);
   const fsp = await import('node:fs/promises');
   for (const name of ['list_runs.js', 'find_failed_runs.js']) {
     const src = await fsp.readFile(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
@@ -2415,10 +2425,10 @@ test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
 });
 
-test('wrapGraphqlWithFallback does not retry a response that carries partial data', async () => {
+test('wrapGraphqlWithFallback does not retry a mutation response that carries partial data', async () => {
   const forbidden = (data) =>
     Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
-  const run = async (error) => {
+  const run = async (error, query = 'mutation { x }') => {
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -2428,7 +2438,7 @@ test('wrapGraphqlWithFallback does not retry a response that carries partial dat
       return { ok: true };
     };
     const wrapped = wrapGraphqlWithFallback(fn, () => true);
-    const outcome = await wrapped('mutation { x }').then(
+    const outcome = await wrapped(query).then(
       (value) => ({ value }),
       (err) => ({ err }),
     );
@@ -2448,6 +2458,21 @@ test('wrapGraphqlWithFallback does not retry a response that carries partial dat
   assert.strictEqual(hasPartialData({ data: { a: null } }), false);
   assert.strictEqual(hasPartialData({ data: 'text' }), false);
   assert.strictEqual(hasPartialData(undefined), false);
+  // A read-only query with partial data is retried: the other token may read the failed fields
+  for (const query of ['query { viewer { login } }', { query: '{ repository { id } }' }]) {
+    const readOnly = await run(forbidden({ viewer: { login: 'me' }, other: null }), query);
+    assert.strictEqual(readOnly.calls, 2);
+    assert.deepStrictEqual(readOnly.value, { ok: true });
+  }
+  // A mutation passed as request options, or a request whose document is unknown, is not retried
+  for (const query of [{ query: 'mutation { addComment { id } }' }, undefined, {}]) {
+    const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
+    assert.strictEqual(unknown.calls, 1);
+  }
+  assert.strictEqual(isGraphqlMutation('query { a }'), false);
+  assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
+  assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);
+  assert.strictEqual(isGraphqlMutation(undefined), true);
 });
 
 test('summarizeJob reports which run attempt a job belongs to', () => {

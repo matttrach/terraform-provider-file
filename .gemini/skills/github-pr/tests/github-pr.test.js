@@ -20,6 +20,7 @@ import {
   sys,
   wrapGraphqlWithFallback,
   hasPartialData,
+  isGraphqlMutation,
 } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
 import { findPR, formatPR, listPRFiles, parseFindArgs, runCli, summarizePR } from '../scripts/find_pr.js';
@@ -4117,10 +4118,10 @@ test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(console.error.mock, undefined, 'console.error is still mocked');
 });
 
-test('wrapGraphqlWithFallback does not retry a response that carries partial data', async () => {
+test('wrapGraphqlWithFallback does not retry a mutation response that carries partial data', async () => {
   const forbidden = (data) =>
     Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
-  const run = async (error) => {
+  const run = async (error, query = 'mutation { x }') => {
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -4130,7 +4131,7 @@ test('wrapGraphqlWithFallback does not retry a response that carries partial dat
       return { ok: true };
     };
     const wrapped = wrapGraphqlWithFallback(fn, () => true);
-    const outcome = await wrapped('mutation { x }').then(
+    const outcome = await wrapped(query).then(
       (value) => ({ value }),
       (err) => ({ err }),
     );
@@ -4150,4 +4151,19 @@ test('wrapGraphqlWithFallback does not retry a response that carries partial dat
   assert.strictEqual(hasPartialData({ data: { a: null } }), false);
   assert.strictEqual(hasPartialData({ data: 'text' }), false);
   assert.strictEqual(hasPartialData(undefined), false);
+  // A read-only query with partial data is retried: the other token may read the failed fields
+  for (const query of ['query { viewer { login } }', { query: '{ repository { id } }' }]) {
+    const readOnly = await run(forbidden({ viewer: { login: 'me' }, other: null }), query);
+    assert.strictEqual(readOnly.calls, 2);
+    assert.deepStrictEqual(readOnly.value, { ok: true });
+  }
+  // A mutation passed as request options, or a request whose document is unknown, is not retried
+  for (const query of [{ query: 'mutation { addComment { id } }' }, undefined, {}]) {
+    const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
+    assert.strictEqual(unknown.calls, 1);
+  }
+  assert.strictEqual(isGraphqlMutation('query { a }'), false);
+  assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
+  assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);
+  assert.strictEqual(isGraphqlMutation(undefined), true);
 });

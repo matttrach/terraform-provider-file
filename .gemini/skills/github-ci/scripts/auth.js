@@ -69,8 +69,20 @@ export function hasPartialData(error) {
 }
 
 /**
+ * Reports whether a GraphQL request may be a mutation. The check is conservative: any
+ * `mutation` word in the document, or a request whose document cannot be read (for example one
+ * supplied through `.defaults()`), counts as a mutation.
+ * @param {string|{query?: string}} query - Query string or Octokit request options
+ * @returns {boolean}
+ */
+export function isGraphqlMutation(query) {
+  const text = typeof query === 'string' ? query : typeof query?.query === 'string' ? query.query : null;
+  return text === null || /\bmutation\b/.test(text);
+}
+
+/**
  * Wraps an Octokit `graphql` function so a failed call is retried once when
- * `shouldRetry(error)` returns true and the response carried no partial data. Clients derived through `.defaults()` are
+ * `shouldRetry(error)` returns true, unless it is a mutation whose response carried partial data. Clients derived through `.defaults()` are
  * wrapped as well, so they keep the same fallback instead of bypassing it.
  * Other helpers (for example `paginate` and `endpoint`) are copied over.
  * @param {Function} graphqlFn - Octokit graphql function
@@ -82,9 +94,10 @@ export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
     try {
       return await graphqlFn(query, parameters);
     } catch (error) {
-      // A response that carries data partly succeeded (a mutation may have been applied), so it
-      // is not retried: running it again could apply the mutation twice.
-      if (!hasPartialData(error) && shouldRetry(error)) {
+      // A mutation whose response carries data partly succeeded, so it is not retried: running
+      // it again could apply the mutation twice. A read-only query is safe to retry, and the
+      // other token may be able to read the fields that failed.
+      if (!(isGraphqlMutation(query) && hasPartialData(error)) && shouldRetry(error)) {
         return await graphqlFn(query, parameters);
       }
       throw error;

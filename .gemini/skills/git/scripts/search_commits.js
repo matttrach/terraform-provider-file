@@ -525,7 +525,8 @@ function readValue(args, i, flag, inline) {
     }
     return { value: inline, next: i };
   }
-  if (i + 1 >= args.length) {
+  // An empty value would match every commit (or be dropped silently), so it is an error too
+  if (i + 1 >= args.length || !args[i + 1]) {
     throw new Error(`Flag '${flag}' requires a value.`);
   }
   return { value: args[i + 1], next: i + 1 };
@@ -635,6 +636,9 @@ export function parseSearchArgs(args = []) {
 
     if (arg.startsWith('-') && arg !== '-') {
       throw new Error(`Unknown option: ${arg}`);
+    }
+    if (!arg) {
+      throw new Error('A search term must not be empty.');
     }
     options.grep.push(arg);
   }

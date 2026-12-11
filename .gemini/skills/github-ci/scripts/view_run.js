@@ -8,6 +8,7 @@ import {
   requireEqualsValue,
   requireOptionValue,
   requirePositiveInt,
+  scriptPath,
   summarizeRun,
 } from './utils.js';
 
@@ -551,7 +552,7 @@ export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT, repoSpe
     out.push(
       '',
       `Output capped at ${limit} lines per job. Raise -n, narrow with --job/--failed/--grep, or run`,
-      `download_logs.js ${result.run?.id ?? '<run_id>'}${repoSpec ? ` -R ${repoSpec}` : ''} and search the printed directory with search_logs.js <dir> <pattern>.`,
+      `node ${scriptPath('download_logs.js')} ${result.run?.id ?? '<run_id>'}${repoSpec ? ` -R ${repoSpec}` : ''} and search the printed directory with node ${scriptPath('search_logs.js')} <dir> <pattern>.`,
     );
   }
   return out.join('\n');

@@ -1283,7 +1283,14 @@
     "echo x\r# ; rm -rf /tmp/zz",
     "echo x # ; rm -rf /tmp/zz",
     "echo $$'\\' ; rm -rf /tmp/zz ; echo '\\'",
-    "cat <<EOF\nx\nrm -rf y"
+    "cat <<EOF\nx\nrm -rf y",
+    "cat <<'a\\b'\na\\b\nrm -rf x\nab",
+    "cat <<\"a'b\"\na'b\nrm -rf x\nab",
+    "cat <<\"a\\qb\"\na\\qb\nrm -rf x\nEOF",
+    "cat <<EOF\nEO\\\nF\nrm -rf x\nEOF",
+    "cat <<-EOF\n\tEO\\\nF\nrm -rf x\nEOF",
+    "cat <<-EOF\n\t\\\n\tEOF\nrm -rf x\nEOF",
+    "cat <<'EOF'\nfoo \\\nEOF\nrm -rf x"
   ],
   "shellCommentAllowedCommands": [
     "# we're on main\ngit status",
@@ -1304,7 +1311,10 @@
     "echo $$",
     "echo $$$'a\\tb'",
     "echo a$'b'$'c'",
-    "cat <<EOF"
+    "cat <<EOF",
+    "cat <<EOF\nfoo \\\nEOF\nrm -rf x\nEOF",
+    "cat <<-EOF\n\tEO\\\n\tF\nrm -rf x\nEOF",
+    "cat <<\\EOF\nEO\\\nF\nrm -rf x\nEOF"
   ],
   "outputRedirectBlockedCommands": [
     "echo 'rm -rf x' | bash 2>&1",

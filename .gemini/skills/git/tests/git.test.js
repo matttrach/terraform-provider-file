@@ -57,7 +57,7 @@ import {
   stageFiles,
 } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
-import { parseUnstageArgs, unstageFiles } from '../scripts/unstage-files.js';
+import { headExists, parseUnstageArgs, unstageFiles } from '../scripts/unstage-files.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -808,6 +808,62 @@ test('git skill - unstageFiles unit tests', async (t) => {
     const unstaged = await unstageFiles({ git: mockGit, all: true });
     assert.deepStrictEqual(unstaged, ['unborn_file.js']);
     assert.deepStrictEqual(capturedReset, ['HEAD', '--']);
+  });
+
+  await t.test('reports a failed reset instead of git rm --cached when HEAD exists', async () => {
+    const calls = [];
+    const mockGit = {
+      raw: async (args) => {
+        calls.push(args);
+        if (args.includes('reset')) {
+          throw new Error("fatal: Unable to create '.git/index.lock': File exists.");
+        }
+        if (args[0] === 'rev-parse') {
+          return 'a'.repeat(40) + '\n';
+        }
+        if (args.includes('diff')) {
+          return 'main.go\n';
+        }
+        return '';
+      },
+      reset: async () => {
+        throw new Error("fatal: Unable to create '.git/index.lock': File exists.");
+      },
+    };
+    await assert.rejects(unstageFiles({ git: mockGit, files: ['main.go'] }), /index\.lock/);
+    await assert.rejects(unstageFiles({ git: mockGit, all: true }), /index\.lock/);
+    // rm --cached would stage the deletion of the tracked file
+    assert.ok(!calls.some((args) => args.includes('rm')));
+  });
+
+  await t.test('unstages files on an unborn branch and keeps a tracked file when reset fails', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'unstage-unborn-'));
+    try {
+      const run = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+      run('init', '-q');
+      await fs.writeFile(path.join(dir, 'a.txt'), 'a\n');
+      await fs.writeFile(path.join(dir, 'b.txt'), 'b\n');
+      run('add', 'a.txt', 'b.txt');
+      assert.strictEqual(await headExists(simpleGit(dir)), false);
+      await unstageFiles({ git: simpleGit(dir), files: ['a.txt'] });
+      assert.strictEqual(run('diff', '--cached', '--name-only').trim(), 'b.txt');
+      await unstageFiles({ git: simpleGit(dir), all: true });
+      assert.strictEqual(run('ls-files').trim(), '');
+
+      run('add', 'a.txt');
+      run('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--no-gpg-sign', '-m', 'init');
+      assert.strictEqual(await headExists(simpleGit(dir)), true);
+      await fs.writeFile(path.join(dir, 'a.txt'), 'changed\n');
+      run('add', 'a.txt');
+      // A held index lock makes the reset fail; the tracked file must stay in the index
+      await fs.writeFile(path.join(dir, '.git', 'index.lock'), '');
+      await assert.rejects(unstageFiles({ git: simpleGit(dir), files: ['a.txt'] }), /index\.lock/);
+      await assert.rejects(unstageFiles({ git: simpleGit(dir), all: true }), /index\.lock/);
+      await fs.rm(path.join(dir, '.git', 'index.lock'));
+      assert.strictEqual(run('ls-files').trim(), 'a.txt');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

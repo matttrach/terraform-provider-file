@@ -4,7 +4,24 @@ import { decodeGitPath } from './git-path.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
- * Unstages files from the git index safely.
+ * Reports whether HEAD names a commit. It does not on an unborn branch (a repository with no
+ * commits yet), where `git reset HEAD` cannot work.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<boolean>}
+ */
+export async function headExists(git) {
+  try {
+    const out = await git.raw(['rev-parse', '--verify', '-q', 'HEAD']);
+    return Boolean(String(out ?? '').trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Unstages files from the git index safely. `git rm --cached` is used only on an unborn
+ * branch: anywhere else it would stage the deletion of tracked files, so a failed reset (an
+ * index.lock, for example) is reported instead.
  * @param {object} params
  * @param {import('simple-git').SimpleGit} [params.git]
  * @param {Array<string>} [params.files]
@@ -42,7 +59,10 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
 
     try {
       await git.reset(['HEAD', '--']);
-    } catch {
+    } catch (err) {
+      if (await headExists(git)) {
+        throw err;
+      }
       await git.raw(['rm', '--cached', '-r', '.']);
     }
     return stagedFiles;
@@ -55,7 +75,10 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
   // Paths are file names, not pathspecs, as in stage-files.js: '*.go' must not unstage every Go file
   try {
     await git.raw(['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...files]);
-  } catch {
+  } catch (err) {
+    if (await headExists(git)) {
+      throw err;
+    }
     await git.raw(['--literal-pathspecs', 'rm', '--cached', '-q', '--', ...files]);
   }
   return files;

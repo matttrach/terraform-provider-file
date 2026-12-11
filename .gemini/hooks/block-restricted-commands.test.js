@@ -786,6 +786,19 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
     ["echo $$$'a\\tb'", "echo $$'a\tb'"],
     // A CRLF here-document's delimiter includes the \r, as in bash
     ['cat <<EOF\r\nx\r\nEOF\r\nls', 'cat <<< EOF\r\n\nls'],
+    // Quote removal on the delimiter follows bash: single quotes keep backslashes and double quotes,
+    // double quotes keep a backslash before most characters and keep single quotes
+    ["cat <<'a\\b'\na\\b\nls", "cat <<< 'a\\b'\n\nls"],
+    ['cat <<"a\'b"\na\'b\nls', 'cat <<< "a\'b"\n\nls'],
+    ['cat <<"a\\qb"\na\\qb\nls', 'cat <<< "a\\qb"\n\nls'],
+    ['cat <<"a\\"b"\na"b\nls', 'cat <<< "a\\"b"\n\nls'],
+    // An unquoted body joins backslash-newline lines before comparing them with the delimiter
+    ['cat <<EOF\nEO\\\nF\nls', 'cat <<< EOF\n\nls'],
+    ['cat <<-EOF\n\tEO\\\nF\nls', 'cat <<< EOF\n\nls'],
+    ['cat <<-EOF\n\t\\\n\tEOF\nls', 'cat <<< EOF\n\nls'],
+    // ...but not a quoted one, and an escaped backslash does not continue the line
+    ["cat <<'EOF'\nx \\\nEOF\nls", "cat <<< 'EOF'\n\nls"],
+    ['cat <<EOF\nx \\\\\nEOF\nls', 'cat <<< EOF\n\nls'],
   ];
   for (const [input, expected] of cases) {
     const normalized = normalizeShellSource(input);
@@ -798,6 +811,10 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
     "echo $'a",
     'cat <<',
     'cat <<EOF\n$(rm x)\nEOF',
+    // A line continuation inside the delimiter word is refused rather than modelled
+    'cat <<"EO\\\nF"\nx\nEOF',
+    // A continued line that joins into the delimiter's text plus more is not the delimiter
+    'cat <<EOF\nEOF\\\nls\n',
     'cat <<EOF\n`rm x`\nEOF',
     // Here-documents whose end bash may find somewhere this scan does not
     'cat <<EOF\nx\nls',
@@ -808,6 +825,10 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
     'cat <<`x`\nx\n`x`',
   ]) {
     assert.throws(() => normalizeShellSource(input), undefined, input);
+  }
+  // The delimiter-continuation refusal names its reason rather than failing later on a missing end
+  for (const input of ['cat <<"EO\\\nF"\nx\nEOF\nls', 'cat <<EO\\\nF\nx\nEOF\nls', "cat <<'EO\\\nF'\nx\nEOF\nls"]) {
+    assert.throws(() => normalizeShellSource(input), /delimiter with a line continuation/, input);
   }
   assert.doesNotThrow(() => normalizeShellSource("cat <<'EOF'\n$(rm x)\nEOF"));
   assert.doesNotThrow(() => normalizeShellSource('cat <<EOF\n\\$(rm x)\nEOF'));
@@ -850,5 +871,26 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
   }
   for (const pattern of ['**/*.js', '**/*', '*.json', '.gemini/*/SKILL.md', 'internal/**/*.go', '.gemini/hooks/x.js']) {
     assert.strictEqual(globTargetsProtectedPath(pattern), false, pattern);
+  }
+});
+
+test('heredocDelimiter applies bash quote removal', async () => {
+  const { heredocDelimiter } = await import('./block-restricted-commands.mjs');
+  const cases = [
+    ['EOF', 'EOF'],
+    ["'EOF'", 'EOF'],
+    ['\\EOF', 'EOF'],
+    ['E\\OF', 'EOF'],
+    ["'a\\b'", 'a\\b'],
+    ["'a\"b'", 'a"b'],
+    ['"a\'b"', "a'b"],
+    ['"a\\b"', 'a\\b'],
+    ['"a\\\\b"', 'a\\b'],
+    ['"a\\"b"', 'a"b'],
+    ['"a\\$b"', 'a$b'],
+    ['x"y"\'z\'', 'xyz'],
+  ];
+  for (const [word, expected] of cases) {
+    assert.strictEqual(heredocDelimiter(word), expected, word);
   }
 });

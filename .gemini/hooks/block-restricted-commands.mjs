@@ -876,6 +876,9 @@ export function normalizeShellSource(src) {
         if (quote) {
           if (c === quote) {
             quote = '';
+          } else if (quote === '"' && c === '\\') {
+            // Inside double quotes a backslash still escapes the next character (\" does not close)
+            j++;
           }
         } else if (c === "'" || c === '"') {
           quote = c;
@@ -893,7 +896,10 @@ export function normalizeShellSource(src) {
         // Bash removes $'…'/$"…" quoting from the delimiter; rather than mirror that, refuse it
         throw new UnanalyzableShellError('Here-document delimiter with an expansion');
       }
-      const delimiter = word.replace(/\\(.)|['"]/gs, '$1');
+      if (word.includes('\\\n')) {
+        throw new UnanalyzableShellError('Here-document delimiter with a line continuation');
+      }
+      const delimiter = heredocDelimiter(word);
       pending.push({ delimiter, stripTabs, expands: !/['"\\]/.test(word) });
       out += `<<< ${word}`;
       i = j - 1;
@@ -908,11 +914,25 @@ export function normalizeShellSource(src) {
         let body = '';
         let closed = false;
         while (lineStart < src.length) {
-          const newline = src.indexOf('\n', lineStart);
-          const lineEnd = newline === -1 ? src.length : newline;
-          const line = src.slice(lineStart, lineEnd);
-          lineStart = lineEnd + 1;
-          if ((doc.stripTabs ? line.replace(/^\t+/, '') : line) === doc.delimiter) {
+          let line = '';
+          // In a body with an unquoted delimiter, bash joins a line ending in an unescaped
+          // backslash with the next one before comparing it with the delimiter.
+          for (;;) {
+            const newline = src.indexOf('\n', lineStart);
+            const lineEnd = newline === -1 ? src.length : newline;
+            let part = src.slice(lineStart, lineEnd);
+            lineStart = lineEnd + 1;
+            // <<- strips leading tabs while the joined line is still empty, as bash does
+            if (doc.stripTabs && !line) {
+              part = part.replace(/^\t+/, '');
+            }
+            const continues = doc.expands && newline !== -1 && /(?:^|[^\\])(?:\\\\)*\\$/.test(part);
+            line += continues ? part.slice(0, -1) : part;
+            if (!continues) {
+              break;
+            }
+          }
+          if (line === doc.delimiter) {
             closed = true;
             break;
           }
@@ -1050,6 +1070,43 @@ function splitStatements(rawCmdStr) {
   }
 
   return statements;
+}
+
+/**
+ * Applies bash's quote removal to a here-document delimiter word: quotes are dropped, an unquoted
+ * backslash keeps the next character, and inside double quotes a backslash is dropped only before
+ * `\`, `"`, `$`, a backtick, or a newline. Inside single quotes everything is literal.
+ * @param {string} word - Delimiter word as written
+ * @returns {string}
+ */
+export function heredocDelimiter(word) {
+  let out = '';
+  let quote = '';
+  for (let k = 0; k < word.length; k++) {
+    const c = word[k];
+    if (quote === "'") {
+      if (c === "'") {
+        quote = '';
+      } else {
+        out += c;
+      }
+    } else if (quote === '"') {
+      if (c === '"') {
+        quote = '';
+      } else if (c === '\\' && /[\\"$`\n]/.test(word[k + 1] ?? '')) {
+        out += word[++k];
+      } else {
+        out += c;
+      }
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === '\\') {
+      out += word[++k] ?? '';
+    } else {
+      out += c;
+    }
+  }
+  return out;
 }
 
 /**

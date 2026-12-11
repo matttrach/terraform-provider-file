@@ -1110,9 +1110,13 @@ export function extractCompletedSuggestionIds(agentOutput = '', remainingSuggest
 const DECLINED_SUGGESTION_TAG =
   /<declined_suggestion\b[^>]*\bid=["']?(\d+)["']?[^>]*>([\s\S]*?)<\/declined_suggestion>/gi;
 
+/** Placeholder reason shown in the implementer prompt; a decline that copies it is ignored. */
+export const DECLINE_REASON_PLACEHOLDER = 'Why no change is needed...';
+
 /**
  * Extracts the suggestions the implementer declined, each with its stated reason. A decline
- * needs a non-empty reason and an ID that is still pending; anything else is ignored.
+ * needs a non-empty reason that is not the prompt's placeholder text and an ID that is still
+ * pending; anything else is ignored.
  *
  * @param {string} [agentOutput='']
  * @param {Array<{id: number}>} [remainingSuggestions=[]]
@@ -1126,7 +1130,9 @@ export function extractDeclinedSuggestions(agentOutput = '', remainingSuggestion
   for (const match of agentOutput.matchAll(DECLINED_SUGGESTION_TAG)) {
     const id = parseInt(match[1], 10);
     const reason = match[2].replace(/\s+/g, ' ').trim();
-    if (reason && !declined.has(id) && remainingSuggestions.some((s) => s.id === id)) {
+    const isPlaceholder =
+      reason.replace(/[.\s]+$/, '').toLowerCase() === DECLINE_REASON_PLACEHOLDER.replace(/[.\s]+$/, '').toLowerCase();
+    if (reason && !isPlaceholder && !declined.has(id) && remainingSuggestions.some((s) => s.id === id)) {
       declined.set(id, reason);
     }
   }
@@ -1249,8 +1255,8 @@ Instructions & Constraints:
 ${validationClause}
 - When finished, include a tag indicating WHICH suggestions were implemented (comma-separated if multiple):
   <completed_suggestion id="${remainingSuggestions[0]?.id || 1}">Brief summary of the fixes...</completed_suggestion>
-- A completed suggestion must change the code; a claim with no code change stays pending. If a suggestion is already satisfied, does not apply, or would make the code worse, do NOT make a placeholder edit. Decline it instead, one tag per suggestion, with the specific reason:
-  <declined_suggestion id="${remainingSuggestions[0]?.id || 1}">Why no change is needed...</declined_suggestion>
+- A completed suggestion must change the code; a claim with no code change stays pending. If a suggestion is already satisfied, does not apply, or would make the code worse, do NOT make a placeholder edit. Decline it instead, one tag per suggestion, where N is the suggestion's ID, with the specific reason:
+  <declined_suggestion id="N">${DECLINE_REASON_PLACEHOLDER}</declined_suggestion>
 ${skillsContext ? `\n${skillsContext}\n` : ''}
 <active_plan>
 ${plan}
@@ -2110,16 +2116,6 @@ export async function runImplementationRalphLoop(options = {}) {
     const attemptedIds = extractCompletedSuggestionIds(stripDeclinedSuggestions(agentOutput), remaining, logger).filter(
       (id) => !declinedIds.has(id),
     );
-    // A decline needs no repository change, so it does not wait for validation.
-    for (const { id, reason } of declinedNow) {
-      const idx = remaining.findIndex((s) => s.id === id);
-      const [removed] = remaining.splice(idx, 1);
-      declined.push({ id, severity: removed.severity, text: removed.text, reason });
-      logger(
-        `🚫 [Inner Loop] Implementer declined suggestion #${id} [${removed.severity}]: ${reason} (${remaining.length} remaining)`,
-      );
-    }
-
     // Capture state after implementer execution
     const stateAfter = await captureFn({
       repoRoot: root,
@@ -2192,14 +2188,33 @@ export async function runImplementationRalphLoop(options = {}) {
         logger(
           `⚠️ [Inner Loop] Implementer emitted no completion ID and made no code changes. Suggestion #${currentSuggestion.id} remains unaddressed.`,
         );
-      } else {
-        // A decline-only attempt is settled; its changes must not count as evidence for a later claim.
-        acceptedBaseline = stateAfter;
       }
     } else {
       logger(
         `⚠️ [Inner Loop] Validation failed for suggestion ID(s) ${attemptedIds.join(', ')}. Retrying with automated backpressure...`,
       );
+    }
+
+    // A decline needs no repository change, so it settles only when no code change since the
+    // last accepted suggestion is left over. Otherwise those edits (from this attempt or an
+    // earlier failed one) would be staged and committed under a "declined" label, so the
+    // suggestion stays pending until a claim accounts for the edits.
+    if (declinedNow.length > 0) {
+      const unacceptedChange = hasCodeChange(detectFn(acceptedBaseline, stateAfter));
+      if (unacceptedChange) {
+        logger(
+          `⚠️ [Inner Loop] Implementer declined suggestion ID(s) ${declinedNow.map((d) => d.id).join(', ')}, but code changes since the last accepted suggestion are not accounted for. Keeping them pending.`,
+        );
+      } else {
+        for (const { id, reason } of declinedNow) {
+          const idx = remaining.findIndex((s) => s.id === id);
+          const [removed] = remaining.splice(idx, 1);
+          declined.push({ id, severity: removed.severity, text: removed.text, reason });
+          logger(
+            `🚫 [Inner Loop] Implementer declined suggestion #${id} [${removed.severity}]: ${reason} (${remaining.length} remaining)`,
+          );
+        }
+      }
     }
   }
 

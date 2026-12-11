@@ -1896,12 +1896,17 @@ test('listShellScripts includes shebang scripts without a shell extension', asyn
       'a.sh': 'echo a\n',
       '.envrc': '#!/usr/bin/env bash\nexport A=1\n',
       'bin/tool': '#!/bin/sh -e\necho\n',
-      'bin/env-split': '#!/usr/bin/env -S bash -e\necho\n',
+      'scripts/env-split': '#!/usr/bin/env -S bash -e\necho\n',
       'run.py': '#!/usr/bin/env python3\n',
       'README.md': '#!/bin/sh\n',
       'x.js': '#!/bin/sh\n',
       'shell-like': '#!/bin/shell\n',
       'late-shebang': 'text\n#!/bin/sh\n',
+      'tools/tool': '#!/bin/sh -e\necho\n',
+      // CI skips these top-level directories
+      '.terraform/modules/x.sh': 'echo x\n',
+      'node_modules/pkg/run.sh': 'echo x\n',
+      'bin/build.sh': 'echo x\n',
     };
     for (const [name, body] of Object.entries(files)) {
       await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
@@ -1910,7 +1915,7 @@ test('listShellScripts includes shebang scripts without a shell extension', asyn
     const listed = [...Object.keys(files), 'deleted.sh', 'deleted-tool'];
     const runner = async () => ({ success: true, code: 0, stdout: listed.join('\0') + '\0', stderr: '' });
     const { files: found } = await listShellScripts(runner, dir);
-    assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'bin/env-split', 'bin/tool']);
+    assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'scripts/env-split', 'tools/tool']);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

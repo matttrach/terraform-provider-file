@@ -430,6 +430,19 @@ if (isMainModule(import.meta.url)) {
   printHelp();
 }
 
+const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Returns the path of a script in this skill relative to the current directory, so a printed
+ * hint can be run as-is from wherever the agent ran the current script (usually the repository
+ * root, where a bare `view_run.js` does not exist).
+ * @param {string} name - Script file name, e.g. 'view_run.js'
+ * @returns {string}
+ */
+export function scriptPath(name) {
+  return path.relative(process.cwd(), path.join(SCRIPTS_DIR, name)) || name;
+}
+
 /**
  * Builds the "next step" hint printed after a run listing. It always names the repository, so a
  * copied command keeps working when the listing came from -R or GH_REPO rather than the remote.
@@ -439,5 +452,5 @@ if (isMainModule(import.meta.url)) {
  * @returns {string}
  */
 export function viewRunHint(owner, repo, extras) {
-  return `\nDetails: node view_run.js <run_id> -R ${owner}/${repo}  (add ${extras})`;
+  return `\nDetails: node ${scriptPath('view_run.js')} <run_id> -R ${owner}/${repo}  (add ${extras})`;
 }

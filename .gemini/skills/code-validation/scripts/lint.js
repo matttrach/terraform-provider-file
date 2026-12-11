@@ -298,6 +298,9 @@ const SHELL_SHEBANG = /^#!\s*.*(?:\/bash|\/sh|\sbash|\ssh)(?:\s|$)/;
 /** Files the CI lint script never treats as shell scripts, whatever their first line. */
 const NOT_SHELL_EXTENSIONS = new Set(['.md', '.js', '.mjs']);
 
+/** Top-level directories the CI lint script skips (`^\./(\.git|\.terraform|bin|node_modules)/`). */
+const CI_EXCLUDED_DIRS = ['.git/', '.terraform/', 'bin/', 'node_modules/'];
+
 /**
  * Reads up to the first 256 bytes of a file and reports whether it starts with a sh/bash shebang.
  * @param {string} file
@@ -390,7 +393,8 @@ export function explainMissingTool(result, stdio) {
 /**
  * Lists the shell scripts that exist in the working tree and that git tracks or does not ignore,
  * sorted by path: files ending in .sh/.bash, plus other files (except .md/.js/.mjs) whose first line
- * is a sh/bash shebang.
+ * is a sh/bash shebang. Like CI, files under the top-level `.git/`, `.terraform/`, `bin/`, and
+ * `node_modules/` directories are skipped.
  * @param {Function} commandRunner
  * @param {string} workingDir
  * @returns {Promise<{files?: Array<string>, result?: object}>} `result` is set when git failed
@@ -407,6 +411,9 @@ export async function listShellScripts(commandRunner, workingDir) {
   const files = [];
   // Unmerged paths are listed once per conflict stage; check each file once.
   for (const file of new Set((res.stdout || '').split('\0').filter(Boolean))) {
+    if (CI_EXCLUDED_DIRS.some((dir) => file.startsWith(dir))) {
+      continue;
+    }
     const full = path.join(workingDir, file);
     const ext = path.extname(file);
     const byExtension = SHELL_SCRIPT_PATHSPECS.some((spec) => spec === `*${ext}`);
@@ -431,7 +438,7 @@ export async function listShellScripts(commandRunner, workingDir) {
  */
 async function runShellcheckDirect(commandRunner, workingDir, stdio) {
   const note = warnFallback(
-    `make target 'lint-shellcheck' not found; running shellcheck directly on ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts that git does not ignore.`,
+    `make target 'lint-shellcheck' not found; running shellcheck directly on ${SHELL_SCRIPT_PATHSPECS.join(', ')} files and sh/bash shebang scripts that git does not ignore (an approximation of the CI file selection: only a first-line shebang counts).`,
     stdio,
   );
   const { files, result } = await listShellScripts(commandRunner, workingDir);

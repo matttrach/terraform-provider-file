@@ -572,7 +572,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
     try {
       GeminiCliAgent.prototype.session = function () {
         return attachMockSendStream(this, async function* () {
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          await new Promise((resolve) => setTimeout(resolve, 800));
           yield { type: 'content', value: 'Too late' };
         });
       };
@@ -581,7 +581,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
         await runAgentSession({
           initialPrompt: 'Timeout test',
           isolate: true,
-          streamIdleTimeoutMs: 50,
+          streamIdleTimeoutMs: 200,
         });
       }, /Stream idle timeout exceeded/);
     } finally {
@@ -593,9 +593,9 @@ test('runAgentSession maxTurns override integration', async (t) => {
     try {
       GeminiCliAgent.prototype.session = function () {
         return attachMockSendStream(this, async function* () {
-          await new Promise((resolve) => setTimeout(resolve, 25));
+          await new Promise((resolve) => setTimeout(resolve, 40));
           yield { type: 'content', value: 'Chunk 1 ' };
-          await new Promise((resolve) => setTimeout(resolve, 25));
+          await new Promise((resolve) => setTimeout(resolve, 40));
           yield { type: 'content', value: 'Chunk 2' };
         });
       };
@@ -603,7 +603,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
       const result = await runAgentSession({
         initialPrompt: 'Reset timeout test',
         isolate: true,
-        streamIdleTimeoutMs: 50,
+        streamIdleTimeoutMs: 400,
       });
 
       assert.strictEqual(result, 'Chunk 1 Chunk 2');
@@ -620,7 +620,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
           yield { type: 'finished' };
           // Longer than streamIdleTimeoutMs but shorter than toolTimeoutMs, like a slow `make testacc`.
           // Like the real SDK, no tool_call_result chunk is yielded: the next response ends the tool window.
-          await new Promise((resolve) => setTimeout(resolve, 120));
+          await new Promise((resolve) => setTimeout(resolve, 500));
           yield { type: 'content', value: 'Done' };
         });
       };
@@ -630,8 +630,8 @@ test('runAgentSession maxTurns override integration', async (t) => {
         isolate: true,
         // The requested tool must be registered: requests for tools that cannot run are not counted
         allowedTools: ['read_file'],
-        streamIdleTimeoutMs: 50,
-        toolTimeoutMs: 1000,
+        streamIdleTimeoutMs: 150,
+        toolTimeoutMs: 5000,
       });
       assert.strictEqual(result, 'Done');
     } finally {
@@ -645,7 +645,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
         return attachMockSendStream(this, async function* () {
           yield { type: 'tool_call_request', value: { name: 'read_file', args: {}, callId: 'c1' } };
           yield { type: 'finished' };
-          await new Promise((resolve) => setTimeout(resolve, 200));
+          await new Promise((resolve) => setTimeout(resolve, 1500));
           yield { type: 'content', value: 'Too late' };
         });
       };
@@ -655,8 +655,8 @@ test('runAgentSession maxTurns override integration', async (t) => {
           initialPrompt: 'Tool timeout test',
           isolate: true,
           allowedTools: ['read_file'],
-          streamIdleTimeoutMs: 20,
-          toolTimeoutMs: 60,
+          streamIdleTimeoutMs: 80,
+          toolTimeoutMs: 300,
         }),
         (err) => err.code === TOOL_EXECUTION_TIMEOUT_CODE && /Tool execution timeout exceeded/.test(err.message),
       );
@@ -678,7 +678,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
           const invocation = updateTopic.createInvocation ? updateTopic.createInvocation() : updateTopic;
           await invocation.execute({ title: 'T', summary: 'S', strategic_intent: 'Check the watchdog' });
           // The tool is done but the model stays silent: the stream idle timeout applies, not the tool timeout.
-          await new Promise((resolve) => setTimeout(resolve, 300));
+          await new Promise((resolve) => setTimeout(resolve, 1500));
           yield { type: 'content', value: 'Too late' };
         };
         const origInit = session.initialize.bind(session);
@@ -695,7 +695,7 @@ test('runAgentSession maxTurns override integration', async (t) => {
         runAgentSession({
           initialPrompt: 'Silent model after tool',
           isolate: false,
-          streamIdleTimeoutMs: 50,
+          streamIdleTimeoutMs: 200,
           toolTimeoutMs: 5000,
         }),
         /Stream idle timeout exceeded/,

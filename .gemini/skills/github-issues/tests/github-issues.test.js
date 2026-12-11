@@ -20,6 +20,7 @@ import {
   sys,
   wrapGraphqlWithFallback,
   hasPartialData,
+  isGraphqlMutation,
 } from '../scripts/auth.js';
 import {
   assertReadOnly,
@@ -1443,7 +1444,9 @@ test('github-issues skill - graphql_query', async (t) => {
     assert.strictEqual(coerceFieldValue(''), '');
     assert.deepStrictEqual(coerceFieldValue('["OPEN","CLOSED"]'), ['OPEN', 'CLOSED']);
     assert.deepStrictEqual(coerceFieldValue('{"states":["OPEN"]}'), { states: ['OPEN'] });
-    assert.throws(() => coerceFieldValue('[WIP] title', 'title'), /Invalid JSON for -F title.*-f title=/);
+    // gh api -F sends a value that is not valid JSON as a string, so a copied gh command still works
+    assert.strictEqual(coerceFieldValue('[WIP] title', 'title'), '[WIP] title');
+    assert.strictEqual(coerceFieldValue('{draft} notes', 'body'), '{draft} notes');
   });
 
   await t.test('gh placeholders in -F values are filled in from the repository', async (tt) => {
@@ -1720,10 +1723,11 @@ test('readQueryFile also applies the .aiexclude of an enclosing skill repository
   fs.writeFileSync(path.join(inner, 'q.graphql'), 'ghp_secret');
 
   // Run from the nested repository: its own toplevel has no .aiexclude, the outer one does.
-  // git cannot match paths inside a nested repository, so the read fails closed.
+  // git cannot match paths inside a nested repository, so the read fails closed. Depending on
+  // the git version, ls-files may instead list the excluded directory itself; both refuse.
   await assert.rejects(
     readQueryFile('q.graphql', { cwd: inner, policyRoots: [outer] }),
-    /cannot be checked against the \.aiexclude policy of .*outer/,
+    /cannot be checked against the \.aiexclude policy of .*outer|blocked by \.aiexclude/,
   );
   assert.strictEqual(await readQueryFile('q.graphql', { cwd: inner, policyRoots: [] }), 'ghp_secret');
   // A repository that does not contain the file has no say
@@ -1758,10 +1762,10 @@ test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
 });
 
-test('wrapGraphqlWithFallback does not retry a response that carries partial data', async () => {
+test('wrapGraphqlWithFallback does not retry a mutation response that carries partial data', async () => {
   const forbidden = (data) =>
     Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
-  const run = async (error) => {
+  const run = async (error, query = 'mutation { x }') => {
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -1771,7 +1775,7 @@ test('wrapGraphqlWithFallback does not retry a response that carries partial dat
       return { ok: true };
     };
     const wrapped = wrapGraphqlWithFallback(fn, () => true);
-    const outcome = await wrapped('mutation { x }').then(
+    const outcome = await wrapped(query).then(
       (value) => ({ value }),
       (err) => ({ err }),
     );
@@ -1791,4 +1795,19 @@ test('wrapGraphqlWithFallback does not retry a response that carries partial dat
   assert.strictEqual(hasPartialData({ data: { a: null } }), false);
   assert.strictEqual(hasPartialData({ data: 'text' }), false);
   assert.strictEqual(hasPartialData(undefined), false);
+  // A read-only query with partial data is retried: the other token may read the failed fields
+  for (const query of ['query { viewer { login } }', { query: '{ repository { id } }' }]) {
+    const readOnly = await run(forbidden({ viewer: { login: 'me' }, other: null }), query);
+    assert.strictEqual(readOnly.calls, 2);
+    assert.deepStrictEqual(readOnly.value, { ok: true });
+  }
+  // A mutation passed as request options, or a request whose document is unknown, is not retried
+  for (const query of [{ query: 'mutation { addComment { id } }' }, undefined, {}]) {
+    const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
+    assert.strictEqual(unknown.calls, 1);
+  }
+  assert.strictEqual(isGraphqlMutation('query { a }'), false);
+  assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
+  assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);
+  assert.strictEqual(isGraphqlMutation(undefined), true);
 });
