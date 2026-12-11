@@ -3229,6 +3229,30 @@ function evaluateRules(tool_name, tool_input) {
         return 'deny';
       }
       const patternOperands = patternOperandIndexes(exec.baseName, exec.args);
+      // A word names a path itself, through the value after each `=` (`make CONFIG=.env`), and
+      // through the file after each `@` or `<` up to curl's `;type=` options (`curl -d @.env`,
+      // `-F name=@file`). A value may name a system directory, as an assignment may. Bash expands
+      // globs and variables over whole words only, so only the whole word gets the glob check.
+      const canonicalWithDir = (word) => {
+        const canonical = path.posix.normalize(word.replace(/\\/g, '/').toLowerCase());
+        return [canonical, ...inShellDir(canonical)];
+      };
+      const wordNamesProtectedPath = (word, globs) =>
+        canonicalWithDir(word).some(
+          (candidate) => isPathBlacklisted(candidate) || (globs && shellGlobNamesProtectedPath(candidate)),
+        ) ||
+        word
+          .split('=')
+          .slice(1)
+          .map((_, index, values) => values.slice(index).join('='))
+          .flatMap(canonicalWithDir)
+          .some((candidate) => isPathBlacklisted(candidate, { ignoreSystemDirs: true })) ||
+        word
+          .split(/[@<]/)
+          .slice(1)
+          .map((file) => file.split(';')[0])
+          .flatMap(canonicalWithDir)
+          .some((candidate) => isPathBlacklisted(candidate));
       for (const [argIndex, rawArg] of exec.args.entries()) {
         // awk and sed can write or read a file named inside their program text
         for (const word of programTextFileWords(exec.baseName, rawArg)) {
@@ -3245,13 +3269,14 @@ function evaluateRules(tool_name, tool_input) {
           if (arg.includes('=')) {
             arg = arg.slice(arg.indexOf('=') + 1).replace(/^["']|["']$/g, '');
           } else if (/^-[a-zA-Z](.+)$/.test(arg)) {
-            const candidate = arg.slice(2).replace(/^["']|["']$/g, '');
-            const candidateNormalized = path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase());
-            if (isPathBlacklisted(candidateNormalized)) {
-              arg = candidate;
-            } else {
-              continue;
+            // In a cluster like `-so.env`, the rest of the word is the value of whichever letter
+            // takes one, so each letter's possible value is checked.
+            for (let c = 1; c < arg.length && /[A-Za-z0-9]/.test(arg[c]); c++) {
+              if (wordNamesProtectedPath(arg.slice(c + 1).replace(/^["']|["']$/g, ''), false)) {
+                return 'deny';
+              }
             }
+            continue;
           } else {
             continue;
           }
@@ -3259,12 +3284,7 @@ function evaluateRules(tool_name, tool_input) {
         if (!arg || arg.startsWith('-')) {
           continue;
         }
-        const canonicalArg = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
-        if (
-          [canonicalArg, ...inShellDir(canonicalArg)].some(
-            (candidate) => isPathBlacklisted(candidate) || shellGlobNamesProtectedPath(candidate),
-          )
-        ) {
+        if (wordNamesProtectedPath(arg, true)) {
           return 'deny';
         }
       }

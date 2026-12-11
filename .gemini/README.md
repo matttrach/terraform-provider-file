@@ -98,7 +98,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 #### Denied
 
-- Agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/` directly. A relative path in a shell command is checked against the tool call's `dir_path`.
+- Agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/` directly. A relative path in a shell command is checked against the tool call's `dir_path`. A shell word is also checked through an option value attached to any letter of a short-option cluster (`-so.env`), the value after each `=` (`make CONFIG=.env`), and the file after each `@` or `<` (`curl -d @.env`, `curl -F f=@.env`).
 - `.env` files. Env templates (`.env.example`, `.env.sample`, `.env.template`) are allowed.
 - The global git config (`~/.gitconfig`, `~/.config/git/config`), assignments of `GIT_ALLOW_PROTOCOL`, `GIT_DIR`, `GIT_COMMON_DIR`, `XDG_CONFIG_HOME`, and `GH_CONFIG_DIR`, and `git --git-dir`, which let a later read-only git command run code.
 - Reads of the credential files of common tools (git, gh, AWS, Terraform including the home-directory `~/.terraformrc`, Docker, kubectl, gcloud, npm, pip, GnuPG), `gh auth token`, and keychain reads that print a secret (`security find-generic-password -w`).
