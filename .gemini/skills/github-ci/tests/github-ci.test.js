@@ -901,6 +901,10 @@ test('github-ci skill - parseRunArgs and parseDownloadArgs CLI parsing unit test
     assert.deepStrictEqual(parseRunArgs([]), { branchTarget: 'current', limit: 10, status: undefined });
     // An empty repository must not silently fall back to the workspace repository
     assert.throws(() => parseRunArgs(['-R', '']), /Missing value for -R/);
+    // A malformed repository is rejected while parsing, before any git or API call
+    assert.throws(() => parseRunArgs(['-R', 'badvalue']), /Invalid --repo 'badvalue' \(expected 'owner\/repo'\)/);
+    assert.throws(() => parseRunArgs(['--repo=a/b/c']), /Invalid --repo 'a\/b\/c'/);
+    assert.strictEqual(parseRunArgs(['-R', 'o/r']).repo, 'o/r');
     assert.throws(() => parseRunArgs(['--repo=']), /Missing value for --repo/);
     assert.throws(() => parseRunArgs(['-w', '']), /Missing value for -w/);
     assert.deepStrictEqual(parseRunArgs(['20']), { branchTarget: 'current', limit: 20, status: undefined });
@@ -2501,6 +2505,28 @@ test('resolveDownloadTarget uses -R and searches every branch of another reposit
 
 test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
+});
+
+test('wrapGraphqlWithFallback lets shouldRetry switch tokens even when a mutation is not retried', async () => {
+  const error = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN' }],
+    data: { addComment: { id: 'C1' } },
+  });
+  let calls = 0;
+  const seen = [];
+  const wrapped = wrapGraphqlWithFallback(
+    async () => {
+      calls++;
+      throw error;
+    },
+    (err) => {
+      seen.push(err);
+      return true;
+    },
+  );
+  await assert.rejects(wrapped('mutation { addComment { id } }'), /Resource not accessible/);
+  assert.strictEqual(calls, 1, 'the mutation that may have been applied is not run again');
+  assert.deepStrictEqual(seen, [error], 'shouldRetry still ran, so its token switch applies to later calls');
 });
 
 test('wrapGraphqlWithFallback does not retry a mutation response that carries partial data', async () => {

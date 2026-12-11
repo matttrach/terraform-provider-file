@@ -111,8 +111,10 @@ export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
     } catch (error) {
       // A mutation that may have been applied (see mutationMayHaveApplied) is not retried:
       // running it again could apply the mutation twice. A read-only query is safe to retry, and the
-      // other token may be able to read the fields that failed.
-      if (!(isGraphqlMutation(query) && mutationMayHaveApplied(error)) && shouldRetry(error)) {
+      // other token may be able to read the fields that failed. shouldRetry is still called first,
+      // so a token switch it makes applies to later calls even when this one is not retried.
+      const retry = shouldRetry(error);
+      if (retry && !(isGraphqlMutation(query) && mutationMayHaveApplied(error))) {
         return await graphqlFn(query, parameters);
       }
       throw error;

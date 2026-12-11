@@ -406,14 +406,21 @@ const ARRAY_SUBSCRIPT_SUBSTITUTION = /\[[^\][]*(?:\$\(|`)/;
 const NON_SHELL_TEXT_COMMANDS = new Set([...AWK_BINS, 'sed', 'gsed', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'yq']);
 
 /**
- * Whether a completion or mapfile builtin runs shell code from its arguments: the `-C` callback
- * of `compgen`, `complete`, `mapfile`, and `readarray`, and a `compgen -W` word list, whose words
- * are expanded (`compgen -W '$(cmd)'`).
+ * Whether a builtin runs shell code or a command from its arguments: the `-C` callback of
+ * `compgen`, `complete`, `mapfile`, and `readarray`, a `compgen -W` word list, whose words are
+ * expanded (`compgen -W '$(cmd)'`), `jobs -x cmd`, which runs cmd, and `enable -f lib.so name`,
+ * which loads a shared object into the shell.
  * @param {string} baseName - Command base name
  * @param {string[]} args - Its arguments
  * @returns {boolean}
  */
 export function runsBuiltinCallback(baseName, args) {
+  if (baseName === 'jobs') {
+    return args.some((arg) => /^-[A-Za-z]*x/.test(arg));
+  }
+  if (baseName === 'enable') {
+    return args.some((arg) => /^-[A-Za-z]*f/.test(arg));
+  }
   if (!['compgen', 'complete', 'mapfile', 'readarray'].includes(baseName)) {
     return false;
   }
@@ -1049,6 +1056,10 @@ export function hasUnanalyzableExpansion(text) {
         return true;
       }
       if ((char === '$' || char === '<' || char === '>') && text[i + 1] === '(') {
+        return true;
+      }
+      // Bash 5.3 runs `${ cmd; }` and `${| cmd; }` in the current shell and substitutes the result
+      if (char === '$' && text[i + 1] === '{' && /[\s|]/.test(text[i + 2] ?? '')) {
         return true;
       }
       if (!inDoubleQuote && char === '(' && text[i + 1] === '(') {

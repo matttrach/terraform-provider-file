@@ -111,8 +111,10 @@ export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
     } catch (error) {
       // A mutation that may have been applied (see mutationMayHaveApplied) is not retried:
       // running it again could apply the mutation twice. A read-only query is safe to retry, and the
-      // other token may be able to read the fields that failed.
-      if (!(isGraphqlMutation(query) && mutationMayHaveApplied(error)) && shouldRetry(error)) {
+      // other token may be able to read the fields that failed. shouldRetry is still called first,
+      // so a token switch it makes applies to later calls even when this one is not retried.
+      const retry = shouldRetry(error);
+      if (retry && !(isGraphqlMutation(query) && mutationMayHaveApplied(error))) {
         return await graphqlFn(query, parameters);
       }
       throw error;
@@ -437,7 +439,15 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
       const tracked = await remoteRepo(await readGitConfig(`branch.${branch}.remote`));
       const same = (a, b) => a.toLowerCase() === b.toLowerCase();
       if (tracked && same(tracked.owner, owner) && same(tracked.repo, repo)) {
-        const { data } = await octokit.rest.pulls.get({ owner, repo, pull_number: Number(pullRef[1]) });
+        let data = null;
+        try {
+          ({ data } = await octokit.rest.pulls.get({ owner, repo, pull_number: Number(pullRef[1]) }));
+        } catch (err) {
+          // A tracked PR number that does not exist falls through to the branch-name lookup
+          if (err?.status !== 404) {
+            throw err;
+          }
+        }
         if (data?.state === 'open' && Number.isInteger(data.number)) {
           return data.number;
         }

@@ -89,7 +89,13 @@
     "echo \"$(chmod +x script)\"",
     "echo \"`chown root:root file`\"",
     "echo \"user's directory: $(rm -rf tmp)\"",
-    "echo \"don't `rm -rf tmp`\""
+    "echo \"don't `rm -rf tmp`\"",
+    "echo ${ rm -rf internal; }",
+    "echo \"${ git push --force origin main; }\"",
+    "echo \"${ cat .env; }\"",
+    "echo \"${| git push origin main; }\"",
+    "echo ${\trm x; }",
+    "bash -c \"echo \\\"${ rm -rf x; }\\\"\""
   ],
   "backslashEscapeBypasses": ["\\rm -rf /", "r\\m -rf /", "c\\at .gemini/settings.jso\\n"],
   "restrictedFiles": [
@@ -1978,7 +1984,13 @@
     "shopt -s extglob\ncat .gemini/@(hooks)/constants.mjs",
     "bash -O extglob -c 'ls !(x)'",
     "cat [[ .gemini/@(hooks)/constants.mjs",
-    "[[ x ]]; /bin/@(rm) -rf x"
+    "[[ x ]]; /bin/@(rm) -rf x",
+    "history -s \"rm -rf internal\"; fc -s",
+    "command fc -s",
+    "jobs -x rm -rf internal",
+    "builtin jobs -x git push --force origin main",
+    "bash -c \"jobs -x rm -rf internal\"",
+    "enable -f ./x.so foo"
   ],
   "braceAndRuntimeAllowedCommands": [
     "ls | xargs -I {} echo {}",
@@ -2001,7 +2013,10 @@
     "echo \"a?(b)\"",
     "grep -E 'x+(y)' f",
     "echo $?",
-    "if [[ $x == @(a|b) ]]; then echo y; fi"
+    "if [[ $x == @(a|b) ]]; then echo y; fi",
+    "jobs",
+    "jobs -l",
+    "echo ${#x}"
   ],
   "interpreterOptionBlockedCommands": [
     "cat a.py | python3 -v",

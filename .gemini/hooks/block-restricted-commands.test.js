@@ -1112,10 +1112,23 @@ test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single
     'tee >(cat)',
     'for ((i=0;i<1;i++)) do x; done',
     'echo "$(id)"',
+    'echo ${ id; }',
+    'echo "${| REPLY=x; }"',
+    'echo ${\tid; }',
+    'echo ${\nid\n}',
   ]) {
     assert.strictEqual(hasUnanalyzableExpansion(text), true, text);
   }
-  for (const text of ["echo '$(id)'", 'echo \\$(id)', 'echo "((x))"', 'echo (a)', 'git log']) {
+  for (const text of [
+    "echo '$(id)'",
+    'echo \\$(id)',
+    'echo "((x))"',
+    'echo (a)',
+    'git log',
+    'echo ${HOME}',
+    "echo '${ id; }'",
+    'echo \\${ id; }',
+  ]) {
     assert.strictEqual(hasUnanalyzableExpansion(text), false, text);
   }
 });
@@ -1249,6 +1262,12 @@ test('runsBuiltinCallback finds builtins that run shell code from an argument', 
   assert.strictEqual(runsBuiltinCallback('compgen', ['-W', 'a b', 'a']), false);
   assert.strictEqual(runsBuiltinCallback('mapfile', ['-t', 'lines']), false);
   assert.strictEqual(runsBuiltinCallback('ls', ['-C']), false);
+  assert.strictEqual(runsBuiltinCallback('jobs', ['-x', 'rm', 'x']), true);
+  assert.strictEqual(runsBuiltinCallback('jobs', ['-lx', 'rm']), true);
+  assert.strictEqual(runsBuiltinCallback('jobs', ['-l']), false);
+  assert.strictEqual(runsBuiltinCallback('jobs', []), false);
+  assert.strictEqual(runsBuiltinCallback('enable', ['-f', './x.so', 'x']), true);
+  assert.strictEqual(runsBuiltinCallback('enable', ['-n', 'echo']), false);
 });
 
 test('globTargetsProtectedPath counts a pattern still being matched at the deadline as protected', async () => {

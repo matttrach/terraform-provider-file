@@ -397,6 +397,25 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     requested.length = 0;
     assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'other', repo: 'repo' }), null);
     assert.strictEqual(requested.length, 0);
+
+    // A tracked PR number that does not exist falls through to the branch-name lookup
+    const withGet = (get, pulls = []) => ({
+      paginate: async () => pulls,
+      rest: { pulls: { list: async () => ({ data: pulls }), get } },
+    });
+    const notFound = async () => {
+      throw Object.assign(new Error('Not Found'), { status: 404 });
+    };
+    const named = [{ number: 78, head: { ref: 'pr-branch' } }];
+    assert.strictEqual(await getCurrentPRNumber(withGet(notFound, named), { owner: 'org', repo: 'repo' }), 78);
+    // Any other failure is still reported, not hidden behind the name lookup
+    const serverError = async () => {
+      throw Object.assign(new Error('Server Error'), { status: 502 });
+    };
+    await assert.rejects(
+      getCurrentPRNumber(withGet(serverError, named), { owner: 'org', repo: 'repo' }),
+      /Server Error/,
+    );
   });
 
   await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {

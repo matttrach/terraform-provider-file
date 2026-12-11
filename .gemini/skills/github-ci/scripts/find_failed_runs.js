@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { getCurrentBranch, getOctokit, getRepoDetails } from './auth.js';
+import { getCurrentBranch, getOctokit, getRepoDetails, parseRepoSpec } from './auth.js';
 import {
   RUN_LIFECYCLE_STATUSES,
   isMainModule,
@@ -153,6 +153,10 @@ export function parseRunArgs(args = []) {
       branchSet = true;
       branchExplicit = true;
     }
+  }
+
+  if (repo !== undefined && !parseRepoSpec(repo)) {
+    throw new Error(`Invalid --repo '${repo}' (expected 'owner/repo')`);
   }
 
   // Another repository has no relationship to the local branch, so list all of its branches

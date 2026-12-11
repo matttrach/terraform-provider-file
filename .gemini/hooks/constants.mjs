@@ -7,6 +7,8 @@ export const DESTRUCTIVE_BINS = new Set([
   'chmod',
   'chown',
   'eval',
+  // `fc -s` runs a history entry, which `history -s` can set to any command.
+  'fc',
   'unlink',
   'dd',
   // These run a command string or script the hook cannot analyse.
