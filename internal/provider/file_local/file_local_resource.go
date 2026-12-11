@@ -120,7 +120,8 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"When this is true, the 'id' field is required and must match what we calculate as the hash at both create and update times. " +
 					"If the 'id' configured doesn't match what we calculate then the provider will error rather than updating or creating the file. " +
 					"When setting this to true, you will need to either set the `TF_FILE_HMAC_SECRET_KEY` environment variable or set the hmac_secret_key argument. " +
-					"Without the key that verifies the id, every plan and apply that includes the file fails, including plans without changes and destroy.",
+					"Without the key that verifies the id, plans and applies that create, change or destroy the file fail; " +
+					"plans that leave the file unchanged don't need the key.",
 				Optional: true,
 				Computed: true,
 				// This tells Terraform that if this argument is changed, then we need to recreate the resource rather than updating it.
@@ -149,12 +150,18 @@ func (r *LocalResource) Configure(_ context.Context, req resource.ConfigureReque
 	}
 }
 
-// ModifyPlan fails the plan for a protected file unless the secret key, from the hmac_secret_key
-// argument or the TF_FILE_HMAC_SECRET_KEY environment variable, verifies its id.
+// ModifyPlan fails the plan for a protected file that is created, changed or destroyed unless the
+// secret key, from the hmac_secret_key argument or the TF_FILE_HMAC_SECRET_KEY environment variable,
+// verifies its id.
+// A plan that leaves the file unchanged needs no key, so that only the people who change a protected
+// file need its key (least privilege).
 // The prior state is verified so that a protected file can't be changed or destroyed without the key,
 // and the planned values are verified so that a protected file can't be created or rewritten without it.
 // Create, Update and Delete repeat these checks at apply time.
 func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.State.Raw.IsNull() && req.Plan.Raw.Equal(req.State.Raw) {
+		return // no changes to the file
+	}
 	if !req.State.Raw.IsNull() {
 		var state LocalResourceModel
 		resp.Diagnostics.Append(req.State.Get(ctx, &state)...)

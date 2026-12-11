@@ -55,6 +55,12 @@ func protectedAttrs(id any, key any) map[string]any {
 	return attrs
 }
 
+// withPermissions returns attrs with the permissions attribute set to perm.
+func withPermissions(attrs map[string]any, perm string) map[string]any {
+	attrs["permissions"] = perm
+	return attrs
+}
+
 func modifyPlanRequest(config, plan, state map[string]any) resource.ModifyPlanRequest {
 	schema := getLocalResourceSchema().Schema
 	null := tftypes.NewValue(getObjectAttributeTypes(), nil)
@@ -137,8 +143,17 @@ func TestLocalResourceModifyPlan(t *testing.T) {
 			req:  modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, ""), protectedAttrs(planTestID, "")),
 		},
 		{
-			name:    "no-op without a key",
-			req:     modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, ""), protectedAttrs(planTestID, "")),
+			name: "no-op without a key",
+			req:  modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, ""), protectedAttrs(planTestID, "")),
+		},
+		{
+			name: "no-op with the wrong key in the environment",
+			env:  "the-wrong-key",
+			req:  modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, ""), protectedAttrs(planTestID, "")),
+		},
+		{
+			name:    "permissions change without a key",
+			req:     modifyPlanRequest(withPermissions(protectedAttrs(planTestID, nil), "0644"), withPermissions(protectedAttrs(planTestID, ""), "0644"), protectedAttrs(planTestID, "")),
 			wantErr: "existing file's id can't be verified",
 		},
 		{

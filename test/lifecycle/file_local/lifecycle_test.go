@@ -259,8 +259,9 @@ func requirePlanRejected(t *testing.T, w *lifecycle.Workspace, want string) {
 }
 
 // TestLifecycleFileLocalProtectedEnv checks that a protected file whose key
-// comes from the environment fails plan and apply, including no-op plans and
-// destroy, unless the environment holds the key that verifies its id.
+// comes from the environment fails plan and apply when it is created, changed
+// or destroyed unless the environment holds the key that verifies its id, and
+// that plans leaving it unchanged don't need the key.
 // product-map: workflow.local-protected
 func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 	t.Parallel()
@@ -291,11 +292,26 @@ func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 			w.RequireFile("p.txt", "env secret", 0o600)
 			w.RequireNoChanges()
 		}},
-		lifecycle.Step{Name: "plan without the key fails even without changes", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "plan and apply without the key succeed when the file doesn't change", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key) })
 			w.Setenv(hmacKeyEnv, "")
-			requirePlanRejected(t, w, "existing file's id can't be verified")
+			w.RequireNoChanges()
+			if out, err := w.ApplyE(); err != nil {
+				t.Fatalf("apply without changes failed without the key: %v\n%s", err, out)
+			}
+			w.RequireFile("p.txt", "env secret", 0o600)
 			w.Setenv(hmacKeyEnv, key)
+		}},
+		lifecycle.Step{Name: "permissions change without the key fails plan", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key); w.Config(cfg(p)) })
+			changed := p
+			changed.permissions = "0640"
+			w.Config(cfg(changed))
+			w.Setenv(hmacKeyEnv, "")
+			requirePlanRejected(t, w, "existing file's id can't be verified")
+			w.RequireFile("p.txt", "env secret", 0o600)
+			w.Setenv(hmacKeyEnv, key)
+			w.Config(cfg(p))
 		}},
 		lifecycle.Step{Name: "update without the key fails plan and apply", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key); w.Config(cfg(p)) })
