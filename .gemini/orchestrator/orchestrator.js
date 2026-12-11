@@ -513,6 +513,37 @@ let rl = null;
 export const MAX_COMMIT_PROMPT_DIFF_BYTES = 64 * 1024;
 
 /**
+ * Cuts a diff at a line boundary once it exceeds `maxBytes` and appends a note saying so.
+ * @param {string} diffText
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function truncateDiffForPrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
+  const totalBytes = Buffer.byteLength(diffText, 'utf8');
+  if (totalBytes <= maxBytes) {
+    return diffText;
+  }
+  // Decoding a cut that splits a multi-byte character yields U+FFFD; dropping the partial last
+  // line avoids that and keeps whole diff lines.
+  const head = Buffer.from(diffText, 'utf8').subarray(0, maxBytes).toString('utf8');
+  const lastNewline = head.lastIndexOf('\n');
+  const body = lastNewline > 0 ? head.slice(0, lastNewline + 1) : head.replace(/\uFFFD+$/, '');
+  return `${body}\n[Diff truncated: showing the first ${Buffer.byteLength(body, 'utf8')} of ${totalBytes} bytes.]\n`;
+}
+
+/**
+ * Builds the review-loop prompt that asks for a summary, a commit message and a PR description.
+ * The diff is truncated like the commit-message prompt so a large diff cannot exceed the model's
+ * input limit.
+ * @param {string} diffText
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function buildSummaryPrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
+  return `Based on the following git diff, please generate a final summary of all changes made, a proposed single-line conventional commit message, and a PR description. Do NOT make any further code changes. Output the response clearly formatted:\n\n${truncateDiffForPrompt(diffText, maxBytes)}`;
+}
+
+/**
  * Builds the prompt that asks the agent for a commit message. The diff is cut at a line boundary
  * once it exceeds `maxBytes`, with a note saying so: large untracked previews or generated files can
  * otherwise push the request past the model's input limit at the last step. The full diff is still
@@ -522,16 +553,7 @@ export const MAX_COMMIT_PROMPT_DIFF_BYTES = 64 * 1024;
  * @returns {string}
  */
 export function buildCommitMessagePrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
-  let body = diffText;
-  const totalBytes = Buffer.byteLength(diffText, 'utf8');
-  if (totalBytes > maxBytes) {
-    // Decoding a cut that splits a multi-byte character yields U+FFFD; dropping the partial last
-    // line avoids that and keeps whole diff lines.
-    const head = Buffer.from(diffText, 'utf8').subarray(0, maxBytes).toString('utf8');
-    const lastNewline = head.lastIndexOf('\n');
-    body = lastNewline > 0 ? head.slice(0, lastNewline + 1) : head.replace(/\uFFFD+$/, '');
-    body += `\n[Diff truncated: showing the first ${Buffer.byteLength(body, 'utf8')} of ${totalBytes} bytes.]\n`;
-  }
+  const body = truncateDiffForPrompt(diffText, maxBytes);
   return `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${body}`;
 }
 
@@ -792,6 +814,15 @@ async function main() {
 
   try {
     const isNonInteractive = Boolean(cliOptions.nonInteractive);
+
+    // Checked before any model session runs, so an unattended run fails before it spends tokens
+    const autoApproved = Boolean(cliOptions.approvePlan || isNonInteractive);
+    const approvalError = planApprovalPromptError({ autoApproved, stdinIsTTY: Boolean(process.stdin.isTTY) });
+    if (approvalError) {
+      console.error(approvalError);
+      process.exitCode = 1;
+      return;
+    }
 
     if (!isNonInteractive) {
       getReadline();
@@ -1070,13 +1101,6 @@ Your final JSON response must strictly conform to this schema:
       return;
     }
 
-    const autoApproved = Boolean(cliOptions.approvePlan || isNonInteractive);
-    const approvalError = planApprovalPromptError({ autoApproved, stdinIsTTY: Boolean(process.stdin.isTTY) });
-    if (approvalError) {
-      console.error(approvalError);
-      process.exitCode = 1;
-      return;
-    }
     if (autoApproved) {
       console.log('✅ Plan approved automatically via CLI flag.');
     } else {
@@ -1400,7 +1424,7 @@ ${activePlanContent}
       const initialDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(diffText)).digest('hex');
 
       console.log('Asking Gemini to generate a summary, commit message, and PR description...');
-      const summaryPrompt = `Based on the following git diff, please generate a final summary of all changes made, a proposed single-line conventional commit message, and a PR description. Do NOT make any further code changes. Output the response clearly formatted:\n\n${diffText}`;
+      const summaryPrompt = buildSummaryPrompt(diffText);
 
       const summaryMsg = await runAgentSession({
         initialPrompt: summaryPrompt,

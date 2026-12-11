@@ -11,6 +11,7 @@ import { fileURLToPath, URL } from 'node:url';
 import {
   autoCommitBlockReason,
   buildCommitMessagePrompt,
+  buildSummaryPrompt,
   formatDeclinedSuggestions,
   getGitDiff,
   getUntrackedSections,
@@ -22,6 +23,7 @@ import {
   restagedMismatchMessage,
   stageAndCommit,
   stageReviewedFiles,
+  truncateDiffForPrompt,
   untrackedFingerprint,
 } from '../orchestrator.js';
 import { stripDiffMetadata } from './git-release.js';
@@ -585,6 +587,24 @@ test('orchestrator review diff covers untracked files', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('buildSummaryPrompt truncates a large diff like the commit-message prompt', () => {
+  const small = 'diff --git a/x b/x\n+one\n';
+  assert.ok(buildSummaryPrompt(small).endsWith(`\n\n${small}`));
+  assert.match(buildSummaryPrompt(small), /final summary of all changes made/);
+  const large = 'diff --git a/x b/x\n' + '+line of text\n'.repeat(100);
+  const prompt = buildSummaryPrompt(large, 200);
+  assert.match(prompt, /\[Diff truncated: showing the first \d+ of \d+ bytes\.\]/);
+  assert.ok(!prompt.includes(large));
+  assert.ok(Buffer.byteLength(prompt, 'utf8') < Buffer.byteLength(large, 'utf8'));
+});
+
+test('truncateDiffForPrompt keeps a diff of exactly the budget whole', () => {
+  const diff = 'diff --git a/x b/x\n+abc\n';
+  const size = Buffer.byteLength(diff, 'utf8');
+  assert.strictEqual(truncateDiffForPrompt(diff, size), diff);
+  assert.match(truncateDiffForPrompt(diff, size - 1), /\[Diff truncated/);
 });
 
 test('buildCommitMessagePrompt keeps small diffs whole and truncates large ones at a line boundary', () => {
