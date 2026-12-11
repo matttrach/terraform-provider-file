@@ -100,6 +100,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 - Agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/` directly. A relative path in a shell command is checked against the tool call's `dir_path`.
 - `.env` files. Env templates (`.env.example`, `.env.sample`, `.env.template`) are allowed.
+- The global git config (`~/.gitconfig`, `~/.config/git/config`), and assignments of `GIT_ALLOW_PROTOCOL`, `GIT_DIR`, `GIT_COMMON_DIR`, and `XDG_CONFIG_HOME`, which let a later read-only git command run code.
 - Reads of the credential files of common tools (git, gh, AWS, Terraform including the home-directory `~/.terraformrc`, Docker, kubectl, gcloud, npm, pip, GnuPG), `gh auth token`, and keychain reads that print a secret (`security find-generic-password -w`).
 - A `glob`, `grep_search`, or `read_many_files` glob that names one of the sample files in `PROTECTED_GLOB_SAMPLES` (the hook files, `settings.json`, `.env`, `.dev/rc.local.sh`, and similar), even behind a leading wildcard (`**/constants.mjs`, `*/hooks/*`) or with a wildcard inside the name (`.e*v`, `.gemini/hook?/*`). Negated and POSIX bracket classes (`hook[!x]`, `hook[[:alpha:]]`) and extended globs (`@(hooks)`, `settings.!(x)`) are read like the file tools read them. A file-tool call whose glob checks need more than the candidate cap or the time budget is denied, because a hook that times out fails open. A glob that spells the start or the end of a sample name is denied too, so `**/test*` (which matches `test-vectors.json`), `**/*ettings.json`, and `**/.*nv` are denied while `**/*test*`, `**/*settings*`, and `**/*_test.go` are allowed.
 - `patch` with an inline diff (a here-document, here-string, or `printf`/`echo` text in the same command) that names a protected file.
@@ -121,7 +122,8 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 - Pattern operators in a parameter expansion (`${x/a/b}`).
 - Wrappers not in `SHELL_WRAPPERS` (`arch`, `strace`, `taskset`, `nsenter`, `sandbox-exec`, `systemd-run`), and a `nix develop` or `nix-shell` with no command, which reads stdin.
 - Other runners' inline code (`deno eval`, `bun -e`, `php -r`, `lua -e`).
-- A script or Makefile the agent writes and then runs (`bash x.sh`, `node x.js`, `make target`).
+- A script or Makefile the agent writes and then runs (`bash x.sh`, `node x.js`, `make target`), and edits to repository files that later run or instruct agents (`.envrc`, `.gemini/system.md`). These edits show in the diff for review.
+- A `HOME=` override that points a tool at a config the agent wrote outside the protected paths.
 - Other CLIs that print a stored secret (`kubectl config view --raw`, `aws configure export-credentials`, `gcloud auth print-access-token`, `gpg --export-secret-keys`, `docker-credential-*`), and environment variables (`printenv`, `echo $GITHUB_TOKEN`).
 
 #### Out of scope

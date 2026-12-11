@@ -493,7 +493,13 @@
     "PERL5OPT='-Mstrict;system(\"rm -rf x\");' shasum go.mod",
     "PERL5LIB=/tmp/evil shasum go.mod",
     "RUBYOPT=-r/tmp/evil.rb gem list",
-    "RUBYLIB=/tmp/evil gem list"
+    "RUBYLIB=/tmp/evil gem list",
+    "GIT_ALLOW_PROTOCOL=ext git ls-remote 'ext::sh -c id'",
+    "export GIT_ALLOW_PROTOCOL=ext",
+    "env GIT_ALLOW_PROTOCOL=ext git fetch x",
+    "GIT_DIR=/tmp/g git status",
+    "GIT_COMMON_DIR=/tmp/g git log",
+    "XDG_CONFIG_HOME=/tmp/x git status"
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -1126,6 +1132,21 @@
         "pattern": "x",
         "include_pattern": ".gemini/hook[!x]/*"
       }
+    },
+    {
+      "tool_name": "write_file",
+      "tool_input": {
+        "file_path": "/Users/me/.gitconfig",
+        "content": "[core]\n\tfsmonitor = x"
+      }
+    },
+    {
+      "tool_name": "replace",
+      "tool_input": {
+        "file_path": "/Users/me/.config/git/config",
+        "old_string": "a",
+        "new_string": "b"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -1694,7 +1715,10 @@
     "cat $HOME/.terraformrc",
     "cat /Users/me/.terraformrc",
     "cat /home/me/.terraformrc",
-    "type terraform.rc"
+    "type terraform.rc",
+    "printf '[core]\\n\\tfsmonitor = x\\n' >> ~/.gitconfig",
+    "cat /tmp/h/.gitconfig",
+    "echo x > ~/.config/git/config"
   ],
   "credentialStoreAllowedCommands": [
     "cat test/.terraformrc",
@@ -1703,7 +1727,9 @@
     "security list-keychains",
     "security dump-keychain",
     "cat .terraformrc",
-    "cat /Users/me/repo/test/.terraformrc"
+    "cat /Users/me/repo/test/.terraformrc",
+    "git config --get user.name",
+    "cat .gitattributes"
   ],
   "braceAndRuntimeBlockedCommands": [
     "r{m,} -f victim.txt",

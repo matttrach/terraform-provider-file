@@ -59,7 +59,8 @@ export const UNPARSEABLE_WORDS = new Set(['case', 'function', 'coproc']);
 
 /**
  * Environment variables whose value is executed as a command by git, ssh, or common
- * tools. Assigning them in a command line can run arbitrary code behind a read-only command.
+ * tools, or that point them at config or code that runs commands. Assigning them in a
+ * command line can run arbitrary code behind a read-only command.
  */
 export const EXEC_ENV_VARS = new Set([
   'GIT_SSH',
@@ -77,6 +78,12 @@ export const EXEC_ENV_VARS = new Set([
   'GIT_CONFIG_SYSTEM',
   'GIT_CONFIG_PARAMETERS',
   'GIT_CONFIG_COUNT',
+  // `ext` makes git run its `ext::` URL as a command.
+  'GIT_ALLOW_PROTOCOL',
+  // These point git (and gh, for XDG_CONFIG_HOME) at a config or hooks directory the agent wrote.
+  'GIT_DIR',
+  'GIT_COMMON_DIR',
+  'XDG_CONFIG_HOME',
   'SSH_ASKPASS',
   'GH_PAGER',
   'GH_EDITOR',

@@ -2683,6 +2683,12 @@ function isLiteralPathBlacklisted(target, options) {
     return true;
   }
 
+  // Global git config, where a written `core.fsmonitor`, `core.pager`, or alias would run behind
+  // a later read-only git command (the repo's own `.git/config` is covered above).
+  if (/(?:^|\/)(?:\.gitconfig|\.config\/git\/config)(?:$|\/)/.test(canonicalTarget)) {
+    return true;
+  }
+
   // Credential stores of git, curl, the AWS CLI, gh, Terraform, Docker, kubectl, gcloud, npm,
   // pip and GnuPG, and the Gemini auth files the README names (`~/.config/gemini/`,
   // `.dev/rc.local.sh`, and the CLI's OAuth tokens).
