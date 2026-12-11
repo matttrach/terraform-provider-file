@@ -313,7 +313,10 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
         `'${onto}' was fetched to FETCH_HEAD only (the remote's fetch refspec does not cover it), so there is no up-to-date remote-tracking ref to rebase onto.`,
       );
     }
-    // A stale remote-tracking ref can survive a fetch that only wrote FETCH_HEAD
+    // A stale remote-tracking ref can survive a fetch that only wrote FETCH_HEAD. git always
+    // writes FETCH_HEAD here: no config turns it off (`fetch.writeFetchHead` is not a git
+    // setting, and git 2.56 still writes the file with it set to false), only the
+    // --no-write-fetch-head option does, which fetchRemote never passes.
     const fetchHeadPath = path.resolve(cwd, (await git.raw(['rev-parse', '--git-path', 'FETCH_HEAD'])).trim());
     const fetchHead = await fs.readFile(fetchHeadPath, 'utf8').catch((err) => {
       if (err.code === 'ENOENT') {
@@ -383,6 +386,8 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
       return {
         status: 'conflict',
         conflicts: await toCwdRelative(git, cwd, conflicts),
+        // Same shape as the other conflict results: unstaged files also block --continue
+        unstaged: (await listWorkingFiles(git, cwd)).unstaged,
         rebase,
         // git did not run, so this is a note rather than git output
         note: 'Conflicts are not resolved yet.',

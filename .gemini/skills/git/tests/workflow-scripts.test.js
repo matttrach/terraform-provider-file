@@ -777,6 +777,7 @@ test('git skill - rebase.js', async (t) => {
       assert.strictEqual(result.status, 'conflict');
       // git did not run, so the note is not shown as git output
       assert.match(result.note, /not resolved/);
+      assert.deepStrictEqual(result.unstaged, []);
       assert.match(formatRebaseResult(result), /stopped[\s\S]*Conflicts are not resolved yet\./);
       assert.doesNotMatch(formatRebaseResult(result), /--- git output ---/);
 

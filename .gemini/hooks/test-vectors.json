@@ -537,7 +537,9 @@
     "git config edit",
     "git config unset user.name",
     "git config remove-section user",
-    "git config $KEY"
+    "git config $KEY",
+    "git branch -uorigin/x",
+    "git branch -uorigin/x feature"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -1326,14 +1328,21 @@
     "/usr/bin/security find-generic-password -w -s x",
     "security dump-keychain -d",
     "security export -k login.keychain -o keys.p12",
-    "env security find-generic-password -a me -w"
+    "env security find-generic-password -a me -w",
+    "cat ~/.terraformrc",
+    "cat $HOME/.terraformrc",
+    "cat /Users/me/.terraformrc",
+    "cat /home/me/.terraformrc",
+    "type terraform.rc"
   ],
   "credentialStoreAllowedCommands": [
     "cat test/.terraformrc",
     "cat docs/docker/config.json",
     "security find-generic-password -s gh:github.com",
     "security list-keychains",
-    "security dump-keychain"
+    "security dump-keychain",
+    "cat .terraformrc",
+    "cat /Users/me/repo/test/.terraformrc"
   ],
   "braceAndRuntimeBlockedCommands": [
     "r{m,} -f victim.txt",

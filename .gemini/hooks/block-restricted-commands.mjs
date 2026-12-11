@@ -2171,7 +2171,8 @@ function isStatementMutatingGit(statement) {
               a === '--copy' ||
               a.startsWith('-c') ||
               a.startsWith('-C') ||
-              a === '-u' ||
+              // `-u<upstream>` is the attached form of `-u <upstream>`
+              a.startsWith('-u') ||
               a === '--set-upstream-to' ||
               a.startsWith('--set-upstream-to=') ||
               a === '--unset-upstream' ||
@@ -2494,6 +2495,15 @@ function isPathBlacklisted(target, options = {}) {
     /(?:^|\/)(?:\.config\/gcloud|\.gnupg|\.npmrc|\.pypirc)(?:$|\/)/.test(canonicalTarget) ||
     /(?:^|\/)(?:\.aws|\.config\/gh|\.config\/gemini)(?:$|\/)/.test(canonicalTarget) ||
     /(?:^|\/)(?:\.gemini\/oauth_creds\.json|\.dev\/rc\.local\.sh)(?:$|\/)/.test(canonicalTarget)
+  ) {
+    return true;
+  }
+  // Terraform's CLI config can hold a `credentials` token. Only the home-directory copy is
+  // denied (`~/.terraformrc`, or `terraform.rc` on Windows), because repositories such as
+  // this one track a test `.terraformrc` that agents need to read.
+  if (
+    /^(?:~|\$\{?home\}?|\/root|\/(?:users|home)\/[^/]+)\/\.terraformrc$/.test(canonicalTarget) ||
+    /(?:^|\/)terraform\.rc$/.test(canonicalTarget)
   ) {
     return true;
   }
