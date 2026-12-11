@@ -4,9 +4,10 @@ Measures how well local verification works, using Copilot as an independent thir
 is the measurement half of layer 3 of the trust pyramid; [tools/review](../review/README.md) is the
 local half.
 
-Copilot reviews every pull request with its own neutral instructions
-([.github/copilot-instructions.md](../../.github/copilot-instructions.md)), not the agents' system
-prompt. Each Copilot finding that is a real defect got past the tests, rulecheck and the contextless
+Copilot reviews every pull request with its standard setup: the repository's usual
+[.github/copilot-instructions.md](../../.github/copilot-instructions.md), and no review rubric or
+instructions written for this audit. Keeping it standard is what makes it a fair independent check
+of the local process. Each Copilot finding that is a real defect got past the tests, rulecheck and the contextless
 local review: it is an **escape**. The escape count per pull request is committed to
 [audit/copilot-stats.json](../../audit/copilot-stats.json), and a spike starts a remediation project.
 

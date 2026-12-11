@@ -94,7 +94,8 @@ environment variables, and commands that have a repository skill alternative.
 - [tools/review](../tools/review/README.md) builds a review prompt from the diff and
   [audit/REVIEW_RUBRIC.md](../audit/REVIEW_RUBRIC.md). The reviewing agent gets no plan or conversation, so
   it judges only what the repository contains (`make review`).
-- GitHub Copilot reviews each pull request as a third party. Authors mark every Copilot thread
+- GitHub Copilot reviews each pull request as a third party, with its standard setup so that it stays
+  independent of the local review. Authors mark every Copilot thread
   `audit: accepted`, `audit: rejected` or `audit: duplicate`, and
   [tools/copilot-audit](../tools/copilot-audit/README.md) records the counts in
   `audit/copilot-stats.json`. A rise in accepted findings means the lower layers are letting defects

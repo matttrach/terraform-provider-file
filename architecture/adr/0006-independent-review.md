@@ -14,7 +14,10 @@ whether they show that earlier checks are failing.
 
 - `tools/review` builds a review prompt from the diff and `audit/REVIEW_RUBRIC.md` only, excludes
   the author's working context (plans and agent configuration), and can pipe it to any agent
-  command. The reviewer reports `VERDICT: PASS` or `VERDICT: FAIL`.
+  command. The reviewer reports `VERDICT: PASS` or `VERDICT: FAIL`. It runs locally only; CI runs
+  no agent review.
+- Copilot keeps its standard review setup. Its instructions and settings are not tuned to this
+  process, so its findings stay an independent measure of the local review rather than a copy of it.
 - Authors answer every Copilot review thread with `audit: accepted`, `audit: rejected` or
   `audit: duplicate`. `tools/copilot-audit` records the counts per pull request in
   `audit/copilot-stats.json` and renders `audit/COPILOT_AUDIT.md`.
