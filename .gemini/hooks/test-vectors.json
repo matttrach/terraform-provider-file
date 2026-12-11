@@ -167,7 +167,22 @@
     "/usr/sbin/chown root:root file",
     "echo hello && /bin/rm -rf ./tmp",
     "timeout 10s rm -rf ./tmp",
-    "timeout -k 5s 10s rm -rf ./tmp"
+    "timeout -k 5s 10s rm -rf ./tmp",
+    "timeout --sig KILL 5 rm -rf y",
+    "timeout --sig KILL 5 bash -c \"rm -rf y\"",
+    "env --unse FOO rm -rf x",
+    "env -a foo /bin/rm -rf y",
+    "env --argv0 x rm -rf y",
+    "env --ch /tmp rm -rf x",
+    "sudo --chdir /tmp rm -rf y",
+    "sudo --us root rm -rf x",
+    "nice --adj 5 rm -rf x",
+    "xargs --max-a 1 rm",
+    "stdbuf --out L rm -rf x",
+    "ionice --cla 2 rm -rf x",
+    "watch --int 1 rm -rf x",
+    "chroot --users 0 / rm -rf x",
+    "env --a 1 --b 2 --c 3 --d 4 --e 5 --f 6 --g 7 --h 8 --i 9 ls"
   ],
   "harmlessWrapperCommands": [
     "sudo -u nobody echo hello",
@@ -184,7 +199,9 @@
     "git -C ./repo commit -m \"fix\"",
     "git --no-pager push origin main",
     "git apply patch.diff",
-    "git revert HEAD"
+    "git revert HEAD",
+    "timeout --sig KILL 5 git push --force",
+    "xargs --arg-f list git commit -m x"
   ],
   "wrappedBlockedCommands": [
     "watch rm -rf /",
@@ -258,7 +275,17 @@
     "env -iu HOME ls",
     "timeout -vk 5 10 ls",
     "env -uS ls",
-    "env -S'ls -la'"
+    "env -S'ls -la'",
+    "xargs -0 grep -l rm",
+    "env -i grep rm file",
+    "nice -10 go build",
+    "timeout -v 30 npm test",
+    "timeout --foreground 10 node x.js",
+    "xargs -0 -r -t -P 4 -n 1 grep -l foo",
+    "sudo -u root -E -H ls",
+    "env -- ls",
+    "watch -n 5 git status",
+    "nice -5 grep rm file"
   ],
   "xargsBlockedCommands": [
     "xargs -I {} rm -rf {}",
@@ -542,7 +569,15 @@
     "GIT_COMMON_DIR=/tmp/g git log",
     "XDG_CONFIG_HOME=/tmp/x git status",
     "GH_CONFIG_DIR=/tmp/x gh pr list",
-    "export GH_CONFIG_DIR=/tmp/x"
+    "export GH_CONFIG_DIR=/tmp/x",
+    "git ls-remote --upl=\"touch x\" origin",
+    "git clone --upl=\"touch x\" https://example.com/r.git",
+    "git fetch --upload=\"touch x\" origin",
+    "git clone --templ=/tmp/t https://example.com/r.git",
+    "git clone --conf core.fsmonitor=x https://example.com/r.git",
+    "git grep --open-files=vim foo",
+    "git archive --exe=x --remote=. HEAD",
+    "git submodule--helper foreach \"touch x\""
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -563,7 +598,12 @@
     "env FOO=bar git status",
     "export PATH=\"$HOME/bin:$PATH\"",
     "printf -v out %s hello",
-    "GIT_CONFIG_NOSYSTEM=1 git log"
+    "GIT_CONFIG_NOSYSTEM=1 git log",
+    "git log --ext-diff",
+    "git diff --exit-code",
+    "git grep --only-matching foo",
+    "git log --exclude=x --all",
+    "git clone --depth 1 https://example.com/r.git"
   ],
   "newMutatingGitCommands": [
     "git am patch.mbox",
@@ -637,7 +677,15 @@
     "git --git-dir /tmp/g fetch origin",
     "git lfs lock --force a.bin",
     "git lfs unlock --force a.bin",
-    "git lfs lock a.bin"
+    "git lfs lock a.bin",
+    "git fetch --refm=refs/heads/*:refs/heads/* origin",
+    "git fetch --refm refs/heads/*:refs/heads/* origin",
+    "git branch --del x",
+    "git branch --set-u=origin/x",
+    "git branch --unset",
+    "git branch --edit",
+    "git branch --mov a b",
+    "git tag -l --del v1"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -674,7 +722,11 @@
     "git config alias.co",
     "git tag -v v1.0.0",
     "git tag --verify v1.0.0",
-    "git lfs locks"
+    "git lfs locks",
+    "git branch --format='%(refname)' --merged main",
+    "git branch --sort=-committerdate",
+    "git branch --contains HEAD",
+    "git fetch --prune origin"
   ],
   "ghBlockedCommands": [
     "gh secret list",
@@ -719,7 +771,9 @@
     "gh repo clone o/r -- -qu 'touch x'",
     "gh gist clone abc -- --template=x",
     "gh gist clone abc -- -c core.fsmonitor=x",
-    "gh gist clone abc -- --upload-pack=x"
+    "gh gist clone abc -- --upload-pack=x",
+    "gh repo clone o/r -- --upl=x",
+    "gh repo clone o/r -- --templ=/tmp/t"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",

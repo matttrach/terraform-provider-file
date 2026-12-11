@@ -82,7 +82,7 @@ const {
   SAFE_GIT_CONFIG_KEY,
   GIT_PAGER_CONFIG_KEY,
   GIT_GLOBAL_OPTIONS_WITH_ARG,
-  GIT_EXEC_OPTION,
+  GIT_EXEC_OPTION_NAMES,
   GIT_MUTATING_SUBVERBS,
   MUTATING_GH_NOUNS,
   GH_NOUN_MUTATING_VERBS,
@@ -247,6 +247,153 @@ function isFlagConsumingArg(wrapper, flag) {
     return (
       flag === '-i' || flag === '-o' || flag === '-e' || flag === '--input' || flag === '--output' || flag === '--error'
     );
+  }
+  return false;
+}
+
+/**
+ * Wrapper options known to take no value: the short letters and the long names (without `--`).
+ * An option a wrapper does not list here or in isFlagConsumingArg may take the next word as its
+ * value, and getopt also accepts any unambiguous prefix of a long option (`timeout --sig KILL`),
+ * so the command after such an option is read both ways (see wrapperOptionMayTakeValue).
+ */
+const WRAPPER_OPTIONS_WITHOUT_VALUE = new Map([
+  ['command', ['p', []]],
+  ['exec', ['cl', []]],
+  [
+    'sudo',
+    [
+      'AbBEeHiKklNnPSsVv',
+      [
+        'askpass',
+        'background',
+        'bell',
+        'edit',
+        'list',
+        'login',
+        'non-interactive',
+        'preserve-env',
+        'preserve-groups',
+        'remove-timestamp',
+        'reset-timestamp',
+        'set-home',
+        'shell',
+        'stdin',
+        'validate',
+      ],
+    ],
+  ],
+  ['env', ['0iv', ['debug', 'ignore-environment', 'null']]],
+  [
+    'xargs',
+    ['0eilioprtx', ['exit', 'interactive', 'no-run-if-empty', 'null', 'open-tty', 'replace', 'show-limits', 'verbose']],
+  ],
+  ['time', ['alpqv', ['append', 'portability', 'quiet', 'verbose']]],
+  ['timeout', ['fpv', ['foreground', 'preserve-status', 'verbose']]],
+  // `nice -10 make`: the old form, with the adjustment attached
+  ['nice', ['0123456789', []]],
+  [
+    'watch',
+    [
+      'bcdegprtwx',
+      [
+        'beep',
+        'chgexit',
+        'color',
+        'differences',
+        'errexit',
+        'exec',
+        'no-color',
+        'no-rerun',
+        'no-title',
+        'no-wrap',
+        'precise',
+      ],
+    ],
+  ],
+  ['doas', ['Lns', []]],
+  ['chroot', ['', ['skip-chdir']]],
+  [
+    'unshare',
+    [
+      'CcfimnprTUu',
+      [
+        'cgroup',
+        'fork',
+        'ipc',
+        'keep-caps',
+        'kill-child',
+        'map-current-user',
+        'map-root-user',
+        'mount',
+        'mount-proc',
+        'net',
+        'pid',
+        'time',
+        'user',
+        'uts',
+      ],
+    ],
+  ],
+  ['screen', ['AadDiLlmOqRrUx', []]],
+  ['tmux', ['2CDlNuVv', []]],
+  ['setsid', ['cfw', ['ctty', 'fork', 'wait']]],
+  ['ionice', ['t', ['ignore']]],
+  ['caffeinate', ['dimsu', []]],
+]);
+
+/**
+ * Wrappers whose options may take a value they do not list (see WRAPPER_OPTIONS_WITHOUT_VALUE).
+ * Shells and interpreters are left out: their unknown options take no value, and the word after
+ * them is a script, which must not be skipped.
+ */
+const WRAPPERS_WITH_UNLISTED_OPTIONS = new Set([
+  'command',
+  'builtin',
+  'exec',
+  'sudo',
+  'env',
+  'nohup',
+  'xargs',
+  'time',
+  'timeout',
+  'nice',
+  'watch',
+  'doas',
+  'chroot',
+  'unshare',
+  'screen',
+  'tmux',
+  'setsid',
+  'stdbuf',
+  'ionice',
+  'caffeinate',
+  'busybox',
+  'toybox',
+]);
+
+/**
+ * Returns true when a wrapper option that isFlagConsumingArg does not know may still take the
+ * next word as its value: a long option that is not a known no-value option (an option the
+ * table misses, like `env --argv0 x`, or an abbreviation getopt accepts, like `sudo --us root`),
+ * or a short-option word whose first unknown letter is its last (`env -a x`).
+ * @param {string} wrapper - Wrapper name
+ * @param {string} flag - The option word, without `=value`
+ * @returns {boolean}
+ */
+export function wrapperOptionMayTakeValue(wrapper, flag) {
+  if (!WRAPPERS_WITH_UNLISTED_OPTIONS.has(wrapper) || flag === '--' || flag === '-' || !flag.startsWith('-')) {
+    return false;
+  }
+  const [letters, longNames] = WRAPPER_OPTIONS_WITHOUT_VALUE.get(wrapper) ?? ['', []];
+  if (flag.startsWith('--')) {
+    const name = flag.slice(2);
+    return name !== 'help' && name !== 'version' && !longNames.includes(name);
+  }
+  for (let c = 1; c < flag.length; c++) {
+    if (!letters.includes(flag[c])) {
+      return c === flag.length - 1;
+    }
   }
   return false;
 }
@@ -1830,6 +1977,8 @@ function extractExecutables(rawTokens, depth = 0) {
        * preventing the wrapper's own flags from being misidentified as bare executables.
        */
       let payloadFoundInWrapper = false;
+      /** Indexes of options that may take a value, already read both ways (step 4 below). */
+      const maybeValueOptions = new Set();
       while (idx < tokens.length) {
         const flag = tokens[idx];
         // `command -v rm` and `command -V rm` only print how the name resolves.
@@ -2050,7 +2199,18 @@ function extractExecutables(rawTokens, depth = 0) {
             continue;
           }
 
-          // 4. Any other flag takes no value: skip just the flag.
+          // 4. Any other flag is read as taking no value. An option the wrapper may not list, or
+          // an abbreviation (`timeout --sig KILL 5 rm`), may take the next word, so the words
+          // after that are also read as the command; the options already read that way are left
+          // out of that reading, so each combination is read once. Each such reading is one
+          // level deeper, so a wrapper with more such options than the depth limit is denied.
+          if (wrapperOptionMayTakeValue(baseName, flag) && idx + 1 < tokens.length) {
+            const knownOptions = tokens
+              .slice(wrapperArgsStart, idx)
+              .filter((_, k) => !maybeValueOptions.has(wrapperArgsStart + k));
+            executables.push(...extractExecutables([token, ...knownOptions, ...tokens.slice(idx + 2)], depth + 1));
+            maybeValueOptions.add(idx);
+          }
           idx++;
           continue;
         }
@@ -2297,14 +2457,18 @@ function fetchWritesLocalRefs(subCmdArgs) {
       positionals.push(...subCmdArgs.slice(i + 1));
       break;
     }
-    if (arg.startsWith('--refmap=')) {
-      refmaps.push(arg.slice('--refmap='.length));
+    // git also takes a prefix of the option (`--refm=...`), as in isGitLongOption.
+    if (isGitLongOption(arg, ['refmap'])) {
+      const eq = arg.indexOf('=');
+      if (eq !== -1) {
+        refmaps.push(arg.slice(eq + 1));
+      } else {
+        refmaps.push(subCmdArgs[i + 1] ?? '');
+        i++;
+      }
       continue;
     }
     if (FETCH_OPTIONS_WITH_ARG.has(arg)) {
-      if (arg === '--refmap') {
-        refmaps.push(subCmdArgs[i + 1] ?? '');
-      }
       i++;
       continue;
     }
@@ -2473,7 +2637,7 @@ function isStatementMutatingGit(statement) {
       const subCmdArgs = args.slice(subCmdIdx + 1);
 
       // Options that make git run a command they name (`--upload-pack=...`, `grep -O...`).
-      if (subCmdArgs.some((a) => GIT_EXEC_OPTION.test(a))) {
+      if (subCmdArgs.some((a) => isGitLongOption(a, GIT_EXEC_OPTION_NAMES))) {
         return true;
       }
       if (
@@ -2544,27 +2708,29 @@ function isStatementMutatingGit(statement) {
             (a) =>
               a === '-d' ||
               a === '-D' ||
-              a === '--delete' ||
               a.startsWith('-d') ||
               a.startsWith('-D') ||
               a === '-m' ||
               a === '-M' ||
-              a === '--move' ||
               a.startsWith('-m') ||
               a.startsWith('-M') ||
               a === '-c' ||
               a === '-C' ||
-              a === '--copy' ||
               a.startsWith('-c') ||
               a.startsWith('-C') ||
               // `-u<upstream>` is the attached form of `-u <upstream>`
               a.startsWith('-u') ||
-              a === '--set-upstream-to' ||
-              a.startsWith('--set-upstream-to=') ||
-              a === '--unset-upstream' ||
-              a === '--edit-description' ||
               a === '-f' ||
-              a === '--force',
+              // Long options, also abbreviated (`--del`, `--set-u=x`), as in isGitLongOption.
+              isGitLongOption(a, [
+                'delete',
+                'move',
+                'copy',
+                'force',
+                'set-upstream-to',
+                'unset-upstream',
+                'edit-description',
+              ]),
           )
         ) {
           return true;
@@ -2608,13 +2774,12 @@ function isStatementMutatingGit(statement) {
             (a) =>
               a === '-d' ||
               a === '-D' ||
-              a === '--delete' ||
               a.startsWith('-d') ||
               a.startsWith('-D') ||
               a === '-a' ||
               a === '-s' ||
               a === '-f' ||
-              a === '--force',
+              isGitLongOption(a, ['delete', 'force']),
           )
         ) {
           return true;
@@ -2962,18 +3127,32 @@ function isLiteralPathBlacklisted(target, options) {
 const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch', 'search_file_content']);
 
 /**
+ * Returns true when `arg` is one of the long options `names`, alone or with `=value`. git's
+ * option parser accepts any unambiguous prefix of a long option (`--upl=x` is
+ * `--upload-pack=x`, `--templ=dir` is `--template=dir`), so every prefix matches. An
+ * ambiguous prefix makes git fail without running anything, so matching it too is harmless.
+ * @param {string} arg - One argument
+ * @param {string[]} names - Long option names without the leading `--`
+ * @returns {boolean}
+ */
+export function isGitLongOption(arg, names) {
+  const m = arg.match(/^--([^=]+)/);
+  return m !== null && names.some((name) => name.startsWith(m[1]));
+}
+
+/**
  * Returns true for a git clone option that can install hooks that run during the initial
  * checkout: a template directory or a config value (`--template`, `--config`, `-c`).
  * @param {string} a - One argument
  * @returns {boolean}
  */
 function isCloneHookOption(a) {
-  return a.startsWith('--template') || a.startsWith('--config') || (/^-[a-zA-Z]*c/.test(a) && !a.startsWith('--'));
+  return isGitLongOption(a, ['template', 'config']) || (/^-[a-zA-Z]*c/.test(a) && !a.startsWith('--'));
 }
 
 /**
  * Returns true when git clone options can run a command: a hook option (isCloneHookOption), an
- * option that names a command (GIT_EXEC_OPTION, `--upload-pack=...`), or `-u` (upload-pack) in a
+ * option that names a command (GIT_EXEC_OPTION_NAMES, `--upload-pack=...`), or `-u` (upload-pack) in a
  * short-option cluster. These are the `git clone` checks, applied to the options that
  * `gh repo clone` and `gh gist clone` pass to git after `--`.
  * @param {string[]} args - The options passed to git clone
@@ -2981,7 +3160,10 @@ function isCloneHookOption(a) {
  */
 export function cloneArgsRunCommand(args) {
   return args.some(
-    (a) => isCloneHookOption(a) || GIT_EXEC_OPTION.test(a) || (/^-[a-zA-Z]*u/.test(a) && !a.startsWith('--')),
+    (a) =>
+      isCloneHookOption(a) ||
+      isGitLongOption(a, GIT_EXEC_OPTION_NAMES) ||
+      (/^-[a-zA-Z]*u/.test(a) && !a.startsWith('--')),
   );
 }
 

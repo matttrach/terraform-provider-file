@@ -887,6 +887,50 @@ test('braceRange expands letter and number ranges with an optional step', async 
   assert.strictEqual(braceRange('1..100000').length, 257);
 });
 
+test('isGitLongOption matches a long option, its value, and every prefix git accepts', async () => {
+  const { isGitLongOption } = await import('./block-restricted-commands.mjs');
+  const names = ['upload-pack', 'template'];
+  assert.strictEqual(isGitLongOption('--upload-pack', names), true);
+  assert.strictEqual(isGitLongOption('--upload-pack=x', names), true);
+  assert.strictEqual(isGitLongOption('--upl=x', names), true);
+  assert.strictEqual(isGitLongOption('--u', names), true);
+  assert.strictEqual(isGitLongOption('--templ', names), true);
+  assert.strictEqual(isGitLongOption('--upload-packs', names), false);
+  assert.strictEqual(isGitLongOption('--tags', names), false);
+  assert.strictEqual(isGitLongOption('-u', names), false);
+  assert.strictEqual(isGitLongOption('--', names), false);
+  assert.strictEqual(isGitLongOption('--=x', names), false);
+  assert.strictEqual(isGitLongOption('upload-pack', names), false);
+});
+
+test('wrapperOptionMayTakeValue flags wrapper options that may take the next word', async () => {
+  const { wrapperOptionMayTakeValue } = await import('./block-restricted-commands.mjs');
+  // Unknown or abbreviated long options
+  assert.strictEqual(wrapperOptionMayTakeValue('timeout', '--sig'), true);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '--argv0'), true);
+  assert.strictEqual(wrapperOptionMayTakeValue('stdbuf', '--out'), true);
+  assert.strictEqual(wrapperOptionMayTakeValue('chroot', '--users'), true);
+  // Known no-value long options
+  assert.strictEqual(wrapperOptionMayTakeValue('timeout', '--foreground'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('xargs', '--null'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '--help'), false);
+  // Short options: only when the first unknown letter ends the word
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '-a'), true);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '-ia'), true);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '-afoo'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '-i'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('xargs', '-0rt'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('nice', '-10'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('nice', '-5'), false);
+  // End of options, a lone dash, operands, and wrappers whose unknown options take no value
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '--'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', '-'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('env', 'ls'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('bash', '--norc'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('node', '--test'), false);
+  assert.strictEqual(wrapperOptionMayTakeValue('find', '-name'), false);
+});
+
 test('importing the hook leaves console and stdout working', async () => {
   await import('./block-restricted-commands.mjs');
   assert.strictEqual(console.log, consoleLogAtLoad);

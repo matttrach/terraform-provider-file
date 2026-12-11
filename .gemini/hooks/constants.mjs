@@ -181,9 +181,11 @@ export const GIT_GLOBAL_OPTIONS_WITH_ARG = new Set([
 ]);
 
 /**
- * Git options that make git run a command they name, on any subcommand.
+ * Long options that make git run a command they name, on any subcommand. git accepts any
+ * unambiguous prefix of a long option (`--upl=...` is `--upload-pack=...`), so they are matched
+ * by prefix (see isGitLongOption).
  */
-export const GIT_EXEC_OPTION = /^--(?:upload-pack|receive-pack|exec|open-files-in-pager|extcmd)(?:=|$)/;
+export const GIT_EXEC_OPTION_NAMES = ['upload-pack', 'receive-pack', 'exec', 'open-files-in-pager', 'extcmd'];
 
 export const SHELL_WRAPPERS = new Set([
   'command',
@@ -258,6 +260,8 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'revert',
   'bisect',
   'worktree',
+  // Internal plumbing behind `git submodule`: `submodule--helper foreach` runs a command.
+  'submodule--helper',
   'gc',
   'repack',
   'config',
