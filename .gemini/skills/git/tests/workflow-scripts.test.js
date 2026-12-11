@@ -18,6 +18,7 @@ import {
 import {
   abortRebase,
   continueRebase,
+  fetchedCommitFor,
   formatRebaseResult,
   parseRebaseArgs,
   rebaseStatus,
@@ -692,6 +693,7 @@ test('git skill - rebase.js', async (t) => {
       // The hook stalled before any rebase state existed, so --abort would only fail
       const text = formatRebaseResult(result);
       assert.match(text, /No rebase is in progress, so there is\nnothing to continue or abort/);
+      assert.match(text, /Only git was stopped: a hook it started may still be running/);
       assert.doesNotMatch(text, /rebase\.js --abort/);
       assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'feature change');
     } finally {
@@ -915,12 +917,12 @@ test('git skill - rebase.js', async (t) => {
       let result = await startRebase({ onto: 'side', cwd: dir });
       assert.notStrictEqual(result.status, 'done');
       assert.match(result.output, /gpg|sign/i);
-      if (result.status === 'conflict') {
-        const text = formatRebaseResult(result);
-        assert.match(text, /Signing the commit failed[\s\S]*--no-gpg-sign/);
-        assert.doesNotMatch(text, /No conflicted files remain/);
-        await abortRebase({ cwd: dir });
-      }
+      // The first pick fails to sign, so git stops with the rebase in progress
+      assert.strictEqual(result.status, 'conflict');
+      const text = formatRebaseResult(result);
+      assert.match(text, /Signing the commit failed[\s\S]*--no-gpg-sign/);
+      assert.doesNotMatch(text, /No conflicted files remain/);
+      await abortRebase({ cwd: dir });
       result = await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
       assert.strictEqual(result.status, 'done');
     } finally {
@@ -1077,6 +1079,7 @@ test('git skill - rebase.js', async (t) => {
         'git rebase --continue timed out after 600s and was stopped. Run rebase.js --status to see where it stopped.',
     });
     assert.match(out, /stalled and was stopped/);
+    assert.match(out, /Only git was stopped: a hook or other program it\nstarted may still be running/);
     assert.match(out, /rebase\.js --abort/);
     assert.doesNotMatch(out, /No conflicted files remain/);
   });
@@ -1283,6 +1286,71 @@ test('git skill - rebase.js', async (t) => {
     }
   });
 
+  await t.test('fetchedCommitFor finds the branch on any FETCH_HEAD line', () => {
+    const a = 'a'.repeat(40);
+    const b = 'b'.repeat(40);
+    // A full `git fetch origin` lists every branch; the requested one need not be first
+    const full = [
+      `${a}\t\tbranch 'main' of https://example.com/o/r`,
+      `${b}\tnot-for-merge\tbranch 'fix/x' of https://example.com/o/r`,
+      '',
+    ].join('\n');
+    assert.strictEqual(fetchedCommitFor(full, 'fix/x'), b);
+    assert.strictEqual(fetchedCommitFor(full, 'main'), a);
+    assert.strictEqual(fetchedCommitFor(full, 'fix'), null);
+    assert.strictEqual(fetchedCommitFor(`${a}\t\ttag 'main' of https://example.com/o/r\n`, 'main'), null);
+    assert.strictEqual(fetchedCommitFor(null, 'main'), null);
+  });
+
+  await t.test('--fetch explains a FETCH_HEAD that has no entry for the branch', async () => {
+    const { root, seed, clone } = await makeClonedRepo();
+    try {
+      runGit(clone, 'switch', '-q', '-c', 'fix/y');
+      await commitFile(clone, 'c.txt', 'c\n', 'fix change');
+      await commitFile(seed, 'a.txt', 'three\n', 'upstream change');
+      runGit(seed, 'push', '-q', 'origin', 'HEAD:main');
+      // A git shim on PATH stands in for a concurrent fetch (an editor's autofetch) that rewrites
+      // FETCH_HEAD with another branch right after the script's own fetch
+      const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+      const shimDir = path.join(root, 'shim');
+      await fs.mkdir(shimDir);
+      await fs.writeFile(
+        path.join(shimDir, 'git'),
+        [
+          '#!/bin/sh',
+          `"${realGit}" "$@"`,
+          'status=$?',
+          'for a in "$@"; do',
+          '  if [ "$a" = fetch ]; then',
+          `    printf '%s\\t\\tbranch %s of x\\n' ${'0'.repeat(40)} "'other'" > "$("${realGit}" rev-parse --git-path FETCH_HEAD)"`,
+          '    break',
+          '  fi',
+          'done',
+          'exit $status',
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      const savedPath = process.env.PATH;
+      const before = runGit(clone, 'rev-parse', 'HEAD').trim();
+      process.env.PATH = `${shimDir}${path.delimiter}${savedPath}`;
+      try {
+        await assert.rejects(
+          startRebase({ gpgSign: false, onto: 'origin/main', fetch: true, cwd: clone }),
+          /FETCH_HEAD has no entry for 'origin\/main' after the fetch \(a concurrent fetch/,
+        );
+      } finally {
+        process.env.PATH = savedPath;
+      }
+      assert.strictEqual(runGit(clone, 'rev-parse', 'HEAD').trim(), before);
+      // Without the competing fetch, the same rebase goes ahead
+      const result = await startRebase({ gpgSign: false, onto: 'origin/main', fetch: true, cwd: clone });
+      assert.strictEqual(result.status, 'done');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   await t.test('reports conflicted and unstaged paths relative to the working directory', async () => {
     const dir = await makeRepo();
     try {
@@ -1349,7 +1417,7 @@ test('git skill - SKILL.md rebase section lists every guard rebase.js enforces',
 });
 
 test('git skill - protected-branch wording', async () => {
-  // push, amend, rename, and rebase share one policy, so their help and SKILL.md should describe all of it
+  // push, amend, rename, rebase, and commit share one policy, so their help and SKILL.md should describe all of it
   const skillDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const rule = /any branch whose\s+last\s+segment is `?main`? or `?master`?/;
   for (const script of ['push.js', 'rename-branch.js', 'rebase.js']) {
@@ -1357,7 +1425,13 @@ test('git skill - protected-branch wording', async () => {
     assert.match(source, rule, `${script} help should describe the full protected-branch rule`);
   }
   const skill = await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
-  for (const heading of ['**Rename Branch', '**Rebase (']) {
+  for (const heading of [
+    '**Rename Branch',
+    '**Rebase (',
+    '### 6. Create Compliant Commits',
+    '### 7. Amend Commit Safely',
+    '### 8. Push Branch Safely',
+  ]) {
     const start = skill.indexOf(heading);
     assert.ok(start >= 0, heading);
     assert.match(skill.slice(start, skill.indexOf('```', start)), rule, `${heading} should describe the full rule`);

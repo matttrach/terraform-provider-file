@@ -1548,6 +1548,14 @@ test('github-pr skill - findPR unit tests', async (t) => {
     const pr = await findPR({ octokit: early.octokit, owner: 'o', repo: 'r', target: 'b' });
     assert.strictEqual(pr.number, 33);
     assert.strictEqual(early.served.pages, 3);
+    // An explicit owner:branch is not rescanned by head.ref (which would match any fork's
+    // branch of that name) and does not suggest the owner:branch form it already used
+    const forked = makeOctokit(() => [{ number: 5, state: 'open', head: { ref: 'other-owner:b' } }]);
+    await assert.rejects(findPR({ octokit: forked.octokit, owner: 'o', repo: 'r', target: 'me:b' }), (err) => {
+      assert.strictEqual(err.message, "No pull request found for branch 'me:b' in o/r.");
+      return true;
+    });
+    assert.strictEqual(forked.served.pages, 0);
   });
 
   await t.test('resolves PR from GitHub PR URL', async () => {
@@ -3956,6 +3964,19 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
     assert.match(errors[1], /Not Found/);
   });
 
+  await t.test('runCli prints help through the injected log', async () => {
+    const logged = [];
+    const { exitCode } = await runCli(['--help'], {
+      getRepoDetails: async () => assert.fail('help must not detect the repository'),
+      getOctokit: async () => assert.fail('help must not create a client'),
+      log: (m) => logged.push(m),
+      error: (m) => assert.fail(m),
+    });
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(logged.length, 1);
+    assert.match(logged[0], /^Usage: find_pr\.js /);
+  });
+
   await t.test('view_pr.js is an alias for find_pr.js', async () => {
     const viewPr = await import('../scripts/view_pr.js');
     assert.strictEqual(viewPr.runCli, runCli);
@@ -4225,4 +4246,29 @@ test('wrapGraphqlWithFallback does not retry a mutation response that carries pa
   assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
   assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);
   assert.strictEqual(isGraphqlMutation(undefined), true);
+});
+
+test('github-pr - the retry helpers in the three auth.js copies stay identical', async () => {
+  // Skills are self-contained, so github-pr, github-ci, and github-issues each carry auth.js.
+  // A fix to the GraphQL retry guard must reach every copy.
+  const skillsDir = path.resolve(import.meta.dirname, '../..');
+  const sources = await Promise.all(
+    ['github-pr', 'github-ci', 'github-issues'].map((skill) =>
+      fs.readFile(path.join(skillsDir, skill, 'scripts', 'auth.js'), 'utf8'),
+    ),
+  );
+  for (const name of [
+    'getAuthToken',
+    'hasPartialData',
+    'mutationMayHaveApplied',
+    'isGraphqlMutation',
+    'wrapGraphqlWithFallback',
+  ]) {
+    const bodies = sources.map(
+      (source) => source.match(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\([\\s\\S]*?\\n}\\n`))?.[0],
+    );
+    assert.ok(bodies[0], `${name} not found in github-pr/scripts/auth.js`);
+    assert.strictEqual(bodies[1], bodies[0], `github-ci/scripts/auth.js ${name} differs from github-pr's`);
+    assert.strictEqual(bodies[2], bodies[0], `github-issues/scripts/auth.js ${name} differs from github-pr's`);
+  }
 });

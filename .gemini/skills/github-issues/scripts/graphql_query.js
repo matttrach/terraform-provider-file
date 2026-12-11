@@ -660,14 +660,30 @@ async function assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, fi
   }
 }
 
+/**
+ * Parses the command line, resolving {owner}/{repo}/{branch} placeholders (from -R/--repo when
+ * given) and parsing again with their values.
+ * @param {string[]} argv
+ * @param {object} [deps] Injected for tests.
+ * @param {(repo?: string) => Promise<{owner: string, repo: string}>} [deps.getRepo]
+ * @returns {Promise<object>} The parseGraphqlArgs result.
+ */
+export async function parseGraphqlCli(argv, { getRepo } = {}) {
+  const options = parseGraphqlArgs(argv);
+  if (!options.needsPlaceholders) {
+    return options;
+  }
+  const placeholders = await resolvePlaceholders(options.needsPlaceholders, {
+    repo: options.repo,
+    ...(getRepo ? { getRepo } : {}),
+  });
+  return parseGraphqlArgs(argv, { placeholders });
+}
+
 async function main() {
   let options;
   try {
-    options = parseGraphqlArgs(process.argv.slice(2));
-    if (options.needsPlaceholders) {
-      const placeholders = await resolvePlaceholders(options.needsPlaceholders, { repo: options.repo });
-      options = parseGraphqlArgs(process.argv.slice(2), { placeholders });
-    }
+    options = await parseGraphqlCli(process.argv.slice(2));
   } catch (err) {
     console.error(`❌ ${err.message}`);
     console.error('Run with --help for usage.');

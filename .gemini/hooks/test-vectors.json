@@ -265,7 +265,13 @@
     "find . -newer .env",
     "find .git -name config",
     "grep -rn foo . --include=.env",
-    "grep -- --exclude-dir .env"
+    "grep -- --exclude-dir .env",
+    "find . -name .env",
+    "find . -name .env | xargs cat",
+    "find . -name .env -print0 | xargs -0 cat",
+    "find . -name .env | while read f; do cat \"$f\"; done",
+    "find ~ -name id_rsa | xargs cat",
+    "find ~ -path \"*/.ssh/*\" -type f | xargs cat"
   ],
   "findAllowedCommands": [
     "find . -name '*.go'",
@@ -275,9 +281,10 @@
     "find . -name '*.go' ! -path './.git/*' -exec grep -l foo {} +",
     "find . -path ./.git -prune -o -type f -print",
     "find . -path ./.git -prune -o -type f -exec grep -l foo {} +",
-    "find . -name .env",
     "grep -rn foo . --exclude-dir=.git",
-    "grep -rn foo . --exclude-dir .git --exclude=.env"
+    "grep -rn foo . --exclude-dir .git --exclude=.env",
+    "find . -name '*.go' | xargs grep -l foo",
+    "find . -not -name .env -type f | xargs cat"
   ],
   "blockedWebFetchPayloads": [
     {

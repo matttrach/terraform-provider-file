@@ -2869,6 +2869,13 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.strictEqual(parsed5.message, 'docs: x');
     assert.strictEqual(parsed5.push, false);
     assert.deepStrictEqual(parsed5.files, ['-A', '--amend', '-p', 'a.txt']);
+
+    // -s/--signoff (as with git commit -s and amend.js) is accepted; signoff is always added
+    for (const flag of ['-s', '--signoff']) {
+      const parsed = parseCommitOptions([flag, '-m', 'fix: signed']);
+      assert.strictEqual(parsed.message, 'fix: signed');
+      assert.ok(!parsed.help);
+    }
   });
 
   await t.test('parseCommitOptions keeps -m values literal and rejects empty --files', () => {

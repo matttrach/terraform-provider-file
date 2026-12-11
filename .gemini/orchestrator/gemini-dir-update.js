@@ -781,7 +781,10 @@ export async function pruneStaleEntries(
         await fs.rm(targetEntryPath, { recursive: true, force: true });
       }
     } else {
-      log(`📌 [Sync] Keeping target-only entry not installed by a previous sync: ${entryRelPath}`);
+      // cleanObsoleteFiles reports a kept obsolete path itself, so it is logged only once
+      if (!OBSOLETE_TARGET_ARTIFACTS.includes(`.gemini/${entryRelPath}`)) {
+        log(`📌 [Sync] Keeping target-only entry not installed by a previous sync: ${entryRelPath}`);
+      }
       result.kept.push(entryRelPath);
     }
   }

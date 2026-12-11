@@ -2020,6 +2020,7 @@ test('github-ci skill - view_run', async (t) => {
     };
     const result = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, attempt: 1 });
     assert.strictEqual(result.run, attemptRun);
+    assert.strictEqual(result.requestedAttempt, 1);
     assert.deepStrictEqual(calls, [
       ['run', { owner: 'o', repo: 'r', run_id: 9, attempt_number: 1 }],
       ['jobs', true, { owner: 'o', repo: 'r', run_id: 9, attempt_number: 1, per_page: 100 }],
@@ -2269,6 +2270,19 @@ test('github-ci skill - view_run', async (t) => {
     // The download hint names the run and, when given, the repository it came from
     assert.match(formatViewRun(result, { limit: 2, repoSpec: 'other/repo' }), /download_logs\.js \d+ -R other\/repo /);
     assert.doesNotMatch(text, / -R /);
+    // download_logs.js saves the latest attempt, so the hint says so when another one is shown
+    assert.doesNotMatch(text, /latest attempt/);
+    const attemptText = formatViewRun({ ...result, requestedAttempt: 1 }, { limit: 2 });
+    assert.match(
+      attemptText,
+      /download_logs\.js saves the latest attempt's job logs, which may not be the attempt shown/,
+    );
+    const olderJob = { ...result.logs[0], job: { ...result.logs[0].job, run_attempt: 1 } };
+    const olderText = formatViewRun(
+      { ...result, run: { ...result.run, run_attempt: 2 }, logs: [olderJob] },
+      { limit: 2 },
+    );
+    assert.match(olderText, /saves the latest attempt's job logs/);
   });
 
   await t.test('viewRun marks unavailable logs', async () => {

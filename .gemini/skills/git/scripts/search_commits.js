@@ -787,7 +787,9 @@ Scope:
 Output:
   -p, --show-matches          With -S or -G, print the changed lines that match, with diff context and
                               line numbers (alias --patch). Replaces 'git log -p | grep -C N'.
-                              Prints at most ${MAX_MATCH_LINES} diff lines (matches plus context) per search
+                              Prints at most ${MAX_MATCH_LINES} diff lines (matches plus context) per search,
+                              but git's full patch for each matching commit is read first; on commits
+                              that touch large generated files, narrow with -- <path> or a lower -n.
   -C, --context <lines>       Diff lines around each match with --show-matches (default: ${DEFAULT_MATCH_CONTEXT}; -A/-B
                               are accepted and use the larger value)
       --body                  Include the full commit message body

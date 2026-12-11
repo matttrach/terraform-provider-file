@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath, URL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   describeProjectError,
   parseScopeMessage,
@@ -28,6 +28,7 @@ import {
   coerceFieldValue,
   describeGraphqlErrors,
   parseGraphqlArgs,
+  parseGraphqlCli,
   resolvePlaceholders,
   usedPlaceholders,
   getSkillRepoRoot,
@@ -52,6 +53,7 @@ import {
   normalizeProjectFieldValue,
   parseReadArgs,
   projectsOutcome,
+  reportProjectsOutcome,
   readIssue,
 } from '../scripts/read_issue.js';
 
@@ -995,6 +997,33 @@ test('github-issues skill - projects', async (t) => {
     assert.match(projects.errors[1], /1 project item\(s\) are hidden/);
   });
 
+  await t.test('fetchProjects reports projects unavailable when partial data has no project items', async () => {
+    // GitHub nulls projectItems itself when the token cannot read projects; that is not "no projects"
+    const partial = Object.assign(new Error('Request failed due to following response errors'), {
+      name: 'GraphqlResponseError',
+      data: { repository: { issueOrPullRequest: { projectItems: null } } },
+      errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }],
+    });
+    const throwing = {
+      graphql: async () => {
+        throw partial;
+      },
+    };
+    const projects = await fetchProjects({ octokit: throwing, owner: 'o', repo: 'r', number: 5 });
+    assert.deepStrictEqual(projects.items, []);
+    assert.strictEqual(projects.errors.length, 1);
+    assert.match(projects.errors[0], /^Projects unavailable: /);
+    assert.strictEqual(projectsOutcome({ projects }).failed, true);
+    // A response without the connection and without an error is not "no projects" either
+    const empty = await fetchProjects({
+      octokit: { graphql: async () => ({ repository: { issueOrPullRequest: {} } }) },
+      owner: 'o',
+      repo: 'r',
+      number: 5,
+    });
+    assert.deepStrictEqual(empty.errors, ['Projects unavailable: GitHub returned no project items for the issue.']);
+  });
+
   await t.test('fetchProjects reports truncation and errors without throwing', async () => {
     const truncated = await fetchProjects({
       octokit: { graphql: async () => projectsResponse([projectItem()], 60) },
@@ -1140,9 +1169,20 @@ test('github-issues skill - projects', async (t) => {
       },
     );
     assert.deepStrictEqual(projectsOutcome(noProjects), { warnings: [], failed: false });
-    const cliSource = await fs.promises.readFile(new URL('../scripts/read_issue.js', import.meta.url), 'utf8');
-    assert.match(cliSource, /if \(failed\) \{\s*process\.exitCode = 1;/);
-    assert.match(cliSource, /if \(options\.json\) \{\s*for \(const warning of projectWarnings\) \{\s*console\.error\(/);
+    // The CLI exits 1 on a failed lookup and names the reason on stderr in both output modes
+    for (const json of [false, true]) {
+      const errors = [];
+      assert.strictEqual(reportProjectsOutcome(failed, { json, error: (m) => errors.push(m) }), 1);
+      assert.deepStrictEqual(errors, ['⚠️ Projects unavailable: No GitHub CLI login found.']);
+    }
+    // Other warnings are on stderr only with --json; the text output already shows them
+    const partial = { projects: { items: [], errors: ['Only the first 50 of 60 project items were retrieved.'] } };
+    const partialErrors = [];
+    assert.strictEqual(reportProjectsOutcome(partial, { error: (m) => partialErrors.push(m) }), 0);
+    assert.deepStrictEqual(partialErrors, []);
+    assert.strictEqual(reportProjectsOutcome(partial, { json: true, error: (m) => partialErrors.push(m) }), 0);
+    assert.deepStrictEqual(partialErrors, ['⚠️ Only the first 50 of 60 project items were retrieved.']);
+    assert.strictEqual(reportProjectsOutcome(noProjects, { json: true, error: (m) => assert.fail(m) }), 0);
   });
 
   await t.test('readIssue adds projects only when requested and formatIssue renders them', async () => {
@@ -1524,8 +1564,21 @@ test('github-issues skill - graphql_query', async (t) => {
       owner: 'acme',
       repo: 'widgets',
     });
-    const cliSource = await fs.promises.readFile(new URL('../scripts/graphql_query.js', import.meta.url), 'utf8');
-    assert.match(cliSource, /resolvePlaceholders\(options\.needsPlaceholders, \{ repo: options\.repo \}\)/);
+    // The CLI parse resolves placeholders from -R, not from the workspace
+    let cliAsked;
+    const cli = await parseGraphqlCli(['-R', 'rancher/tf', '-F', 'owner={owner}', '-f', 'query=query { x }'], {
+      getRepo: async (value) => {
+        cliAsked = value;
+        return { owner: 'rancher', repo: 'tf' };
+      },
+    });
+    assert.strictEqual(cliAsked, 'rancher/tf');
+    assert.deepStrictEqual(cli.variables, { owner: 'rancher' });
+    assert.strictEqual(cli.needsPlaceholders, undefined);
+    const plain = await parseGraphqlCli(['-F', 'n=1', 'query { x }'], {
+      getRepo: async () => assert.fail('no placeholder, so no repository lookup'),
+    });
+    assert.deepStrictEqual(plain.variables, { n: 1 });
     // Mocks go on this subtest's context, so they are restored before the next subtest runs
     mockMethod(tt, sys, 'execFileAsync', async (cmd, args) => {
       assert.deepStrictEqual([cmd, ...args], ['git', 'branch', '--show-current']);

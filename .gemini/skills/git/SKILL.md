@@ -186,7 +186,7 @@ node ./scripts/unstage-files.js --all
 
 ### 6. Create Compliant Commits
 
-To create a commit that blocks commits to protected branches, validates against Conventional Commits, verifies product boundary semver rules (changes outside the product roots cannot use `feat` or `!`), and runs spell checks:
+To create a commit that blocks commits to protected branches (`main`, `master`, any branch whose last segment is `main` or `master` such as `fix/main`, and the default branch of any remote), validates against Conventional Commits, verifies product boundary semver rules (changes outside the product roots cannot use `feat` or `!`), and runs spell checks:
 
 ```bash
 node ./scripts/commit.js -m "fix: your commit message"
@@ -216,7 +216,7 @@ node ./scripts/commit.js -m "fix: your commit message" --push
 
 ### 7. Amend Commit Safely
 
-To safely amend the latest commit with your developer signature (`-s`), validate commit message compliance, or fix the commit message:
+To safely amend the latest commit with your developer signature (`-s`), validate commit message compliance, or fix the commit message (amending is refused on a detached HEAD and on protected branches: `main`, `master`, any branch whose last segment is `main` or `master`, and the default branch of any remote):
 
 ```bash
 node ./scripts/amend.js [-m "fix: your updated commit message"]
@@ -244,7 +244,7 @@ node ./scripts/amend.js --dry-run
 
 ### 8. Push Branch Safely
 
-To safely push local commits on the current branch to your personal fork remote (`origin`) with ancestry and branch guardrails:
+To safely push local commits on the current branch to your personal fork remote (`origin`) with ancestry and branch guardrails (pushing to a protected branch is refused: `main`, `master`, any branch whose last segment is `main` or `master` such as `fix/main`, and the default branch of any remote):
 
 ```bash
 node ./scripts/push.js

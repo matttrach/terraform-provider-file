@@ -651,6 +651,29 @@ test('gemini-dir-update unit tests', async (t) => {
     }
   });
 
+  await t.test('copyGeminiDir and cleanObsoleteFiles report a kept obsolete target-only file once', async () => {
+    const sourceGemini = path.join(tmpBase, 'obsolete-once-src');
+    const targetRoot = path.join(tmpBase, 'obsolete-once-dest');
+    const targetGemini = path.join(targetRoot, '.gemini');
+    await fs.mkdir(sourceGemini, { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'system.md'), '# System\n');
+    await fs.mkdir(path.join(targetGemini, 'agents'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+    await fs.writeFile(path.join(targetGemini, 'agents', 'mine.toml'), 'name = "mine"\n');
+    const logs = [];
+    const log = (m) => logs.push(m);
+
+    const res = await copyGeminiDir(sourceGemini, targetGemini, { log });
+    await cleanObsoleteFiles(targetRoot, { log, managed: res.previousManifest ?? null });
+
+    assert.deepStrictEqual(res.kept.sort(), ['agents/mine.toml', 'agents/quality_assurance.toml']);
+    const mentions = logs.filter((m) => m.includes('quality_assurance.toml'));
+    assert.strictEqual(mentions.length, 1, mentions.join('\n'));
+    assert.match(mentions[0], /Skipping possibly user-owned path/);
+    assert.ok(logs.some((m) => m.includes('Keeping target-only entry') && m.includes('agents/mine.toml')));
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'agents', 'quality_assurance.toml')), true);
+  });
+
   await t.test('copyGeminiDir: keeps every target-only file when there is no previous manifest', async () => {
     const sourceGemini = path.join(tmpBase, 'nomanifest-src');
     const targetGemini = path.join(tmpBase, 'nomanifest-dest', '.gemini');

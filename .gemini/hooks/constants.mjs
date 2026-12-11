@@ -442,9 +442,6 @@ export const FIND_PATTERN_TESTS = new Set([
 /** grep options whose value is a file-name glob that only removes files from the search. */
 export const GREP_EXCLUDE_OPTIONS = new Set(['--exclude', '--exclude-dir']);
 
-/** find actions that run a command on each match, so a selecting pattern picks what it reads. */
-export const FIND_EXEC_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
-
 /**
  * gh command groups with nested groups (`gh repo deploy-key add`, `gh repo autolink create`),
  * the only ones whose third command word is a verb. In other groups it is a value, such as

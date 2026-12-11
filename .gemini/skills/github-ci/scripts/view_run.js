@@ -419,6 +419,10 @@ export async function viewRun({
   const idMatches = byJobId && allJobs.some((j) => String(j.id) === String(job).trim());
   const jobs = selectJobs(idMatches ? allJobs : latestJobs, { job, failed });
   const result = { run, jobs, totalJobs: latestJobs.length };
+  if (attempt) {
+    // download_logs.js saves only the latest attempt's jobs, so its hint has to say so
+    result.requestedAttempt = attempt;
+  }
   if (!log && !matcher) {
     return result;
   }
@@ -549,11 +553,19 @@ export function formatViewRun(result, { grep, limit = DEFAULT_LOG_LIMIT, repoSpe
     }
   }
   if (capped) {
+    // download_logs.js lists the latest attempt's jobs, which are not the ones shown for
+    // an /attempts/<n> URL or a job ID from before a re-run
+    const earlierAttempt =
+      result.requestedAttempt !== undefined ||
+      logs.some((l) => l.job.run_attempt && run.run_attempt && l.job.run_attempt !== run.run_attempt);
     out.push(
       '',
       `Output capped at ${limit} lines per job. Raise -n, narrow with --job/--failed/--grep, or run`,
       `node ${scriptPath('download_logs.js')} ${result.run?.id ?? '<run_id>'}${repoSpec ? ` -R ${repoSpec}` : ''} and search the printed directory with node ${scriptPath('search_logs.js')} <dir> <pattern>.`,
     );
+    if (earlierAttempt) {
+      out.push("download_logs.js saves the latest attempt's job logs, which may not be the attempt shown here.");
+    }
   }
   return out.join('\n');
 }

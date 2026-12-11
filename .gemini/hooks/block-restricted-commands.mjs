@@ -81,7 +81,6 @@ const {
   KNOWN_GH_COMMANDS,
   FIND_PATTERN_TESTS,
   GREP_EXCLUDE_OPTIONS,
-  FIND_EXEC_ACTIONS,
   AWK_BINS,
   RSYNC_DESTRUCTIVE_OPTION,
 } = constants;
@@ -1808,10 +1807,10 @@ function fetchWritesLocalRefs(subCmdArgs) {
 /**
  * Returns the indexes of arguments that are name patterns rather than paths the command opens,
  * so they are not checked as protected paths:
- * - the operand of a find test such as `-path` when it only filters names: negated
- *   (`find . -not -path './.git/*'`), followed by `-prune`, or in a find that runs no command
- *   (`find . -name .env` only prints names). With `-exec`, a selecting `-name .env` picks the
- *   files the command reads, so it is still checked.
+ * - the operand of a find test such as `-path` when it only removes names: negated
+ *   (`find . -not -path './.git/*'`) or pruned (`-path ./.git -prune -o ...`). A selecting
+ *   `-name .env` is still checked, with or without `-exec`: the printed names can drive a command
+ *   through a pipe (`find . -name .env | xargs cat`), which this per-statement check cannot see.
  * - grep's `--exclude` and `--exclude-dir` values (`grep -r x --exclude-dir=.git`), which only
  *   remove files from the search. `--include` selects files to read, so it is still checked.
  * @param {string} baseName - Command name
@@ -1821,7 +1820,6 @@ function fetchWritesLocalRefs(subCmdArgs) {
 export function patternOperandIndexes(baseName, args) {
   const indexes = new Set();
   if (baseName === 'find') {
-    const runsCommand = args.some((arg) => FIND_EXEC_ACTIONS.has(arg));
     args.forEach((arg, i) => {
       if (!FIND_PATTERN_TESTS.has(arg) || i + 1 >= args.length) {
         return;
@@ -1832,7 +1830,7 @@ export function patternOperandIndexes(baseName, args) {
       }
       // `-path x -prune -o ...` skips x; without the `-o`, the rest of the expression still runs on x
       const pruned = args[i + 2] === '-prune' && (args[i + 3] === '-o' || args[i + 3] === '-or');
-      if (!runsCommand || negations % 2 === 1 || pruned) {
+      if (negations % 2 === 1 || pruned) {
         indexes.add(i + 1);
       }
     });

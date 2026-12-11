@@ -226,6 +226,24 @@ async function summarize(git, cwd, run, onto) {
  */
 
 /**
+ * Returns the commit FETCH_HEAD records for `branch`, or null when it has no line for it. Every
+ * line is searched, not just the first: a concurrent `git fetch <remote>` (an IDE's autofetch) can
+ * rewrite FETCH_HEAD with every branch of the remote between this script's fetch and the check.
+ * @param {string|null} fetchHead FETCH_HEAD contents (`<oid>\t[not-for-merge]\tbranch 'x' of <url>`).
+ * @param {string} branch Branch name on the remote.
+ * @returns {string|null}
+ */
+export function fetchedCommitFor(fetchHead, branch) {
+  for (const line of (fetchHead || '').split('\n')) {
+    const [oid, , description = ''] = line.split('\t');
+    if (/^[0-9a-f]{40,64}$/.test(oid || '') && description.startsWith(`branch '${branch}' of `)) {
+      return oid;
+    }
+  }
+  return null;
+}
+
+/**
  * Rebases the current branch onto `onto` without interactive editing.
  * @param {object} params
  * @param {string} params.onto Branch, remote-tracking branch, tag, or commit to rebase onto.
@@ -289,11 +307,26 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
       );
     }
     // A stale remote-tracking ref can survive a fetch that only wrote FETCH_HEAD
-    const [fetched, tracking] = await Promise.all([
-      git.revparse(['FETCH_HEAD^{commit}']),
-      git.revparse([`${onto}^{commit}`]),
-    ]);
-    if (fetched.trim() !== tracking.trim()) {
+    const fetchHeadPath = path.resolve(cwd, (await git.raw(['rev-parse', '--git-path', 'FETCH_HEAD'])).trim());
+    const fetchHead = await fs.readFile(fetchHeadPath, 'utf8').catch((err) => {
+      if (err.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    });
+    const fetched = fetchedCommitFor(fetchHead, remoteBranch);
+    if (!fetched) {
+      throw new Error(
+        `FETCH_HEAD has no entry for '${onto}' after the fetch (a concurrent fetch, such as an editor's autofetch, may have replaced it), so the rebase was not started. Run it again.`,
+      );
+    }
+    let tracking;
+    try {
+      tracking = (await git.raw(['rev-parse', '--verify', `${onto}^{commit}`])).trim();
+    } catch {
+      tracking = '';
+    }
+    if (fetched !== tracking) {
       throw new Error(
         `'${onto}' was not updated by the fetch (it points at an older commit than the remote), so the rebase was not started.`,
       );
@@ -475,8 +508,9 @@ export function formatRebaseResult(result) {
     } else if (/timed out after \d+s and was stopped/.test(result.output || '')) {
       // --continue would run the same stalled step again
       lines.push('A rebase step stalled and was stopped (see the git output below), for example a hook or a');
-      lines.push('signing prompt that waited for input. Fix the cause, then run rebase.js --continue, or run');
-      lines.push('rebase.js --abort to give up.');
+      lines.push('signing prompt that waited for input. Only git was stopped: a hook or other program it');
+      lines.push('started may still be running, so wait for it to exit (a leftover .git/index.lock means it');
+      lines.push('has not). Fix the cause, then run rebase.js --continue, or run rebase.js --abort to give up.');
     } else if (/^(?:No changes\b|nothing to commit\b)/im.test(result.output || '')) {
       // Anchored to a line start: git prints these as their own lines ("No changes - did you
       // forget to use 'git add'?"), while a commit subject such as "fix: no changes to X"
@@ -500,7 +534,8 @@ export function formatRebaseResult(result) {
   } else if (/timed out after \d+s and was stopped/.test(result.output || '')) {
     lines.push('❌ Rebase failed: a step stalled and was stopped before the rebase began (see the git output');
     lines.push('below), for example a pre-rebase hook waiting for input. No rebase is in progress, so there is');
-    lines.push('nothing to continue or abort. Fix the cause and run the rebase again.');
+    lines.push('nothing to continue or abort. Only git was stopped: a hook it started may still be running,');
+    lines.push('so wait for it to exit. Fix the cause and run the rebase again.');
   } else {
     lines.push('❌ Rebase failed.');
   }

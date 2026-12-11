@@ -445,6 +445,7 @@ export function normalizeProjectFieldValue(node) {
 export async function fetchProjects({ octokit, owner, repo, number }) {
   const projects = { items: [], errors: [] };
   let res;
+  let partialError;
   try {
     res = await octokit.graphql(PROJECTS_QUERY, { owner, repo, number });
   } catch (err) {
@@ -453,10 +454,20 @@ export async function fetchProjects({ octokit, owner, repo, number }) {
       return projects;
     }
     res = err.data;
-    projects.errors.push(`Some project data is missing: ${describeProjectError(err)}`);
+    partialError = err;
   }
   const connection = res?.repository?.issueOrPullRequest?.projectItems;
-  const nodes = connection?.nodes || [];
+  if (!connection) {
+    // Without the connection nothing is known, so this must not read as "Not in any project"
+    projects.errors.push(
+      `Projects unavailable: ${partialError ? describeProjectError(partialError) : 'GitHub returned no project items for the issue.'}`,
+    );
+    return projects;
+  }
+  if (partialError) {
+    projects.errors.push(`Some project data is missing: ${describeProjectError(partialError)}`);
+  }
+  const nodes = connection.nodes || [];
   let hidden = 0;
   for (const node of nodes) {
     if (!node?.project) {
@@ -603,6 +614,24 @@ export async function readIssue({
 export function projectsOutcome(result) {
   const warnings = result?.projects?.errors || [];
   return { warnings, failed: warnings.some((w) => w.startsWith('Projects unavailable')) };
+}
+
+/**
+ * Reports the project lookup after the issue has been printed. The warnings go to stderr with
+ * --json (where they are otherwise only inside the output) and whenever the projects could not
+ * be read, so the reason for the exit status 1 is visible even when stdout is redirected.
+ * @param {{projects?: {errors?: string[]}}} result
+ * @param {{json?: boolean, error?: (text: string) => void}} [options]
+ * @returns {number} The exit status: 1 when the projects could not be read, otherwise 0.
+ */
+export function reportProjectsOutcome(result, { json = false, error = console.error } = {}) {
+  const { warnings, failed } = projectsOutcome(result);
+  if (json || failed) {
+    for (const warning of warnings) {
+      error(`⚠️ ${warning}`);
+    }
+  }
+  return failed ? 1 : 0;
 }
 
 /**
@@ -844,15 +873,9 @@ async function main() {
     } else {
       console.log(formatIssue(result));
     }
-    const { warnings: projectWarnings, failed } = projectsOutcome(result);
-    // With --json the problems are only inside the output, so name them on stderr too
-    if (options.json) {
-      for (const warning of projectWarnings) {
-        console.error(`⚠️ ${warning}`);
-      }
-    }
-    if (failed) {
-      process.exitCode = 1;
+    const exitCode = reportProjectsOutcome(result, { json: options.json });
+    if (exitCode) {
+      process.exitCode = exitCode;
     }
   } catch (err) {
     console.error(`❌ Error reading issue #${number} in ${owner}/${repo}: ${err.message}`);

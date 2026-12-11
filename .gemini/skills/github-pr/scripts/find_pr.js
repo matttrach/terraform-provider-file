@@ -42,6 +42,10 @@ export async function findPR({ octokit, owner, repo, target }) {
       const match = (pulls || []).find((p) => p.state === 'open') || (pulls || [])[0];
       if (match) {
         pullNumber = match.number;
+      } else if (trimmedTarget.includes(':')) {
+        // An explicit owner:branch already named the fork; head.ref holds only the branch, so
+        // the scan below could match another fork's branch of the same name
+        throw new Error(`No pull request found for branch '${target}' in ${owner}/${repo}.`);
       } else {
         // Fallback: scan the most recent PRs (newest first) for a matching head.ref, which also
         // finds fork branches. The scan stops at an open match or after
@@ -315,9 +319,10 @@ export async function resolveFindRepo(options, detect) {
 
 /**
  * Prints help and usage information.
+ * @param {(text: string) => void} [log] Output function (runCli passes its injected log).
  */
-export function printHelp() {
-  console.log(`Usage: find_pr.js [pr_number_or_branch] [-R owner/repo] [--files] [--json]
+export function printHelp(log = console.log) {
+  log(`Usage: find_pr.js [pr_number_or_branch] [-R owner/repo] [--files] [--json]
        view_pr.js [pr_number_or_branch] [-R owner/repo] [--files] [--json]
 
 Shows a pull request: title, state, author, branches, labels, reviewers, mergeability,
@@ -373,7 +378,7 @@ export async function runCli(args, deps = {}) {
     return { exitCode: 1 };
   }
   if (options.help) {
-    printHelp();
+    printHelp(log);
     return { exitCode: 0 };
   }
 

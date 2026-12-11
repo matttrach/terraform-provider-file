@@ -647,6 +647,8 @@ export function parseCommitOptions(args) {
       gpgSign = true;
     } else if (arg === '--no-gpg-sign') {
       gpgSign = false;
+    } else if (arg === '-s' || arg === '--signoff') {
+      // Accepted like amend.js does; every commit is already signed off
     } else if (arg === '-h' || arg === '--help') {
       help = true;
     } else {
@@ -685,6 +687,7 @@ Creates a validated conventional commit with spellcheck and SemVer branch safety
 Options:
   -m, --message <text>   Specify commit message text (supports multiple flags)
   -S, --gpg-sign         Sign the commit (the default; kept for compatibility)
+  -s, --signoff          Add a Signed-off-by trailer (always done; accepted for compatibility)
   --no-gpg-sign          Do not sign the commit (passes --no-gpg-sign to git explicitly)
   -p, --push             Push commit to personal fork remote ('origin') immediately
   -f, --force            When used with --push, safe force-push with '--force-with-lease'
