@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
-import { assertPlainBranchName } from './push.js';
+import { assertPlainBranchName, getDefaultBranches, isProtectedBranch, protectedBranchHint } from './push.js';
 
 export const PREFERRED_DEFAULT_BRANCHES = ['main', 'master', 'trunk', 'dev'];
 
@@ -26,6 +26,13 @@ export async function createBranch({ git = simpleGit(), branchName, baseBranch }
   // update local `main`, so it must be a plain branch name too.
   if (baseBranch) {
     assertPlainBranchName(baseBranch);
+  }
+  // commit.js, push.js and the other scripts refuse a protected branch, so creating one
+  // would only leave the agent stuck one step later
+  if (isProtectedBranch(branchName, await getDefaultBranches(git))) {
+    throw new Error(
+      `Creating a branch with the protected name '${branchName}' is not allowed.${protectedBranchHint(branchName)}`,
+    );
   }
 
   // Determine base branch if not provided

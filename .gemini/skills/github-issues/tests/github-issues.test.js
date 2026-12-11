@@ -1766,6 +1766,14 @@ test('readQueryFile applies the repository and .aiexclude policy', async (t) => 
   // The path is matched literally: '*.graphql' must not match the excluded secret/q.graphql
   fs.writeFileSync(path.join(repo, '*.graphql'), 'literal');
   assert.strictEqual(await readQueryFile('*.graphql', { root: repo, cwd: repo }), 'literal');
+  // An excluded link name is blocked even when cwd spells the repository through a symlink
+  fs.symlinkSync(path.join(repo, 'q.graphql'), path.join(repo, 'alias.key'));
+  fs.symlinkSync(repo, path.join(tmp, 'repo-link'));
+  await assert.rejects(readQueryFile('alias.key', { root: repo, cwd: repo }), /blocked by \.aiexclude/);
+  await assert.rejects(
+    readQueryFile('alias.key', { root: repo, cwd: path.join(tmp, 'repo-link') }),
+    /blocked by \.aiexclude/,
+  );
 
   fs.rmSync(path.join(repo, '.aiexclude'));
   assert.strictEqual(await readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), 'hidden');

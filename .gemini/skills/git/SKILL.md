@@ -13,26 +13,26 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 
 ### Instead of → Use
 
-| Instead of                                 | Use                                                           |
-| ------------------------------------------ | ------------------------------------------------------------- |
-| `git status`                               | `node ./scripts/status.js`                                    |
-| `git fetch origin <branch>`                | `node ./scripts/fetch.js origin <branch>`                     |
-| `git rebase origin/<branch>`               | `node ./scripts/rebase.js origin/<branch> --fetch`            |
-| `git rebase --continue` / `--abort`        | `node ./scripts/rebase.js --continue` / `--abort`             |
-| `git branch -m <new>`                      | `node ./scripts/rename-branch.js <new>`                       |
-| `git push --force-with-lease origin <b>`   | `node ./scripts/push.js -f origin <b>`                        |
-| `git checkout <b>` / `git switch <b>`      | `node ./scripts/switch-branch.js <b>`                         |
-| `git checkout -b <b>`                      | `node ./scripts/create-branch.js <b>`                         |
-| `git switch -c <b> main`                   | `node ./scripts/create-branch.js <b> main`                    |
-| `git diff` / `git diff --staged`           | `node ./scripts/get_diff_to_review.js [--staged]`             |
-| `git diff main...HEAD`                     | `node ./scripts/get_branch_changes.js`                        |
-| `git add <f>` / `git restore --staged <f>` | `node ./scripts/stage-files.js <f>` / `unstage-files.js`      |
-| `git commit -m ...`                        | `node ./scripts/commit.js -m ...`                             |
-| `git log --oneline`                        | `node ./scripts/get_commit_log.js`                            |
-| `git log --grep X` / `git log -S X`        | `node ./scripts/search_commits.js X` / `-S X`                 |
-| `git log -p \| grep "X" -B 2 -A 2`         | `node ./scripts/search_commits.js -S "X" --show-matches -C 2` |
-| `git show <sha> --stat`                    | `node ./scripts/get_commit_files.js <sha>`                    |
-| `gh pr view <n>`                           | `view_pr.js <n>` in the `github-pr` skill                     |
+| Instead of                                 | Use                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------------- |
+| `git status`                               | `node ./scripts/status.js`                                                  |
+| `git fetch origin <branch>`                | `node ./scripts/fetch.js origin <branch>`                                   |
+| `git rebase origin/<branch>`               | `node ./scripts/rebase.js origin/<branch> --fetch`                          |
+| `git rebase --continue` / `--abort`        | `node ./scripts/rebase.js --continue` / `--abort`                           |
+| `git branch -m <new>`                      | `node ./scripts/rename-branch.js <new>`                                     |
+| `git push --force-with-lease origin <b>`   | `node ./scripts/push.js -f origin <b>`                                      |
+| `git checkout <b>` / `git switch <b>`      | `node ./scripts/switch-branch.js <b>`                                       |
+| `git checkout -b <b>`                      | `node ./scripts/create-branch.js <b>`                                       |
+| `git switch -c <b> main`                   | `node ./scripts/create-branch.js <b> main`                                  |
+| `git diff` / `git diff --staged`           | `node ./scripts/get_diff_to_review.js [--staged]`                           |
+| `git diff main...HEAD`                     | `node ./scripts/get_branch_changes.js`                                      |
+| `git add <f>` / `git restore --staged <f>` | `node ./scripts/stage-files.js <f>` / `node ./scripts/unstage-files.js <f>` |
+| `git commit -m ...`                        | `node ./scripts/commit.js -m ...`                                           |
+| `git log --oneline`                        | `node ./scripts/get_commit_log.js`                                          |
+| `git log --grep X` / `git log -S X`        | `node ./scripts/search_commits.js X` / `-S X`                               |
+| `git log -p \| grep "X" -B 2 -A 2`         | `node ./scripts/search_commits.js -S "X" --show-matches -C 2`               |
+| `git show <sha> --stat`                    | `node ./scripts/get_commit_files.js <sha>`                                  |
+| `gh pr view <n>`                           | `view_pr.js <n>` in the `github-pr` skill                                   |
 
 ## Universal Options & Script Discovery
 

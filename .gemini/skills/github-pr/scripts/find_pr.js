@@ -51,6 +51,8 @@ export async function findPR({ octokit, owner, repo, target }) {
         // finds fork branches. The scan stops at an open match or after
         // FIND_PR_FALLBACK_MAX_PAGES pages, so a large repository is not read in full.
         let pages = 0;
+        // Only a full last page means older pull requests were left unread
+        let capped = false;
         const allPulls = octokit.paginate
           ? await octokit.paginate(
               octokit.rest.pulls.list,
@@ -58,6 +60,7 @@ export async function findPR({ octokit, owner, repo, target }) {
               (response, done) => {
                 pages++;
                 const data = response.data || [];
+                capped = pages >= FIND_PR_FALLBACK_MAX_PAGES && data.length >= 100;
                 if (
                   pages >= FIND_PR_FALLBACK_MAX_PAGES ||
                   data.some((p) => p.state === 'open' && p.head?.ref === trimmedTarget)
@@ -81,7 +84,7 @@ export async function findPR({ octokit, owner, repo, target }) {
           allPulls.find((p) => p.head?.ref === trimmedTarget);
         if (refMatch) {
           pullNumber = refMatch.number;
-        } else if (pages >= FIND_PR_FALLBACK_MAX_PAGES) {
+        } else if (capped) {
           throw new Error(
             `No pull request found for branch '${target}' among the ${FIND_PR_FALLBACK_MAX_PAGES * 100} most recent pull requests in ${owner}/${repo}. For a branch in a fork, pass '<fork-owner>:${trimmedTarget}'; for an older PR, pass its number.`,
           );

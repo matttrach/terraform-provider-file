@@ -281,6 +281,27 @@ test('codebase-search skill - utils.js', async (t) => {
     }
   });
 
+  await t.test('isExcludedByAIExclude blocks files reached through a link to an excluded directory', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-dirlink-'));
+    try {
+      await runCommand('git', ['init'], { cwd: tmpDir });
+      await fs.writeFile(path.join(tmpDir, '.aiexclude'), 'secret_dir/\n', 'utf8');
+      await fs.mkdir(path.join(tmpDir, 'secret_dir'), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, 'secret_dir', 'hidden.txt'), 'secret', 'utf8');
+      await fs.mkdir(path.join(tmpDir, 'docs'), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, 'docs', 'readme.txt'), 'public', 'utf8');
+      await fs.symlink('secret_dir', path.join(tmpDir, 'alias'));
+      await fs.symlink('docs', path.join(tmpDir, 'docs-link'));
+
+      // The lexical path names no excluded entry; only its real path does
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'alias', 'hidden.txt'), tmpDir), true);
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'alias'), tmpDir), true);
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'docs-link', 'readme.txt'), tmpDir), false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('isExcludedByAIExclude blocks a symlink to the repository root but not the root', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-rootlink-'));
     try {
@@ -2132,14 +2153,15 @@ test('codebase-search skill - read-lines.js', async (t) => {
 
   await t.test('readLines blocks files covered by .aiexclude without reading them', async () => {
     const root = await getRepoRoot();
-    const blockedDir = path.join(root, 'blocked-read-lines-dir');
+    // The fixture lives under the gitignored .gemini/tmp, so a crashed run leaves nothing to commit
+    const blockedDir = path.join(root, '.gemini', 'tmp', 'blocked-read-lines-dir');
     await fs.mkdir(blockedDir, { recursive: true });
     await fs.writeFile(path.join(blockedDir, 'secret.txt'), 'secret\n', 'utf8');
     let readCalled = false;
     try {
-      await withAIExclude(root, 'blocked-read-lines-dir/\n', async () => {
+      await withAIExclude(root, '.gemini/tmp/blocked-read-lines-dir/\n', async () => {
         const res = await readLines(
-          'blocked-read-lines-dir/secret.txt',
+          '.gemini/tmp/blocked-read-lines-dir/secret.txt',
           {},
           {
             fsRead: async () => {
@@ -2151,7 +2173,10 @@ test('codebase-search skill - read-lines.js', async (t) => {
         assert.match(res.error, /blocked by \.aiexclude policy/);
         assert.strictEqual(readCalled, false, 'Blocked files must not be read');
         // An excluded directory gets the policy answer, not "is a directory"
-        assert.match((await readLines('blocked-read-lines-dir', {})).error, /blocked by \.aiexclude policy/);
+        assert.match(
+          (await readLines('.gemini/tmp/blocked-read-lines-dir', {})).error,
+          /blocked by \.aiexclude policy/,
+        );
       });
     } finally {
       await fs.rm(blockedDir, { recursive: true, force: true });

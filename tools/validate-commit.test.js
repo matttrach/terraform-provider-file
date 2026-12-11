@@ -204,7 +204,7 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
       return { stdin };
     };
 
-  await t.test('a broken pipe only passes when cspell reports misspellings; other write errors fail', async () => {
+  await t.test('a broken pipe never passes, and neither does any other write error', async () => {
     // A clean exit after a broken pipe only covers the part cspell read.
     assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE' })), {
       valid: false,

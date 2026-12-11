@@ -1469,7 +1469,7 @@ function extractExecutables(rawTokens, depth = 0) {
           return executables;
         }
         if (ASSIGNMENT_WORD.test(flag)) {
-          if (isUnsafeAssignmentWord(flag)) {
+          if (isUnsafeAssignmentWord(flag) || assignsProtectedPath(flag)) {
             executables.push(denyMarker());
             return executables;
           }
@@ -1753,7 +1753,10 @@ function extractExecutables(rawTokens, depth = 0) {
     // Standard executable found
     const args = tokens.slice(idx + 1);
     // `export GIT_PAGER='...'` sets the variable for every later command in the session.
-    if (setsExecEnvVariable(baseName, args)) {
+    if (
+      setsExecEnvVariable(baseName, args) ||
+      (DECLARATION_BUILTINS.has(baseName) && args.some((arg) => ASSIGNMENT_WORD.test(arg) && assignsProtectedPath(arg)))
+    ) {
       executables.push(denyMarker());
       return executables;
     }
@@ -2231,7 +2234,11 @@ function isStatementMutatingGit(statement) {
           return true;
         }
         // These filters put `git tag` in list mode, where every positional is a pattern, not a new tag.
-        const isList = subArgs.some((a) => a === '-l' || a === '--list' || TAG_LIST_FILTERS.has(a.split('=')[0]));
+        // `-v`/`--verify` only checks the signatures of the named tags.
+        const isList = subArgs.some(
+          (a) =>
+            a === '-l' || a === '--list' || a === '-v' || a === '--verify' || TAG_LIST_FILTERS.has(a.split('=')[0]),
+        );
         if (!isList && subArgs.some((a) => !a.startsWith('-'))) {
           return true;
         }
@@ -2426,13 +2433,25 @@ export function isGitConfigKeyRead(subArgs) {
   return keys.length === 1 && /^[A-Za-z0-9][\w-]*(?:\.[^\s$]+)?\.[A-Za-z][\w-]*$/.test(keys[0]);
 }
 
-function isPathBlacklisted(target) {
+/** Absolute system directories in BLACKLIST_PATHS, which an assignment value may name freely. */
+const SYSTEM_DIR_BLACKLIST = new Set(['/etc/', '/private/', '/var/', '/usr/']);
+
+/** Env template files that hold no secrets and are meant to be read and committed. */
+const ENV_TEMPLATE_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
+
+/**
+ * @param {string} target - A lowercased path
+ * @param {{ignoreSystemDirs?: boolean}} [options] - ignoreSystemDirs skips the absolute
+ *   system directories, for values such as `PATH=/usr/local/bin:$PATH` that name no file
+ * @returns {boolean}
+ */
+function isPathBlacklisted(target, options = {}) {
   if (!target) {
     return false;
   }
   // git names a file in a commit or the index as `<rev>:<path>` (`git show HEAD:.gemini/hooks/x.js`).
   const revisionPath = target.match(/^[^:]*:(.+)$/);
-  if (revisionPath && isPathBlacklisted(revisionPath[1])) {
+  if (revisionPath && isPathBlacklisted(revisionPath[1], options)) {
     return true;
   }
   // `.agents/` is a symlink farm into `.gemini/`, so check `.agents/x` as `.gemini/x`.
@@ -2441,6 +2460,9 @@ function isPathBlacklisted(target) {
 
   // Check for exact match or sub-directory match
   for (const b of BLACKLIST_PATHS) {
+    if (options.ignoreSystemDirs && SYSTEM_DIR_BLACKLIST.has(b)) {
+      continue;
+    }
     const canonicalBlacklist = path.posix.normalize(b);
     const normalizedBlacklist = canonicalBlacklist.endsWith('/') ? canonicalBlacklist : canonicalBlacklist + '/';
 
@@ -2487,8 +2509,13 @@ function isPathBlacklisted(target) {
     return true;
   }
   // Check for ".env" as an exact filename or path segment (e.g. .env, dir/.env, .env/file, .env.local).
-  // `.envrc` does not match, because `rc` follows `.env` directly.
-  if (/(?:^|\/)\.env(?:\.[^/]*|-[^/]*)*(?:$|\/)/.test(canonicalTarget)) {
+  // `.envrc` does not match, because `rc` follows `.env` directly. Templates such as
+  // `.env.example` hold no secrets, so they are allowed.
+  if (
+    canonicalTarget
+      .split('/')
+      .some((segment) => /^\.env(?:\.[^/]*|-[^/]*)*$/.test(segment) && !ENV_TEMPLATE_NAMES.has(segment))
+  ) {
     return true;
   }
   return false;
@@ -2581,7 +2608,9 @@ export function shellGlobNamesProtectedPath(word) {
 
 /**
  * Returns true when an assignment word such as `f=.env` stores a protected path, which a
- * later `cat "$f"` would read without the path ever appearing as an argument.
+ * later `cat "$f"` would read without the path ever appearing as an argument. Each
+ * `:`-separated entry of a list value is checked. System directories such as `/usr/` are
+ * not counted, so `PATH=/usr/local/bin:$PATH` and `TMPDIR=/var/tmp` are allowed.
  * @param {string} word - An assignment word (NAME=value)
  * @returns {boolean}
  */
@@ -2590,9 +2619,17 @@ export function assignsProtectedPath(word) {
   if (!value) {
     return false;
   }
-  const canonical = path.posix.normalize(value.replace(/\\/g, '/').toLowerCase());
-  return isPathBlacklisted(canonical) || shellGlobNamesProtectedPath(canonical);
+  return [value, ...value.split(':')].some((entry) => {
+    if (!entry) {
+      return false;
+    }
+    const canonical = path.posix.normalize(entry.replace(/\\/g, '/').toLowerCase());
+    return isPathBlacklisted(canonical, { ignoreSystemDirs: true }) || shellGlobNamesProtectedPath(canonical);
+  });
 }
+
+/** Builtins whose `NAME=value` arguments assign variables (`export f=.env`). */
+const DECLARATION_BUILTINS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']);
 
 /** Most literal candidates one glob may expand to before the hook gives up and denies. */
 const MAX_GLOB_CANDIDATES = 256;

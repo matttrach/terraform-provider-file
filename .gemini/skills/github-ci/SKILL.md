@@ -46,7 +46,7 @@ Without a branch argument, `list_runs.js` and `find_failed_runs.js` show only ru
 
 ### 1. List Actions / Workflow Runs
 
-To view the status of recent workflow runs on the current branch:
+To view the status of recent workflow runs on the current branch (all branches when `-w` or `-R` is given):
 
 ```bash
 node ./scripts/list_runs.js [-n limit] [--status completed|in_progress|queued]
@@ -67,7 +67,7 @@ node ./scripts/list_runs.js -w release.yml -s failure --json
 
 ### 2. Isolate Failed Runs
 
-To list only failed workflow runs on the current branch (to find their run IDs):
+To list only failed workflow runs on the current branch (all branches when `-w` or `-R` is given), to find their run IDs:
 
 ```bash
 node ./scripts/find_failed_runs.js [-n limit] [--status completed|in_progress|queued]

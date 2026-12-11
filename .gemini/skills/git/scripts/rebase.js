@@ -384,7 +384,8 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
         status: 'conflict',
         conflicts: await toCwdRelative(git, cwd, conflicts),
         rebase,
-        output: 'Conflicts are not resolved yet.',
+        // git did not run, so this is a note rather than git output
+        note: 'Conflicts are not resolved yet.',
       };
     }
   } else {
@@ -483,6 +484,9 @@ export function formatRebaseResult(result) {
   } else if (result.status === 'conflict') {
     const step = result.rebase?.step ? ` at step ${result.rebase.step}/${result.rebase.total}` : '';
     lines.push(`⚠️ Rebase of ${rebaseSubject(result.rebase)} stopped${step}.`);
+    if (result.note) {
+      lines.push(result.note);
+    }
     if (result.stoppedAt) {
       lines.push(`Stopped at: ${result.stoppedAt}`);
     }

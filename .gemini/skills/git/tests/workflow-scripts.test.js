@@ -775,7 +775,10 @@ test('git skill - rebase.js', async (t) => {
 
       result = await continueRebase({ cwd: dir });
       assert.strictEqual(result.status, 'conflict');
-      assert.match(result.output, /not resolved/);
+      // git did not run, so the note is not shown as git output
+      assert.match(result.note, /not resolved/);
+      assert.match(formatRebaseResult(result), /stopped[\s\S]*Conflicts are not resolved yet\./);
+      assert.doesNotMatch(formatRebaseResult(result), /--- git output ---/);
 
       await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
       runGit(dir, 'add', 'f.txt');

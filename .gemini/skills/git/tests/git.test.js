@@ -917,7 +917,7 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
     }
   });
 
-  await t.test('checkSpelling ignores a broken pipe but fails on any other stdin write error', async () => {
+  await t.test('checkSpelling never passes after a broken pipe and fails on any other stdin write error', async () => {
     const fakeCspell =
       ({ stdinErrorCode = null, exitErr = null, stdout = '', exitFirst = false } = {}) =>
       (_cmd, _args, _opts, callback) => {
@@ -1183,6 +1183,22 @@ test('git skill - createBranch unit tests', async (t) => {
     await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: 'a..b' }), /Invalid branch name/);
     await assert.rejects(createBranch({ git: mockGit, branchName: 'feat:main' }), /refspecs/);
     assert.deepStrictEqual(calls, []);
+  });
+
+  await t.test('refuses a protected branch name before syncing the base', async () => {
+    const calls = [];
+    const mockGit = new Proxy(
+      {},
+      {
+        get: (_, name) => async () => {
+          calls.push(name);
+          return name === 'raw' ? 'refs/remotes/origin/HEAD\0refs/remotes/origin/develop\n' : undefined;
+        },
+      },
+    );
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'release/main' }), /protected name 'release\/main'/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'develop' }), /protected name 'develop'/);
+    assert.deepStrictEqual([...new Set(calls)], ['raw']);
   });
 
   await t.test('throws when branch already exists', async () => {

@@ -26,6 +26,9 @@ report.json
 # such as GEMINI_SYSTEM_MD come from .dev/variables.sh.
 .env
 .env.*
+!.env.example
+!.env.sample
+!.env.template
 # Personal Gemini authentication (see .gemini/README.md)
 .dev/rc.local.sh
 

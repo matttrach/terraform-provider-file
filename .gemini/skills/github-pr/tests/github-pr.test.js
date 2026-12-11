@@ -1536,12 +1536,20 @@ test('github-pr skill - findPR unit tests', async (t) => {
       return { octokit, served };
     };
     const other = (page) => [{ number: page, state: 'closed', head: { ref: 'other' } }];
-    const capped = makeOctokit(other);
+    const fullPage = (page) =>
+      Array.from({ length: 100 }, (_, i) => ({ number: page * 100 + i, state: 'closed', head: { ref: 'other' } }));
+    const capped = makeOctokit(fullPage);
     await assert.rejects(
       findPR({ octokit: capped.octokit, owner: 'o', repo: 'r', target: 'missing' }),
       /among the 1000 most recent pull requests in o\/r\. For a branch in a fork, pass '<fork-owner>:missing'/,
     );
     assert.strictEqual(capped.served.pages, FIND_PR_FALLBACK_MAX_PAGES);
+    // A short last page means every pull request was read, so the cap is not mentioned
+    const complete = makeOctokit((page) => (page < FIND_PR_FALLBACK_MAX_PAGES ? fullPage(page) : other(page)));
+    await assert.rejects(findPR({ octokit: complete.octokit, owner: 'o', repo: 'r', target: 'missing' }), (err) => {
+      assert.strictEqual(err.message, "No pull request found for branch 'missing' in o/r.");
+      return true;
+    });
     const early = makeOctokit((page) =>
       page === 3 ? [{ number: 33, state: 'open', head: { ref: 'b' } }] : other(page),
     );

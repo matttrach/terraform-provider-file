@@ -618,9 +618,19 @@ async function assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, fi
     return;
   }
   const candidates = [realRel];
-  const givenRel = path.relative(policyRoot, givenPath);
-  if (!escapesRoot(givenRel) && givenRel !== realRel) {
-    candidates.push(givenRel);
+  // The name the caller gave is checked too (an excluded link name). cwd and the root may be
+  // spelled through different symlinks, so it is also tried with its directory resolved.
+  const givenRels = [path.relative(policyRoot, givenPath), path.relative(realRoot, givenPath)];
+  try {
+    const realDir = await realpath(path.dirname(givenPath));
+    givenRels.push(path.relative(realRoot, path.join(realDir, path.basename(givenPath))));
+  } catch {
+    // The file itself resolved, so its directory does too; nothing more to try otherwise
+  }
+  for (const givenRel of givenRels) {
+    if (!escapesRoot(givenRel) && !candidates.includes(givenRel)) {
+      candidates.push(givenRel);
+    }
   }
   try {
     await access(path.join(realRoot, '.aiexclude'));

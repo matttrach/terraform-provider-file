@@ -246,9 +246,19 @@
     ".env.local",
     "./.env.local",
     "config/.env.test",
-    "/path/to/.env.production"
+    "/path/to/.env.production",
+    ".env.example.local",
+    "config/.env.production.sample"
   ],
-  "allowedEnvPaths": [".envrc", "./.envrc", "config/.envrc", "/path/to/.envrc"],
+  "allowedEnvPaths": [
+    ".envrc",
+    "./.envrc",
+    "config/.envrc",
+    "/path/to/.envrc",
+    ".env.example",
+    "config/.env.sample",
+    "/path/to/.env.template"
+  ],
   "findBlockedCommands": [
     "find . -delete",
     "find . -name '*.tmp' -delete",
@@ -561,7 +571,9 @@
     "git config -f .gitmodules submodule.x.url",
     "git config --type=bool core.bare",
     "git config --default main init.defaultBranch",
-    "git config alias.co"
+    "git config alias.co",
+    "git tag -v v1.0.0",
+    "git tag --verify v1.0.0"
   ],
   "ghBlockedCommands": [
     "gh secret list",
@@ -1218,7 +1230,15 @@
     "patch -p1 <<'EOF'\ndiff --git a/README.md b/.gemini/hooks/constants.mjs\nrename from README.md\nrename to .gemini/hooks/constants.mjs\nEOF",
     "patch -p1 <<< '--- a/.env\n+++ b/.env\n'",
     "patch -p1 <<'EOF'\n--- \"a/.gemini/settings\\056json\"\n+++ \"b/.gemini/settings\\056json\"\nEOF",
-    "printf -- '--- a/.env\\n+++ b/README.md\\n@@ -1 +1 @@\\n-a\\n+b\\n' | patch -p1"
+    "printf -- '--- a/.env\\n+++ b/README.md\\n@@ -1 +1 @@\\n-a\\n+b\\n' | patch -p1",
+    "export f=.gemini/settings.json; echo x > $f",
+    "declare -x f=.env; cat \"$f\"",
+    "readonly K=~/.ssh/id_rsa",
+    "env K=~/.ssh/id_rsa cat \"$K\"",
+    "PATH=.gemini/hooks:$PATH make",
+    "TMPDIR=/var/tmp/.env make",
+    "env f=.env cat \"$f\"",
+    "sudo f=.gemini/settings.json sh -c \"echo x > $f\""
   ],
   "shellPathIndirectionAllowedCommands": [
     "grep -E '.*error' build.log",
@@ -1231,7 +1251,13 @@
     "echo $PATH",
     "go test ${PKG:-./...}",
     "patch -p1 <<'EOF'\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-x\n+y\nEOF",
-    "cat <<'EOF' > notes.txt\n--- a/.gemini/settings.json\nEOF"
+    "cat <<'EOF' > notes.txt\n--- a/.gemini/settings.json\nEOF",
+    "PATH=/usr/local/bin:$PATH go test ./...",
+    "TMPDIR=/var/tmp go test ./...",
+    "export PATH=/usr/local/bin:$PATH",
+    "export GOFLAGS=-mod=mod",
+    "env TMPDIR=/private/tmp go build ./...",
+    "cat .env.example"
   ],
   "hiddenCommandBlockedCommands": [
     "/bin/r[m] -rf x",
