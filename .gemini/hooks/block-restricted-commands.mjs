@@ -373,7 +373,44 @@ function isUnsafeEnvAssignment(token) {
  */
 function isUnsafeAssignmentWord(token) {
   const match = token.match(ASSIGNMENT_WORD);
-  return Boolean(match) && (isUnsafeEnvAssignment(token) || isExecEnvName(match[3].replace(/^["']|["']$/g, '')));
+  return (
+    Boolean(match) &&
+    (isUnsafeEnvAssignment(token) ||
+      isExecEnvName(match[3].replace(/^["']|["']$/g, '')) ||
+      // `x='a[$(cmd)]'; [[ x -eq 0 ]]` runs cmd when bash evaluates the value as arithmetic
+      ARRAY_SUBSCRIPT_SUBSTITUTION.test(token))
+  );
+}
+
+/**
+ * A command substitution inside an array subscript (`a[$(cmd)]`). Bash evaluates a subscript as
+ * arithmetic, which runs the substitution, wherever it reads a variable name from a word:
+ * `test -v`, `[[ -v ]]`, `printf -v`, `unset`, `declare`, `let`, and the value of a variable
+ * used in arithmetic. Single quotes do not stop it, because the word is expanded later.
+ */
+const ARRAY_SUBSCRIPT_SUBSTITUTION = /\[[^\]]*(?:\$\(|`)/;
+
+/**
+ * Commands whose arguments are another language's program or pattern (`awk '{print a[$(1)]}'`),
+ * which bash never evaluates, so ARRAY_SUBSCRIPT_SUBSTITUTION is not checked in them.
+ */
+const NON_SHELL_TEXT_COMMANDS = new Set([...AWK_BINS, 'sed', 'gsed', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'yq']);
+
+/**
+ * Whether a completion or mapfile builtin runs shell code from its arguments: the `-C` callback
+ * of `compgen`, `complete`, `mapfile`, and `readarray`, and a `compgen -W` word list, whose words
+ * are expanded (`compgen -W '$(cmd)'`).
+ * @param {string} baseName - Command base name
+ * @param {string[]} args - Its arguments
+ * @returns {boolean}
+ */
+export function runsBuiltinCallback(baseName, args) {
+  if (!['compgen', 'complete', 'mapfile', 'readarray'].includes(baseName)) {
+    return false;
+  }
+  return args.some(
+    (arg) => /^-[A-Za-z]*C/.test(arg) || ((baseName === 'compgen' || baseName === 'complete') && /\$\(|`/.test(arg)),
+  );
 }
 
 /**
@@ -1922,7 +1959,7 @@ function extractExecutables(rawTokens, depth = 0) {
       return executables;
     }
     // `hash -p /bin/rm ls` makes a later `ls` run rm.
-    if (baseName === 'hash' && args.some((arg) => /^-[A-Za-z]*p/.test(arg))) {
+    if ((baseName === 'hash' && args.some((arg) => /^-[A-Za-z]*p/.test(arg))) || runsBuiltinCallback(baseName, args)) {
       executables.push(denyMarker());
       return executables;
     }
@@ -2770,11 +2807,13 @@ export function suffixLetterDecoy(sample) {
 /**
  * Returns true when a lowercased, brace-expanded glob matches a protected sample path but
  * neither of its decoys (see PROTECTED_GLOB_SAMPLES). A pattern the matcher rejects is
- * treated as protected, so the hook fails closed.
+ * treated as protected, so the hook fails closed, and so is one still being matched at the
+ * deadline.
  * @param {string} pattern
+ * @param {number} [deadline] - Date.now() value after which the pattern counts as protected
  * @returns {boolean}
  */
-export function globTargetsProtectedPath(pattern) {
+export function globTargetsProtectedPath(pattern, deadline = Infinity) {
   if (!/[*?]/.test(pattern)) {
     return false;
   }
@@ -2797,10 +2836,12 @@ export function globTargetsProtectedPath(pattern) {
     !path.posix.matchesGlob(decoy, suffix) &&
     !(path.posix.matchesGlob(letterDecoy(sample), suffix) && path.posix.matchesGlob(suffixLetterDecoy(sample), suffix));
   try {
-    return suffixes.some((suffix) =>
-      PROTECTED_GLOB_SAMPLES.some(
-        ([sample, decoy]) => names(suffix, sample, decoy) || names(suffix, undot(sample), undot(decoy)),
-      ),
+    return suffixes.some(
+      (suffix) =>
+        Date.now() > deadline ||
+        PROTECTED_GLOB_SAMPLES.some(
+          ([sample, decoy]) => names(suffix, sample, decoy) || names(suffix, undot(sample), undot(decoy)),
+        ),
     );
   } catch {
     return true;
@@ -2855,6 +2896,15 @@ const DECLARATION_BUILTINS = new Set(['export', 'declare', 'typeset', 'readonly'
 /** Most literal candidates one glob may expand to before the hook gives up and denies. */
 const MAX_GLOB_CANDIDATES = 256;
 
+/** Most literal candidates all the globs of one file-tool call may expand to. */
+const MAX_TOTAL_GLOB_CANDIDATES = 1024;
+
+/**
+ * Time the protected-sample matching of one tool call may take before it denies. The hook's
+ * timeout in settings.json is 5000 ms, and a timed-out hook does not block the tool.
+ */
+const GLOB_CHECK_BUDGET_MS = 2000;
+
 /**
  * Lists the characters a bracket class such as `a-cx` matches, expanding
  * ranges. Returns null when the class matches more than MAX_GLOB_CANDIDATES
@@ -2885,15 +2935,40 @@ export function expandBracketClass(body) {
 }
 
 /**
+ * Rewrites the glob syntax that expandGlobCandidates does not list: a bracket class with a POSIX
+ * class (`[[:alpha:]]`) becomes `?`, an extglob group that matches its alternatives
+ * (`@(a|b)`, `+(a|b)`) becomes the brace list `{a,b}`, one that may also match nothing
+ * (`?(a)`, `*(a)`) becomes `{,a}`, and a negated group `!(a)` becomes `*`. The file tools'
+ * glob library turns extglob on, so `.gemini/@(hooks)/x` reads `.gemini/hooks/x`.
+ * @param {string} pattern
+ * @returns {string}
+ */
+export function rewriteExtendedGlob(pattern) {
+  let out = pattern.replace(/\[[!^]?[^\]]*\[:[a-z]+:\][^\]]*\]/g, '?');
+  for (let prev = ''; prev !== out;) {
+    prev = out;
+    out = out.replace(/([@+?*!])\(([^()]*)\)/g, (match, kind, body) => {
+      const alternatives = body.split('|').join(',');
+      if (kind === '!') {
+        return '*';
+      }
+      return kind === '@' || kind === '+' ? `{${alternatives}}` : `{,${alternatives}}`;
+    });
+  }
+  return out;
+}
+
+/**
  * Expands brace alternatives (`{a,b}`) and bracket classes (`[ab]`, `[a-c]` with ranges expanded)
  * into literal candidate patterns, so `.[e]nv*` is checked as `.env*` and `.gemini/{hooks,x}/*`
- * as `.gemini/hooks/*`. A negated class (`[!x]`, `[^x]`) can match almost anything, so it is
- * removed like `?`. Returns null when the expansion would exceed MAX_GLOB_CANDIDATES.
+ * as `.gemini/hooks/*`. A negated class (`[!x]`, `[^x]`) can match almost any character, so it
+ * becomes `?`. POSIX classes and extglobs are rewritten first (see rewriteExtendedGlob).
+ * Returns null when the expansion would exceed MAX_GLOB_CANDIDATES.
  * @param {string} pattern
  * @returns {string[]|null}
  */
 export function expandGlobCandidates(pattern) {
-  let pending = [pattern];
+  let pending = [rewriteExtendedGlob(pattern)];
   const done = [];
   while (pending.length > 0) {
     const next = [];
@@ -2907,7 +2982,7 @@ export function expandGlobCandidates(pattern) {
       } else if (bracket) {
         const before = item.slice(0, bracket.index);
         const after = item.slice(bracket.index + bracket[0].length);
-        const chars = bracket[1] ? [''] : expandBracketClass(bracket[2]);
+        const chars = bracket[1] ? ['?'] : expandBracketClass(bracket[2]);
         if (chars === null) {
           return null;
         }
@@ -2998,25 +3073,37 @@ function evaluateRules(tool_name, tool_input) {
       globTargets.push(...relativeTargets.map((pattern) => path.posix.join(base.replace(/\\/g, '/'), pattern)));
     }
   }
-  for (const pattern of globTargets) {
-    const canonicalPattern = path.posix.normalize(pattern.replace(/\\/g, '/').toLowerCase());
-    if (isPathBlacklisted(canonicalPattern)) {
-      return 'deny';
-    }
-    // Also test each brace/bracket expansion with wildcards removed, so `**/.env*` is checked
-    // as `x/.env` and `.[e]nv` as `.env`. Leading wildcard-only segments become a relative
-    // placeholder first, so `**/var/*.go` is checked as the relative `x/var/.go`, not `/var/`.
+  const canonicalPatterns = globTargets.map((pattern) =>
+    path.posix.normalize(pattern.replace(/\\/g, '/').toLowerCase()),
+  );
+  // The cheap literal checks run on every pattern first, so a protected path anywhere in a long
+  // list is found before the slower matching against the protected samples.
+  if (canonicalPatterns.some((pattern) => isPathBlacklisted(pattern))) {
+    return 'deny';
+  }
+  // Also test each brace/bracket expansion with wildcards removed, so `**/.env*` is checked
+  // as `x/.env` and `.[e]nv` as `.env`. Leading wildcard-only segments become a relative
+  // placeholder first, so `**/var/*.go` is checked as the relative `x/var/.go`, not `/var/`.
+  const globCandidates = [];
+  for (const canonicalPattern of canonicalPatterns) {
     const candidates = expandGlobCandidates(canonicalPattern);
-    if (candidates === null) {
+    if (candidates === null || globCandidates.length + candidates.length > MAX_TOTAL_GLOB_CANDIDATES) {
       return 'deny';
     }
     for (const candidate of candidates) {
       const normalized = path.posix.normalize(candidate);
       const stripped = normalized.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
-      if (isPathBlacklisted(normalized) || isPathBlacklisted(stripped) || globTargetsProtectedPath(normalized)) {
+      if (isPathBlacklisted(normalized) || isPathBlacklisted(stripped)) {
         return 'deny';
       }
+      globCandidates.push(normalized);
     }
+  }
+  // Gemini CLI runs the tool when a hook times out, so the sample matching stops and denies
+  // once it has used GLOB_CHECK_BUDGET_MS of the hook's time.
+  const deadline = Date.now() + GLOB_CHECK_BUDGET_MS;
+  if (globCandidates.some((candidate) => globTargetsProtectedPath(candidate, deadline))) {
+    return 'deny';
   }
   // Without the default excludes or the .gitignore filter, a wildcard include also matches
   // .env, .git, and other ignored local files. Anything but a plain path counts as a wildcard,
@@ -3077,6 +3164,12 @@ function evaluateRules(tool_name, tool_input) {
       }
     }
     for (const exec of execs) {
+      if (
+        !NON_SHELL_TEXT_COMMANDS.has(exec.baseName) &&
+        exec.args.some((arg) => ARRAY_SUBSCRIPT_SUBSTITUTION.test(arg))
+      ) {
+        return 'deny';
+      }
       const canonicalExec = path.posix.normalize(exec.executable.replace(/\\/g, '/').toLowerCase());
       const execStripped = canonicalExec.replace(/^\/usr\/(?:local\/)?(?:bin|sbin)\//, '');
       if ([execStripped, ...inShellDir(canonicalExec)].some((candidate) => isPathBlacklisted(candidate))) {

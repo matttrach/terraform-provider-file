@@ -796,7 +796,10 @@ test('expandGlobCandidates expands braces and bracket classes into literal candi
     '.gemini/docs/*.js',
     '.gemini/hooks/*.js',
   ]);
-  assert.deepStrictEqual(expandGlobCandidates('.[!x]nv'), ['.nv']);
+  // A negated class matches one character, like `?`
+  assert.deepStrictEqual(expandGlobCandidates('.[!x]nv'), ['.?nv']);
+  assert.deepStrictEqual(expandGlobCandidates('.gemini/hook[[:alpha:]]/x'), ['.gemini/hook?/x']);
+  assert.deepStrictEqual(expandGlobCandidates('.gemini/@(hooks|x)/c'), ['.gemini/hooks/c', '.gemini/x/c']);
   assert.strictEqual(expandGlobCandidates('{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'), null);
 });
 
@@ -996,6 +999,68 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
     '**/*constants*',
   ]) {
     assert.strictEqual(globTargetsProtectedPath(pattern), false, pattern);
+  }
+});
+
+test('rewriteExtendedGlob rewrites POSIX classes and extglob groups', async () => {
+  const { rewriteExtendedGlob } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(rewriteExtendedGlob('hook[[:alpha:]]'), 'hook?');
+  assert.strictEqual(rewriteExtendedGlob('x[a[:digit:]b]y'), 'x?y');
+  assert.strictEqual(rewriteExtendedGlob('@(hooks)'), '{hooks}');
+  assert.strictEqual(rewriteExtendedGlob('+(a|b)'), '{a,b}');
+  assert.strictEqual(rewriteExtendedGlob('?(a)'), '{,a}');
+  assert.strictEqual(rewriteExtendedGlob('*(a|b)'), '{,a,b}');
+  assert.strictEqual(rewriteExtendedGlob('settings.!(x)'), 'settings.*');
+  assert.strictEqual(rewriteExtendedGlob('@(a|@(b))'), '{a,{b}}');
+  assert.strictEqual(rewriteExtendedGlob('src/*.go'), 'src/*.go');
+});
+
+test('runsBuiltinCallback finds builtins that run shell code from an argument', async () => {
+  const { runsBuiltinCallback } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(runsBuiltinCallback('compgen', ['-C', 'rm x', 'a']), true);
+  assert.strictEqual(runsBuiltinCallback('complete', ['-C', 'rm x', 'git']), true);
+  assert.strictEqual(runsBuiltinCallback('mapfile', ['-tC', 'rm x']), true);
+  assert.strictEqual(runsBuiltinCallback('readarray', ['-C', 'rm x']), true);
+  assert.strictEqual(runsBuiltinCallback('compgen', ['-W', '$(rm x)', 'a']), true);
+  assert.strictEqual(runsBuiltinCallback('compgen', ['-W', 'a b', 'a']), false);
+  assert.strictEqual(runsBuiltinCallback('mapfile', ['-t', 'lines']), false);
+  assert.strictEqual(runsBuiltinCallback('ls', ['-C']), false);
+});
+
+test('globTargetsProtectedPath counts a pattern still being matched at the deadline as protected', async () => {
+  const { globTargetsProtectedPath } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(globTargetsProtectedPath('src/*.go', Date.now() - 1), true);
+  assert.strictEqual(globTargetsProtectedPath('**/*.go', Date.now() - 1), true);
+  assert.strictEqual(globTargetsProtectedPath('src/*.go'), false);
+  assert.strictEqual(globTargetsProtectedPath('**/*.go'), false);
+});
+
+test('block-restricted-commands.mjs denies a file-tool call whose globs expand to more than 1024 candidates', async () => {
+  const glob = (prefix) => `src/${prefix}[abcd][abcd][abcd][abcd].go`;
+  const allowed = await runHook({
+    tool_name: 'read_many_files',
+    tool_input: { include: ['a', 'b', 'c', 'd'].map(glob) },
+  });
+  assert.strictEqual(parseJSON(allowed.stdout).decision, 'allow');
+  const denied = await runHook({
+    tool_name: 'read_many_files',
+    tool_input: { include: ['a', 'b', 'c', 'd', 'e'].map(glob) },
+  });
+  assert.strictEqual(parseJSON(denied.stdout).decision, 'deny');
+});
+
+test('block-restricted-commands.mjs answers a file-tool call with many costly globs well within its timeout', async () => {
+  const segments = Array.from({ length: 30 }, (_, i) => `d${i}`).join('/');
+  const costly = `${segments}/[ab][ab][ab][ab][ab][ab][ab][ab]*`;
+  for (const include of [
+    [...Array(30).fill(costly), '.gemini/settings.json'],
+    // Too many candidates in total
+    Array(30).fill(costly),
+  ]) {
+    const started = Date.now();
+    const res = await runHook({ tool_name: 'read_many_files', tool_input: { include } });
+    assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
   }
 });
 

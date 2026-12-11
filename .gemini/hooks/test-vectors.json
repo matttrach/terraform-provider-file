@@ -1071,6 +1071,61 @@
       "tool_input": {
         "include": ["**/*c.local.sh"]
       }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/hook[!x]/constants.mjs"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/@(hooks)/constants.mjs"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/hook[[:alpha:]]/*.mjs"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/settings.!(x)"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/settings.js[!x]n"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/orchestrato[^x]/*.js"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/@(hooks)/*.mjs"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/+(hooks|x)/*"]
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "x",
+        "include_pattern": ".gemini/hook[!x]/*"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -1284,6 +1339,30 @@
       "tool_name": "read_many_files",
       "tool_input": {
         "include": ["**/config"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.@(js|ts)"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["src/!(vendor)/**/*.go"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*[[:digit:]].go"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["internal/[!_]*.go"]
       }
     }
   ],
@@ -1548,7 +1627,20 @@
     "npm exec -c 'rm -rf build'",
     "npm x --call 'rm -rf x'",
     "env npx -c 'rm -rf x'",
-    "command rm -rf x"
+    "command rm -rf x",
+    "compgen -C 'rm -rf internal' x",
+    "mapfile -C 'rm -rf internal #' -c 1 < go.mod",
+    "readarray -tC 'rm x' < go.mod",
+    "test -v 'a[$(rm -rf internal)]'",
+    "[ -v 'a[$(rm -rf internal)]' ]",
+    "[[ -v 'a[$(rm -rf internal)]' ]]",
+    "printf -v 'a[$(rm x)]' %s 1",
+    "unset 'a[$(rm x)]'",
+    "declare -a 'a[$(rm x)]=1'",
+    "let 'a[$(rm x)]=1'",
+    "x='a[$(rm x)]'; [[ x -eq 0 ]]",
+    "compgen -W '$(rm x)' a",
+    "complete -C 'rm x' git"
   ],
   "hiddenCommandAllowedCommands": [
     "[ -f x ]",
@@ -1565,7 +1657,15 @@
     "npm exec eslint -c x.json .",
     "npm test",
     "command -v rm",
-    "command -V rm"
+    "command -V rm",
+    "compgen -W 'a b c' a",
+    "mapfile -t lines < go.mod",
+    "readarray -t arr < go.mod",
+    "awk '{print a[$(1)]}' f",
+    "grep '[$(]' f",
+    "unset 'arr[1]'",
+    "test -v HOME",
+    "printf -v x %s 1"
   ],
   "credentialStoreBlockedCommands": [
     "cat ~/.git-credentials",

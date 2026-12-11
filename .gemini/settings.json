@@ -25,7 +25,7 @@
     "SessionStart": [],
     "BeforeTool": [
       {
-        "matcher": "run_shell_command",
+        "matcher": "^run_shell_command$",
         "hooks": [
           {
             "name": "block-restricted-commands",
@@ -61,7 +61,7 @@
         ]
       },
       {
-        "matcher": "web_fetch",
+        "matcher": "^web_fetch$",
         "hooks": [
           {
             "name": "block-restricted-commands",
