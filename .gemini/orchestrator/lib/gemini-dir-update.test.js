@@ -671,7 +671,12 @@ test('gemini-dir-update unit tests', async (t) => {
     const res = await copyGeminiDir(sourceGemini, targetGemini, { log });
     await cleanObsoleteFiles(targetRoot, { log, managed: res.previousManifest ?? null });
 
-    assert.deepStrictEqual(res.kept.sort(), ['agents/mine.toml', 'agents/quality_assurance.toml']);
+    // cleanObsoleteFiles may still remove the obsolete file by content, so it is not counted as kept
+    assert.deepStrictEqual(res.kept, ['agents/mine.toml']);
+    assert.ok(
+      logs.some((m) => m.includes('1 target-only entry was kept')),
+      logs.join('\n'),
+    );
     const mentions = logs.filter((m) => m.includes('quality_assurance.toml'));
     assert.strictEqual(mentions.length, 1, mentions.join('\n'));
     assert.match(mentions[0], /Skipping possibly user-owned path/);
