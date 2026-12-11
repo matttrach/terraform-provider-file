@@ -472,7 +472,7 @@ export async function cleanObsoleteFiles(
 export const PLATFORM_MANIFEST = '.platform-manifest.json';
 
 /** Env templates that are shared like other files, matching the .gitignore exceptions. */
-const ENV_TEMPLATE_FILES = new Set(['.env.example', '.env.sample', '.env.template']);
+const ENV_TEMPLATE_FILE = /^\.env[._-](?:example|sample|template)$/;
 
 /**
  * Determines if a relative path inside .gemini is local or transient.
@@ -496,8 +496,9 @@ export function isLocalOrExcluded(relPath) {
     topDir.startsWith('.tmp-') ||
     relPath === PLATFORM_MANIFEST ||
     base.endsWith('.log') ||
-    // Local env files (`.env`, `.env.local`) stay put; the templates are shared, as in .gitignore.
-    (/^\.env(?:\.|$)/.test(base) && !ENV_TEMPLATE_FILES.has(base)) ||
+    // Local env files (`.env`, `.env.local`, `.env-prod`, `.env_local`) stay put; the templates
+    // are shared, as in .gitignore.
+    (/^\.env(?:[._-]|$)/.test(base) && !ENV_TEMPLATE_FILE.test(base)) ||
     relPath === '.env'
   );
 }

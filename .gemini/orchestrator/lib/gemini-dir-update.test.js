@@ -1764,11 +1764,25 @@ test('isLocalOrExcluded keeps local env files but syncs env templates', () => {
   for (const rel of ['.env', '.env.local', path.join('skills', '.env.prod'), 'x.log', path.join('tmp', 'a')]) {
     assert.strictEqual(isLocalOrExcluded(rel), true, rel);
   }
+  // The other local env spellings .gitignore and the hook treat as local
+  for (const rel of ['.env-prod', '.env_local', path.join('skills', '.env-prod.example'), '.env_example.bak']) {
+    assert.strictEqual(isLocalOrExcluded(rel), true, rel);
+  }
   // Windows paths from the fs.cp filter, and POSIX paths from the walkers, on any platform
   for (const rel of ['skills\\.env.prod', 'tmp\\a', 'node_modules\\x', 'skills/.env.prod', 'tmp/a']) {
     assert.strictEqual(isLocalOrExcluded(rel), true, rel);
   }
-  for (const rel of ['.env.example', '.env.sample', '.env.template', '.envrc.md', 'settings.json', 'environment.md']) {
+  for (const rel of [
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    '.env-example',
+    '.env_sample',
+    '.env-template',
+    '.envrc.md',
+    'settings.json',
+    'environment.md',
+  ]) {
     assert.strictEqual(isLocalOrExcluded(rel), false, rel);
   }
 });

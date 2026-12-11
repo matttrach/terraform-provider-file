@@ -349,6 +349,23 @@ export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage
 }
 
 /**
+ * Stages the reviewed paths again and returns the hash of the staged diff of the review scope.
+ * A scoped commit records the working-tree content of its paths, so an edit made after the
+ * review (for example while the commit message is generated) must show up in this hash, not
+ * only in the commit.
+ * @param {string} root - Repository root
+ * @param {Array<string>} reviewedPaths - The paths the commit will record
+ * @param {Array<string>} scopeFiles - The review scope the reviewed diff was taken over
+ * @param {{getDiff?: (root: string, scopeFiles: Array<string>) => Promise<string>}} [options]
+ * @returns {Promise<string>} SHA-256 hex digest of the staged diff, metadata stripped
+ */
+export async function restageAndHashReviewedDiff(root, reviewedPaths, scopeFiles, { getDiff = getStagedGitDiff } = {}) {
+  await stageReviewedFiles(root, reviewedPaths);
+  const diff = await getDiff(root, scopeFiles);
+  return crypto.createHash('sha256').update(stripDiffMetadata(diff)).digest('hex');
+}
+
+/**
  * Checks whether a given path is within the captured review scope.
  * Supports exact path matches as well as directory-prefix tokens.
  * @param {string} filePath
@@ -1396,8 +1413,11 @@ ${activePlanContent}
         const defaultMsg = defaultMsgRaw.trim().replace(/^['"`]+|['"`]+$/g, '');
         console.log(`Auto-committing: "${defaultMsg}"`);
 
-        const preCommitDiff = await getStagedGitDiff(repoRoot, Array.from(reviewScopeFiles));
-        const preCommitDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(preCommitDiff)).digest('hex');
+        const preCommitDiffHash = await restageAndHashReviewedDiff(
+          repoRoot,
+          reviewedPaths,
+          Array.from(reviewScopeFiles),
+        );
         if (preCommitDiffHash !== initialDiffHash) {
           console.error('❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!');
           process.exitCode = 1;

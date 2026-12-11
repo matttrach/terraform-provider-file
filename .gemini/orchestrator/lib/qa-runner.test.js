@@ -17,6 +17,7 @@ import {
   isFileInReviewScope,
   MAX_COMMIT_PROMPT_DIFF_BYTES,
   parseOrchestratorArgs,
+  restageAndHashReviewedDiff,
   stageAndCommit,
   stageReviewedFiles,
   untrackedFingerprint,
@@ -323,6 +324,29 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
       assert.deepStrictEqual(lines(run('git', ['show', '--name-only', '--format=', 'HEAD'])), ['--amend', '-A']);
       assert.deepStrictEqual(lines(run('git', ['diff', '--cached', '--name-only'])), ['pre-staged.txt']);
       assert.deepStrictEqual(lines(run('git', ['diff', '--name-only'])), ['tracked.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('restageAndHashReviewedDiff sees an edit made after the reviewed diff was staged', async () => {
+    const { dir, run } = await makeTempRepo('restage-hash-');
+    try {
+      const getDiff = async (root, scope) =>
+        execFileSync('git', ['diff', '--cached', '--', ...scope], { cwd: root, encoding: 'utf8' });
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      run('git', ['add', 'tracked.txt']);
+      const reviewed = await restageAndHashReviewedDiff(dir, ['tracked.txt'], ['tracked.txt'], { getDiff });
+      assert.strictEqual(
+        await restageAndHashReviewedDiff(dir, ['tracked.txt'], ['tracked.txt'], { getDiff }),
+        reviewed,
+      );
+      // An unstaged edit, which a scoped commit of tracked.txt would record, changes the hash
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v3\n');
+      assert.notStrictEqual(
+        await restageAndHashReviewedDiff(dir, ['tracked.txt'], ['tracked.txt'], { getDiff }),
+        reviewed,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
