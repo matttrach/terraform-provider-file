@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const originalWrite = process.stdout.write;
 
@@ -388,7 +389,7 @@ function isUnsafeAssignmentWord(token) {
  * `test -v`, `[[ -v ]]`, `printf -v`, `unset`, `declare`, `let`, and the value of a variable
  * used in arithmetic. Single quotes do not stop it, because the word is expanded later.
  */
-const ARRAY_SUBSCRIPT_SUBSTITUTION = /\[[^\]]*(?:\$\(|`)/;
+const ARRAY_SUBSCRIPT_SUBSTITUTION = /\[[^\][]*(?:\$\(|`)/;
 
 /**
  * Commands whose arguments are another language's program or pattern (`awk '{print a[$(1)]}'`),
@@ -2950,7 +2951,7 @@ export function expandBracketClass(body) {
  * @returns {string}
  */
 export function rewriteExtendedGlob(pattern) {
-  let out = pattern.replace(/\[[!^]?[^\]]*\[:[a-z]+:\][^\]]*\]/g, '?');
+  let out = pattern.replace(/\[[!^]?(?:[^\][]|\[:[a-z]+:\])*\]/g, (match) => (match.includes('[:') ? '?' : match));
   for (let prev = ''; prev !== out;) {
     prev = out;
     out = out.replace(/([@+?*!])\(([^()]*)\)/g, (match, kind, body) => {
@@ -2980,7 +2981,7 @@ export function expandGlobCandidates(pattern) {
     const next = [];
     for (const item of pending) {
       const brace = /\{([^{}]*)\}/.exec(item);
-      const bracket = /\[(!|\^)?([^\]]*)\]/.exec(item);
+      const bracket = /\[(!|\^)?([^\][]*)\]/.exec(item);
       if (brace && (!bracket || brace.index <= bracket.index)) {
         for (const alt of brace[1].split(',')) {
           next.push(item.slice(0, brace.index) + alt + item.slice(brace.index + brace[0].length));
@@ -3242,6 +3243,42 @@ function evaluateRules(tool_name, tool_input) {
   return 'allow';
 }
 
+/**
+ * Time the rules may take before the hook denies. The hook's timeout in settings.json is
+ * 5000 ms, and Gemini CLI runs the tool when a hook times out, so the hook must answer first.
+ */
+const EVALUATION_BUDGET_MS = 3500;
+
+/**
+ * Runs evaluateRules in a worker thread and denies when it errors or has not answered within
+ * budgetMs. The rules are synchronous, so only a worker can be stopped part way through an
+ * input that makes them slow.
+ * @param {string} tool_name
+ * @param {object} tool_input
+ * @param {number} [budgetMs]
+ * @returns {Promise<'allow'|'deny'>}
+ */
+export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION_BUDGET_MS) {
+  return new Promise((resolve) => {
+    // stdout: true keeps anything the worker prints out of the hook's JSON answer
+    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { tool_name, tool_input }, stdout: true });
+    worker.stdout.resume();
+    let settled = false;
+    const finish = (decision) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        worker.terminate().catch(() => {});
+        resolve(decision);
+      }
+    };
+    const timer = setTimeout(() => finish('deny'), budgetMs);
+    worker.once('message', (decision) => finish(decision === 'allow' ? 'allow' : 'deny'));
+    worker.once('error', () => finish('deny'));
+    worker.once('exit', () => finish('deny'));
+  });
+}
+
 async function main() {
   let inputData;
   try {
@@ -3259,7 +3296,7 @@ async function main() {
   }
 
   const { tool_name, tool_input } = inputData;
-  const decision = evaluateRules(tool_name, tool_input);
+  const decision = await evaluateWithTimeout(tool_name, tool_input);
 
   if (decision === 'deny') {
     // A write_file payload can be megabytes; the reason only needs to identify the call
@@ -3277,9 +3314,10 @@ async function main() {
 /**
  * Returns true when this module is the process entry point. Compares real
  * paths so the guard also holds when invoked through a symlink (e.g. .agents/).
+ * The evaluateWithTimeout worker shares the entry point's argv, so it is excluded.
  */
 function isMainModule() {
-  if (!process.argv[1]) {
+  if (!process.argv[1] || !isMainThread) {
     return false;
   }
   try {
@@ -3295,4 +3333,7 @@ if (isMainModule()) {
     // Fail closed on an unexpected crash: a security hook must never allow by default.
     return respondAndExit({ decision: 'deny', reason: 'Hook crashed; denying for safety.' });
   });
+} else if (!isMainThread && workerData && typeof workerData.tool_name !== 'undefined') {
+  // The evaluateWithTimeout worker: answer and let the parent decide what a crash means.
+  parentPort.postMessage(evaluateRules(workerData.tool_name, workerData.tool_input));
 }

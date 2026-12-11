@@ -1060,6 +1060,51 @@ test('block-restricted-commands.mjs answers a file-tool call with many costly gl
     const started = Date.now();
     const res = await runHook({ tool_name: 'read_many_files', tool_input: { include } });
     assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+    // Below the 3500 ms evaluation budget, so a slow path shows up here and not as a timeout
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  }
+});
+
+test('evaluateWithTimeout denies when the rules have not answered within the budget', async () => {
+  const { evaluateWithTimeout } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }), 'allow');
+  assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'cat .env' }), 'deny');
+  assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }, 0), 'deny');
+});
+
+test('bracket scans stay linear on many unclosed brackets', async () => {
+  const { expandGlobCandidates, rewriteExtendedGlob } = await import('./block-restricted-commands.mjs');
+  const pad = '[a'.repeat(60000);
+  for (const [name, fn] of [
+    ['expandGlobCandidates', () => expandGlobCandidates(`${pad}.gemini/hooks/x`)],
+    ['rewriteExtendedGlob', () => rewriteExtendedGlob(`${pad}[[:alpha:]]`)],
+  ]) {
+    const started = Date.now();
+    fn();
+    assert.ok(Date.now() - started < 1000, `${name} took ${Date.now() - started} ms`);
+  }
+});
+
+test('block-restricted-commands.mjs answers quickly when a protected path follows many unclosed brackets', async () => {
+  const pad = '[a'.repeat(60000);
+  for (const payload of [
+    { tool_name: 'run_shell_command', tool_input: { command: `echo ${pad}; cat .e[n]v` } },
+    { tool_name: 'run_shell_command', tool_input: { command: `echo '${pad}'; cat .gemini/hook[s]/constants.mjs` } },
+    { tool_name: 'read_many_files', tool_input: { include: [pad, '.gemini/hook[s]/constants.mjs'] } },
+    { tool_name: 'glob', tool_input: { pattern: `{${pad},.gemini/hook[s]/*}` } },
+  ]) {
+    const started = Date.now();
+    const res = await runHook(payload);
+    assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  }
+  // An allowed command goes through every check, so a slow one shows up as a deny or a delay.
+  // The longer pad makes a quadratic scan take well over the 3500 ms evaluation budget.
+  const longPad = '[a'.repeat(100000);
+  for (const command of [`echo ${longPad}`, `echo '${longPad}x'`]) {
+    const started = Date.now();
+    const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command } });
+    assert.strictEqual(parseJSON(res.stdout).decision, 'allow');
     assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
   }
 });

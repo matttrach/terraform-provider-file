@@ -110,6 +110,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 - Inline code (`-e`, `-p`, python `-c`) for `node`, `python`, `ruby`, and `perl`, including versioned names such as `python3.12`, `perl5.34`, and `nodejs`.
 - An `awk` or `sed` program that names a protected file: an awk string literal (`print > ".gemini/settings.json"`, `getline < ".env"`) or the file of a sed `w`, `r`, or `s///w` command.
 - Command substitution inside an array subscript, which bash runs when it reads the subscript (`test -v 'a[$(cmd)]'`, `[[ -v … ]]`, `printf -v`, `unset`, `declare`, `let`, or an assigned value used in `[[ x -eq 0 ]]`), and the callbacks of `compgen -C`, `complete -C`, `mapfile -C`, and `readarray -C`, and `compgen -W '$(cmd)'`.
+- Any tool call the rules have not finished checking within 3.5 seconds. The rules run in a worker thread that the hook stops at that point, because Gemini CLI runs the tool when a hook passes its 5 second timeout.
 
 #### Not detected (known gaps)
 
