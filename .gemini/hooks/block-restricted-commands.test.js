@@ -92,6 +92,13 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
     }
   });
 
+  await t.test('blocks the examples in the README Denied list', async () => {
+    for (const cmd of vectors.documentedBlockedCommands) {
+      const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command: cmd } });
+      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected "${cmd}" to be denied`);
+    }
+  });
+
   await t.test('blocks state-mutating git commands (commit, push, reset, checkout, rebase)', async () => {
     for (const cmd of vectors.mutatingGitCommands) {
       const payload = {
@@ -162,6 +169,11 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
     const parsed = parseJSON(res.stdout);
     assert.strictEqual(parsed.decision, 'deny');
     assert.match(parsed.reason, /potentially destructive/);
+    const { DENY_HINT } = await import('./block-restricted-commands.mjs');
+    assert.ok(parsed.reason.endsWith(` ${DENY_HINT}`), 'Expected the deny reason to end with the next-step hint');
+    assert.match(DENY_HINT, /skill scripts/);
+    assert.match(DENY_HINT, /ask the developer/);
+    assert.match(DENY_HINT, /\.gemini\/README\.md/);
   });
 
   await t.test('outputs only valid JSON without unnecessary noise', async () => {

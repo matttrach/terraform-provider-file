@@ -1490,6 +1490,21 @@
       "tool_input": {
         "pattern": "test{1..3}/*.go"
       }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "\\.env",
+        "dir_path": "internal"
+      }
+    },
+    {
+      "tool_name": "replace",
+      "tool_input": {
+        "file_path": ".gitignore",
+        "old_string": "a",
+        "new_string": ".env"
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
@@ -2133,5 +2148,19 @@
     "awk 'BEGIN{print \"hello world\"}'",
     "sed 's/error/warning/g' f",
     "sed '/^#/d; s/x/y/' f"
+  ],
+  "documentedBlockedCommands": [
+    "rm -rf node_modules",
+    "mv a b",
+    "chmod +x x.sh",
+    "git add .",
+    "git checkout -b feature",
+    "echo $(git rev-parse HEAD)",
+    "diff <(ls a) <(ls b)",
+    "cat /etc/hosts",
+    "ls /usr/local/bin",
+    "grep -rn '\\.env' internal",
+    "echo .env >> .gitignore",
+    "git check-ignore -v .env"
   ]
 }

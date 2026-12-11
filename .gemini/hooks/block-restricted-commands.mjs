@@ -43,6 +43,13 @@ function respondAndExit(obj) {
 /** Longest tool input echoed back in a deny reason. */
 const MAX_ECHOED_INPUT = 2000;
 
+/**
+ * Next step appended to every deny reason. It is the same for every rule so
+ * the reason does not tell an agent which rewording would pass.
+ */
+export const DENY_HINT =
+  'Do not retry a reworded variant. Use the git and github skill scripts for git and gh, the file tools for reads and searches, or ask the developer to run the command. See "What the block-restricted-commands hook covers" in .gemini/README.md.';
+
 // Loaded dynamically so that a broken constants.mjs still produces a deny decision: the CLI
 // treats a hook that exits with an error as non-blocking and would run the tool.
 let constants;
@@ -3407,7 +3414,7 @@ async function main() {
     const shownInput = input.length > MAX_ECHOED_INPUT ? `${input.slice(0, MAX_ECHOED_INPUT)}…(truncated)` : input;
     await respondAndExit({
       decision: 'deny',
-      reason: `tool call ${tool_name}(${shownInput}) was detected as potentially destructive`,
+      reason: `tool call ${tool_name}(${shownInput}) was detected as potentially destructive. ${DENY_HINT}`,
     });
   }
 
