@@ -12,6 +12,7 @@ import {
   autoCommitBlockReason,
   buildCommitMessagePrompt,
   buildSummaryPrompt,
+  commitVerifiedPaths,
   formatDeclinedSuggestions,
   getGitDiff,
   getUntrackedSections,
@@ -21,10 +22,12 @@ import {
   planApprovalPromptError,
   restageAndHashReviewedDiff,
   restagedMismatchMessage,
+  snapshotCommitTree,
   stageAndCommit,
   stageReviewedFiles,
   truncateDiffForPrompt,
   untrackedFingerprint,
+  verifiedCommitFailureMessage,
 } from '../orchestrator.js';
 import { stripDiffMetadata } from './git-release.js';
 import { DEFAULT_FIXER_COMMAND, DEFAULT_QA_COMMANDS, runQAPipeline, shellQuote } from './qa-runner.js';
@@ -367,6 +370,172 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
 
   await t.test('stageAndCommit refuses an empty reviewed path list', async () => {
     await assert.rejects(stageAndCommit('docs: x', '/nonexistent', []), /No reviewed files available to stage/);
+  });
+});
+
+test('commitVerifiedPaths commits only the verified content', async (t) => {
+  // The temp repos have no signing key, so commit unsigned
+  const unsignedCommit = (message, root, paths) => stageAndCommit(message, root, paths, { gpgSign: false });
+  const head = (run) => run('git', ['rev-parse', 'HEAD']).trim();
+
+  await t.test('snapshotCommitTree matches the scoped commit tree and leaves the index alone', async () => {
+    const { dir, run } = await makeTempRepo('snapshot-tree-');
+    try {
+      await fs.writeFile(path.join(dir, 'gone.txt'), 'old\n');
+      await fs.writeFile(path.join(dir, 'unreviewed.txt'), 'u1\n');
+      run('git', ['add', 'gone.txt', 'unreviewed.txt']);
+      run('git', ['commit', '-q', '-m', 'more']);
+      // Reviewed: a modification, a deletion and a new file. Unreviewed: a tracked edit and a
+      // separately staged file, neither of which the scoped commit records.
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      await fs.rm(path.join(dir, 'gone.txt'));
+      await fs.writeFile(path.join(dir, 'new.txt'), 'new\n');
+      await fs.writeFile(path.join(dir, 'unreviewed.txt'), 'u2\n');
+      await fs.writeFile(path.join(dir, 'pre-staged.txt'), 'staged\n');
+      run('git', ['add', 'pre-staged.txt']);
+      const reviewed = ['tracked.txt', 'gone.txt', 'new.txt'];
+
+      const indexBefore = run('git', ['ls-files', '-s']);
+      const tree = await snapshotCommitTree(dir, reviewed);
+      assert.strictEqual(run('git', ['ls-files', '-s']), indexBefore);
+
+      await unsignedCommit('docs: scoped', dir, reviewed);
+      assert.strictEqual(run('git', ['rev-parse', 'HEAD^{tree}']).trim(), tree);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('commits when the hash matches and nothing changes', async () => {
+    const { dir, run } = await makeTempRepo('verified-ok-');
+    try {
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      const outcome = await commitVerifiedPaths('docs: ok', dir, ['tracked.txt'], async () => true, {
+        commit: unsignedCommit,
+      });
+      assert.strictEqual(outcome.committed, true);
+      assert.strictEqual(run('git', ['rev-list', '--count', 'HEAD']).trim(), '2');
+      assert.strictEqual(run('git', ['show', 'HEAD:tracked.txt']), 'v2\n');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('does not commit when the hash no longer matches', async () => {
+    const { dir, run } = await makeTempRepo('verified-hash-');
+    try {
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      const before = head(run);
+      let commits = 0;
+      const outcome = await commitVerifiedPaths('docs: x', dir, ['tracked.txt'], async () => false, {
+        commit: async (...args) => {
+          commits++;
+          return unsignedCommit(...args);
+        },
+      });
+      assert.deepStrictEqual(outcome, { committed: false, reason: 'hash' });
+      assert.strictEqual(commits, 0);
+      assert.strictEqual(head(run), before);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('does not commit when the files change while the hash is checked', async () => {
+    const { dir, run } = await makeTempRepo('verified-changed-');
+    try {
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      const before = head(run);
+      let commits = 0;
+      // The hash check passes, but the file is edited right after it read the diff
+      const verify = async () => {
+        await fs.writeFile(path.join(dir, 'tracked.txt'), 'v3\n');
+        return true;
+      };
+      const outcome = await commitVerifiedPaths('docs: x', dir, ['tracked.txt'], verify, {
+        commit: async (...args) => {
+          commits++;
+          return unsignedCommit(...args);
+        },
+      });
+      assert.deepStrictEqual(outcome, { committed: false, reason: 'changed' });
+      assert.strictEqual(commits, 0);
+      assert.strictEqual(head(run), before);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('rolls back a commit that records an edit made after the check', async () => {
+    const { dir, run } = await makeTempRepo('verified-rollback-');
+    try {
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      const before = head(run);
+      // An edit while the commit validation runs: the scoped commit records it
+      const commit = async (...args) => {
+        await fs.writeFile(path.join(dir, 'tracked.txt'), 'v3\n');
+        return unsignedCommit(...args);
+      };
+      const outcome = await commitVerifiedPaths('docs: x', dir, ['tracked.txt'], async () => true, { commit });
+      assert.deepStrictEqual(outcome, { committed: false, reason: 'committed-differs' });
+      assert.strictEqual(head(run), before);
+      assert.strictEqual(
+        run('git', ['rev-parse', 'HEAD^{tree}']).trim(),
+        run('git', ['rev-parse', `${before}^{tree}`]).trim(),
+      );
+      // The edit itself is left in place for the user to inspect
+      assert.strictEqual(await fs.readFile(path.join(dir, 'tracked.txt'), 'utf8'), 'v3\n');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('rolls back the first commit of an unborn branch by deleting the branch ref', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'verified-unborn-'));
+    const run = (cmd, args) => execFileSync(cmd, args, { cwd: dir, encoding: 'utf8' });
+    try {
+      run('git', ['init', '-q', '-b', 'feature/test']);
+      run('git', ['config', 'user.email', 't@t']);
+      run('git', ['config', 'user.name', 't']);
+      run('git', ['config', 'commit.gpgsign', 'false']);
+      await fs.writeFile(path.join(dir, 'a.txt'), 'v1\n');
+      const commit = async (message, root, paths) => {
+        await fs.writeFile(path.join(dir, 'a.txt'), 'v2\n');
+        run('git', ['add', '--', ...paths]);
+        run('git', ['commit', '-q', '-m', message, '--', ...paths]);
+      };
+      const outcome = await commitVerifiedPaths('docs: x', dir, ['a.txt'], async () => true, { commit });
+      assert.deepStrictEqual(outcome, { committed: false, reason: 'committed-differs' });
+      assert.throws(() => run('git', ['rev-parse', '--verify', '-q', 'HEAD']));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('throws when the commit step creates no commit', async () => {
+    const { dir, run } = await makeTempRepo('verified-nocommit-');
+    try {
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      const before = head(run);
+      await assert.rejects(
+        commitVerifiedPaths('docs: x', dir, ['tracked.txt'], async () => true, { commit: async () => ({}) }),
+        /without creating a commit/,
+      );
+      assert.strictEqual(head(run), before);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('verifiedCommitFailureMessage explains each reason', () => {
+    assert.strictEqual(verifiedCommitFailureMessage('hash', 'HASH MESSAGE'), 'HASH MESSAGE');
+    assert.match(
+      verifiedCommitFailureMessage('changed', 'x'),
+      /changed while the diff was verified\. Nothing was committed/,
+    );
+    const differs = verifiedCommitFailureMessage('committed-differs', 'x');
+    assert.match(differs, /rolled back/);
+    assert.match(differs, /git diff --cached/);
   });
 });
 

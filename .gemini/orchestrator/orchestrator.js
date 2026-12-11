@@ -5,6 +5,7 @@ import { Command } from 'commander';
 import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { stdin as input, stdout as output } from 'node:process';
 import * as readline from 'node:readline/promises';
@@ -379,6 +380,129 @@ export function restagedMismatchMessage(reviewedPaths) {
     'The reviewed paths were staged again for this check, so the index now holds their current content:\n' +
     `${list}\n` +
     'Review the staged changes (git diff --cached) before committing them by hand.'
+  );
+}
+
+/**
+ * Runs git in `root` and returns its trimmed stdout.
+ * @param {string} root - Repository root
+ * @param {Array<string>} args - git arguments
+ * @param {NodeJS.ProcessEnv} [env] - Environment for git (defaults to this process's)
+ * @returns {Promise<string>}
+ */
+async function gitOutput(root, args, env = process.env) {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd: root,
+    env,
+    maxBuffer: 10 * 1024 * 1024,
+    timeout: 60000,
+  });
+  return stdout.trim();
+}
+
+/**
+ * Returns the commit HEAD points to, or null when the branch has no commits yet.
+ * @param {string} root - Repository root
+ * @returns {Promise<string|null>}
+ */
+async function resolveHeadCommit(root) {
+  try {
+    return await gitOutput(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the tree a scoped commit of `paths` would record right now, without touching the
+ * real index. A scoped commit (`git commit -- <paths>`, as createCommit runs it) records HEAD
+ * plus the working-tree content of those paths, so the same is built in a temporary index:
+ * HEAD's tree, then `git add -A` of the paths through the same NUL pathspec file.
+ * @param {string} root - Repository root
+ * @param {Array<string>} paths - The paths the commit will record
+ * @returns {Promise<string>} The tree object id
+ */
+export async function snapshotCommitTree(root, paths) {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orchestrator-snapshot-'));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(tmpDir, 'index') };
+    const pathspecFile = path.join(tmpDir, 'pathspec');
+    await fs.writeFile(pathspecFile, paths.map((p) => `${p}\0`).join(''));
+    const head = await resolveHeadCommit(root);
+    await gitOutput(root, head ? ['read-tree', head] : ['read-tree', '--empty'], env);
+    await gitOutput(root, ['add', '-A', `--pathspec-from-file=${pathspecFile}`, '--pathspec-file-nul'], env);
+    return await gitOutput(root, ['write-tree'], env);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Commits the reviewed paths only if what is committed is what was verified.
+ * The hash check alone runs before the commit, while the scoped commit records working-tree
+ * content later (after staging and the commit validation, which can be slow), so an edit in
+ * between would be committed unverified. This takes a snapshot of the tree the commit would
+ * record before and after `verify`, requires both to match, commits, and then compares the
+ * committed tree with that snapshot. A commit that differs is rolled back (the branch is moved
+ * back to its previous commit; the index keeps the committed content).
+ * @param {string} message - Commit message
+ * @param {string} root - Repository root
+ * @param {Array<string>} reviewedPaths - The paths to commit
+ * @param {() => Promise<boolean>} verify - Returns true when the diff still matches the review
+ * @param {{commit?: Function, snapshot?: Function}} [options] - Injectable for tests
+ * @returns {Promise<{committed: true, result: object}|{committed: false, reason: 'hash'|'changed'|'committed-differs'}>}
+ */
+export async function commitVerifiedPaths(
+  message,
+  root,
+  reviewedPaths,
+  verify,
+  { commit = stageAndCommit, snapshot = snapshotCommitTree } = {},
+) {
+  const before = await snapshot(root, reviewedPaths);
+  if (!(await verify())) {
+    return { committed: false, reason: 'hash' };
+  }
+  const verified = await snapshot(root, reviewedPaths);
+  if (verified !== before) {
+    return { committed: false, reason: 'changed' };
+  }
+  const parent = await resolveHeadCommit(root);
+  const result = await commit(message, root, reviewedPaths);
+  const head = await resolveHeadCommit(root);
+  if (!head || head === parent) {
+    throw new Error('The commit step returned without creating a commit.');
+  }
+  const committedTree = await gitOutput(root, ['rev-parse', `${head}^{tree}`]);
+  if (committedTree !== verified) {
+    // Compare-and-swap, so a ref that moved again in the meantime is left alone
+    const reason = 'orchestrator: roll back a commit that differs from the verified diff';
+    await gitOutput(
+      root,
+      parent ? ['update-ref', '-m', reason, 'HEAD', parent, head] : ['update-ref', '-d', 'HEAD', head],
+    );
+    return { committed: false, reason: 'committed-differs' };
+  }
+  return { committed: true, result };
+}
+
+/**
+ * Builds the error for a commitVerifiedPaths result that did not commit.
+ * @param {'hash'|'changed'|'committed-differs'} reason - From commitVerifiedPaths
+ * @param {string} hashMessage - The message for a diff hash that no longer matches
+ * @returns {string} The error message
+ */
+export function verifiedCommitFailureMessage(reason, hashMessage) {
+  if (reason === 'hash') {
+    return hashMessage;
+  }
+  if (reason === 'changed') {
+    return '❌ Cryptographic Verification Error: The reviewed files changed while the diff was verified. Nothing was committed.';
+  }
+  return (
+    '❌ Cryptographic Verification Error: The reviewed files changed while the commit ran, so the commit did not ' +
+    'match the verified diff and was rolled back. The index still holds the content that was committed; ' +
+    'review it (git diff --cached) before committing by hand.'
   );
 }
 
@@ -1476,20 +1600,17 @@ ${activePlanContent}
         const defaultMsg = defaultMsgRaw.trim().replace(/^['"`]+|['"`]+$/g, '');
         console.log(`Auto-committing: "${defaultMsg}"`);
 
-        const preCommitDiffHash = await restageAndHashReviewedDiff(
-          repoRoot,
-          reviewedPaths,
-          Array.from(reviewScopeFiles),
-        );
-        if (preCommitDiffHash !== initialDiffHash) {
-          console.error(restagedMismatchMessage(reviewedPaths));
-          process.exitCode = 1;
-          return;
-        }
-        console.log('🔒 Cryptographic diff hash successfully verified before auto-commit!');
-
         try {
-          await stageAndCommit(defaultMsg, repoRoot, reviewedPaths);
+          const verifyHash = async () =>
+            (await restageAndHashReviewedDiff(repoRoot, reviewedPaths, Array.from(reviewScopeFiles))) ===
+            initialDiffHash;
+          const outcome = await commitVerifiedPaths(defaultMsg, repoRoot, reviewedPaths, verifyHash);
+          if (!outcome.committed) {
+            console.error(verifiedCommitFailureMessage(outcome.reason, restagedMismatchMessage(reviewedPaths)));
+            process.exitCode = 1;
+            return;
+          }
+          console.log('🔒 Cryptographic diff hash verified, and the commit records exactly the verified diff.');
           console.log('🟢 Changes committed successfully!');
           return;
         } catch (err) {
@@ -1538,6 +1659,12 @@ ${activePlanContent}
       return;
     }
 
+    const verifyWorkingTreeHash = async () =>
+      crypto
+        .createHash('sha256')
+        .update(stripDiffMetadata(await getGitDiff()))
+        .digest('hex') === initialDiffHash;
+
     if (cliOptions.autoCommit) {
       const blockReason = autoCommitBlockReason(loopResult);
       if (blockReason) {
@@ -1562,17 +1689,19 @@ ${activePlanContent}
       const defaultMsg = defaultMsgRaw.trim().replace(/^['"`]+|['"`]+$/g, '');
       console.log(`Auto-committing: "${defaultMsg}"`);
 
-      const preCommitDiff = await getGitDiff();
-      const preCommitDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(preCommitDiff)).digest('hex');
-      if (preCommitDiffHash !== initialDiffHash) {
-        console.error('❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!');
-        process.exitCode = 1;
-        return;
-      }
-      console.log('🔒 Cryptographic diff hash successfully verified before auto-commit!');
-
       try {
-        await stageAndCommit(defaultMsg, repoRoot, reviewedPaths);
+        const outcome = await commitVerifiedPaths(defaultMsg, repoRoot, reviewedPaths, verifyWorkingTreeHash);
+        if (!outcome.committed) {
+          console.error(
+            verifiedCommitFailureMessage(
+              outcome.reason,
+              '❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!',
+            ),
+          );
+          process.exitCode = 1;
+          return;
+        }
+        console.log('🔒 Cryptographic diff hash verified, and the commit records exactly the verified diff.');
         console.log('🟢 Changes committed successfully!');
         return;
       } catch (err) {
@@ -1647,18 +1776,21 @@ ${activePlanContent}
       commitApproved = true;
     }
 
-    // Re-verify after the message prompts: the working tree can change while waiting for input
-    const preCommitDiff = await getGitDiff();
-    const preCommitDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(preCommitDiff)).digest('hex');
-    if (preCommitDiffHash !== initialDiffHash) {
-      console.error('❌ Cryptographic Verification Error: Active diff hash changed before commit!');
-      process.exitCode = 1;
-      return;
-    }
-
+    // Re-verify after the message prompts: the working tree can change while waiting for input,
+    // and commitVerifiedPaths also checks that the commit records exactly the verified diff
     console.log(`Committing: ${finalMsg}`);
     try {
-      await stageAndCommit(finalMsg, repoRoot, reviewedPaths);
+      const outcome = await commitVerifiedPaths(finalMsg, repoRoot, reviewedPaths, verifyWorkingTreeHash);
+      if (!outcome.committed) {
+        console.error(
+          verifiedCommitFailureMessage(
+            outcome.reason,
+            '❌ Cryptographic Verification Error: Active diff hash changed before commit!',
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
       console.log('🟢 Changes committed successfully!');
     } catch (err) {
       console.error(`❌ Commit failed:\n${err?.message || err}\n${err?.stderr || ''}`.trimEnd());
