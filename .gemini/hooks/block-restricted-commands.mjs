@@ -1056,6 +1056,9 @@ class UnanalyzableShellError extends Error {}
  * - A line continuation (backslash-newline outside single quotes and here-document bodies) is
  *   removed, as bash removes it before splitting words. After a `$` or `<` it could join an
  *   ANSI-C string or a here-document operator this scan has already passed, so it is refused.
+ * Inside a parameter expansion (`${…}`), an arithmetic expansion (`$[…]`), or an extglob group
+ * (`@(…)`), bash reads `#` and `<<` as literal text, so a comment or here-document there is
+ * refused, as is a newline while a here-document is pending.
  * Text that ends inside a quote cannot be analysed either. The output is a fixed point: it
  * normalizes to itself.
  * @param {string} src - Shell text
@@ -1075,6 +1078,10 @@ export function normalizeShellSource(src, heredocBodies) {
   // Unquoted, unescaped `$` characters directly before the current one. An odd count means
   // the previous `$` is unpaired, so `$'` here is `$$` (the PID) followed by a plain quote.
   let dollarRun = 0;
+  // Closers of the open unquoted `${…}`, `$[…]` and extglob `@(…)` groups. Bash reads `#` and
+  // `<<` as plain text inside them, so a comment or here-document there is refused rather than
+  // removed, which would hide the text after it from every check.
+  const groups = [];
 
   for (let i = 0; i < src.length; i++) {
     const char = src[i];
@@ -1101,6 +1108,12 @@ export function normalizeShellSource(src, heredocBodies) {
         inDoubleQuote = false;
       }
       continue;
+    }
+    if (groups.length > 0 && ((char === '#' && wordStart) || (char === '<' && src[i + 1] === '<'))) {
+      throw new UnanalyzableShellError('Comment or here-document inside an expansion or extglob group');
+    }
+    if (groups.length > 0 && char === '\n' && pending.length > 0) {
+      throw new UnanalyzableShellError('Here-document body inside an expansion or extglob group');
     }
     // Bash separates words only on space, tab and newline, so `#` after \r or NBSP is not a comment
     if (char === '#' && wordStart) {
@@ -1235,6 +1248,19 @@ export function normalizeShellSource(src, heredocBodies) {
       continue;
     }
     out += char;
+    const top = groups[groups.length - 1];
+    if ((char === '{' || char === '[') && dollarRun % 2 === 1) {
+      groups.push(char === '{' ? '}' : ']');
+    } else if (char === '(' && /[?*+@!]/.test(out[out.length - 2])) {
+      // The output, not the input, so a removed line continuation does not split `@(`. An escaped
+      // `\@(` also counts; bash rejects it as a syntax error, so refusing more there is harmless.
+      groups.push(')');
+    } else if (char === top) {
+      groups.pop();
+    } else if ((top === '}' && char === '{') || (top === ']' && char === '[') || (top === ')' && char === '(')) {
+      // Bash counts nested pairs of the group's own bracket
+      groups.push(top);
+    }
     dollarRun = char === '$' ? dollarRun + 1 : 0;
     if (char === '\\') {
       escape = true;

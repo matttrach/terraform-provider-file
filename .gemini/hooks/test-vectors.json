@@ -1904,7 +1904,18 @@
     "x=a\\\n'' git push --force",
     "bash -c 'x=a\\\n\"\" rm -rf y'",
     "echo $\\\n'a\\'b'; rm -rf /",
-    "cat <\\\n<'EOF'\nit's\nEOF\nrm -rf /"
+    "cat <\\\n<'EOF'\nit's\nEOF\nrm -rf /",
+    "echo ${x:- #}; rm -rf important",
+    "echo ${x:- #}; cat .env",
+    "echo ${x:-<<EOF }\nrm -rf important\nEOF",
+    "echo ${x:-<<EOF}\ngit push --force\nEOF}",
+    "echo ${x:-<<EOF }\nnode .gemini/orchestrator/gemini-dir-update.js\nEOF",
+    "echo $[1<<EOF]\nrm -rf important\nEOF]",
+    "shopt -s extglob\necho @(a|#b); rm -rf important",
+    "[[ a == @(b|#c) ]]; rm -rf important",
+    "echo ${x/#/ #}; rm -rf important",
+    "echo ${x:-{ #}}; rm -rf important",
+    "shopt -s extglob\necho @\\\n(a|#b); rm -rf important"
   ],
   "shellCommentAllowedCommands": [
     "# we're on main\ngit status",
@@ -1932,7 +1943,14 @@
     "echo one \\\n  two",
     "ls -la \\\n  docs",
     "node .agents/skills/git/scripts/status.js \\\n  --json",
-    "echo \"a\\\nb\""
+    "echo \"a\\\nb\"",
+    "echo ${#x}",
+    "echo ${x#pre}",
+    "echo ${x:-{a}}",
+    "echo ${arr[0]} # note",
+    "echo ${x##*/} # base",
+    "[[ $x == +([0-9]) ]] # digits",
+    "echo $[1+2] # sum"
   ],
   "outputRedirectBlockedCommands": [
     "echo 'rm -rf x' | bash 2>&1",

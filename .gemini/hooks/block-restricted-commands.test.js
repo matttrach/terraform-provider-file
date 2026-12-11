@@ -877,6 +877,46 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
   assert.doesNotThrow(() => normalizeShellSource('cat <<EOF\n\\$(rm x)\nEOF'));
 });
 
+test('normalizeShellSource refuses comments and here-documents inside expansions and extglob groups', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
+  // Bash reads `#` and `<<` as literal text inside these groups, so removing them would hide the rest
+  for (const input of [
+    'echo ${x:- #}; rm -rf important',
+    'echo ${x/#/ #}; rm -rf important',
+    'echo ${x:-{a} #}; rm -rf important',
+    'echo ${x:-<<EOF}\nrm -rf important\nEOF}',
+    'echo $[1<<EOF]\nrm -rf important\nEOF]',
+    'echo $[ [1] #]; rm -rf important',
+    'echo @(a|#b); rm -rf important',
+    '[[ a == +(b|(c) #) ]]; rm -rf important',
+    // Bash removes a line continuation before reading the group, so `@\<newline>(` is `@(`
+    'echo @\\\n(a|#b); rm -rf important',
+  ]) {
+    assert.throws(() => normalizeShellSource(input), /inside an expansion or extglob group/, input);
+  }
+  // A here-document whose body would start inside a group
+  assert.throws(
+    () => normalizeShellSource('cat <<EOF; echo ${x:-\nbody\nEOF\n}'),
+    /Here-document body inside an expansion or extglob group/,
+  );
+  // Closed groups, `$$`, array subscripts, and a plain `(` leave later comments and here-documents alone
+  const cases = [
+    ['echo ${#x} ${x#pre} # c', 'echo ${#x} ${x#pre} '],
+    ['echo ${x:-{a}} # c', 'echo ${x:-{a}} '],
+    ['echo ${arr[0]} # c', 'echo ${arr[0]} '],
+    ['echo $[1+[2]] # c', 'echo $[1+[2]] '],
+    ['[[ $x == +([0-9]|(a)) ]] # c', '[[ $x == +([0-9]|(a)) ]] '],
+    ['echo $${ # c', 'echo $${ '],
+    ['f() (echo) # c', 'f() (echo) '],
+    // A quoted `@` does not start an extglob group
+    ["echo '@'(a) # c", "echo '@'(a) "],
+    ['echo ${x} <<EOF\nhi\nEOF', 'echo ${x} <<< EOF\n'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.strictEqual(normalizeShellSource(input), expected, input);
+  }
+});
+
 test('normalizeShellSource removes line continuations the way bash does', async () => {
   const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
   const cases = [
