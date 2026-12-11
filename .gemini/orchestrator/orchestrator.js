@@ -583,6 +583,20 @@ export function autoCommitBlockReason(loopResult = {}) {
   return `❌ Auto-commit skipped: the implementer declined ${critical.length} critical suggestion(s):${items}\nA later review pass may have addressed them, but an unattended run cannot confirm that. The changes are left uncommitted; review the declines above, then commit manually.`;
 }
 
+/**
+ * Explains why the plan approval prompt cannot run: without a terminal on stdin, an unattended
+ * run (for example cron with only --auto-commit) would block on the prompt or end at EOF.
+ * Returns an empty string when the plan is approved by flag or the prompt can be shown.
+ * @param {{autoApproved: boolean, stdinIsTTY: boolean}} options
+ * @returns {string}
+ */
+export function planApprovalPromptError({ autoApproved, stdinIsTTY }) {
+  if (autoApproved || stdinIsTTY) {
+    return '';
+  }
+  return '❌ Plan approval needs an interactive terminal, and stdin is not one. For an unattended run, pass --approve-plan (or --yes) to approve the plan, or --non-interactive.';
+}
+
 export const USAGE = `
 Usage: node orchestrator.js [options]
 
@@ -1056,7 +1070,14 @@ Your final JSON response must strictly conform to this schema:
       return;
     }
 
-    if (cliOptions.approvePlan || isNonInteractive) {
+    const autoApproved = Boolean(cliOptions.approvePlan || isNonInteractive);
+    const approvalError = planApprovalPromptError({ autoApproved, stdinIsTTY: Boolean(process.stdin.isTTY) });
+    if (approvalError) {
+      console.error(approvalError);
+      process.exitCode = 1;
+      return;
+    }
+    if (autoApproved) {
       console.log('✅ Plan approved automatically via CLI flag.');
     } else {
       while (!planApproved) {

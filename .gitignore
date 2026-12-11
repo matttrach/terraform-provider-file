@@ -6,6 +6,8 @@ terraform.tfplan
 terraform.tfstate
 bin/
 dist/
+# Output of a bare `go build` at the repository root
+/terraform-provider-file
 modules-dev/
 /pkg/
 .vagrant/

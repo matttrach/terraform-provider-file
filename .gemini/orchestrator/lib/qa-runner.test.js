@@ -17,6 +17,7 @@ import {
   isFileInReviewScope,
   MAX_COMMIT_PROMPT_DIFF_BYTES,
   parseOrchestratorArgs,
+  planApprovalPromptError,
   restageAndHashReviewedDiff,
   restagedMismatchMessage,
   stageAndCommit,
@@ -386,6 +387,16 @@ test('autoCommitBlockReason stops auto-commit only for declined critical suggest
   assert.match(reason, /^ {2}- Escape the query$/m);
   assert.match(reason, /^ {2}- Check the error$/m);
   assert.doesNotMatch(reason, /Rename a variable/);
+});
+
+test('planApprovalPromptError stops an unattended run only when the plan needs the prompt', () => {
+  assert.strictEqual(planApprovalPromptError({ autoApproved: true, stdinIsTTY: false }), '');
+  assert.strictEqual(planApprovalPromptError({ autoApproved: false, stdinIsTTY: true }), '');
+  assert.strictEqual(planApprovalPromptError({ autoApproved: true, stdinIsTTY: true }), '');
+  assert.match(
+    planApprovalPromptError({ autoApproved: false, stdinIsTTY: false }),
+    /needs an interactive terminal.*--approve-plan.*--non-interactive/,
+  );
 });
 
 test('formatDeclinedSuggestions lists declines and flags critical ones', () => {
