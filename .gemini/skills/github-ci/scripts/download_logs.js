@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { URL, fileURLToPath } from 'node:url';
 import { getCurrentBranch, getOctokit, getRepoDetails, parseRepoSpec } from './auth.js';
 import { findFailedRuns } from './find_failed_runs.js';
 import {
@@ -18,14 +18,21 @@ import {
 export const MAX_JOB_FILE_NAME_LENGTH = 100;
 
 /**
+ * Parent of the default download directories: the repository's gitignored .gemini/tmp. The
+ * system temp dir is not used because on macOS it lives under /var/folders, which the
+ * BeforeTool hook denies, so the agent could not search or read the logs it downloaded.
+ */
+export const DEFAULT_LOG_ROOT = fileURLToPath(new URL('../../../tmp/', import.meta.url));
+
+/**
  * Prefix for the default per-download directory of a run. A fresh directory is created with
  * fs.mkdtemp on every download, so stale logs never mix with new ones and a pre-created
- * directory or symlink in the shared temp dir cannot redirect the writes.
+ * directory or symlink cannot redirect the writes.
  * @param {number} runId
  * @returns {string}
  */
 export function defaultOutputPrefix(runId) {
-  return path.join(os.tmpdir(), `ci-logs-${runId}-`);
+  return path.join(DEFAULT_LOG_ROOT, `ci-logs-${runId}-`);
 }
 
 /**
@@ -35,7 +42,7 @@ export function defaultOutputPrefix(runId) {
  * @param {string} params.owner
  * @param {string} params.repo
  * @param {number|string} params.runId
- * @param {string} [params.outputDir] - Defaults to a new <tmpdir>/ci-logs-<run_id>-XXXXXX directory
+ * @param {string} [params.outputDir] - Defaults to a new .gemini/tmp/ci-logs-<run_id>-XXXXXX directory
  * @param {boolean} [params.failedOnly=false]
  * @returns {Promise<{outputDir: string|null, jobsCount: number, skippedJobIds: Array<number>}>}
  *   `outputDir` is null when no log was saved and the temp directory this call created was removed.
@@ -49,6 +56,7 @@ export async function downloadLogs({ octokit, owner, repo, runId: rawRunId, outp
   if (outputDir) {
     await fs.mkdir(outputDir, { recursive: true });
   } else {
+    await fs.mkdir(DEFAULT_LOG_ROOT, { recursive: true });
     outputDir = await fs.mkdtemp(defaultOutputPrefix(runId));
     createdDir = outputDir;
   }
@@ -205,7 +213,7 @@ export function printHelp() {
 
 Arguments:
   run_id                       Workflow run ID (default: latest failed run on current branch)
-  output_dir                   Directory path to save downloaded logs (default: a new <tmpdir>/ci-logs-<run_id>-XXXXXX).
+  output_dir                   Directory path to save downloaded logs (default: a new .gemini/tmp/ci-logs-<run_id>-XXXXXX).
                                A positional starting with a digit is read as a run ID; use -o or a
                                path containing '/' (e.g. ./2024-logs) for such directory names.
 

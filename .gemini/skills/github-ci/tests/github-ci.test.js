@@ -16,7 +16,14 @@ import {
   hasPartialData,
   isGraphqlMutation,
 } from '../scripts/auth.js';
-import { downloadLogs, parseDownloadArgs, resolveDownloadTarget, safeJobFileName } from '../scripts/download_logs.js';
+import {
+  DEFAULT_LOG_ROOT,
+  defaultOutputPrefix,
+  downloadLogs,
+  parseDownloadArgs,
+  resolveDownloadTarget,
+  safeJobFileName,
+} from '../scripts/download_logs.js';
 import { findFailedRuns, parseRunArgs } from '../scripts/find_failed_runs.js';
 import { getFailedLog, parseFailedLogArgs } from '../scripts/get_failed_log.js';
 import { listRuns } from '../scripts/list_runs.js';
@@ -1405,12 +1412,26 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     });
     const octokit = { paginate: async () => [], rest: { actions: { listJobsForWorkflowRun: () => {} } } };
     const result = await downloadLogs({ octokit, owner: 'o', repo: 'r', runId: '#77' });
-    const prefix = path.join(tmpdir(), 'ci-logs-77-');
+    const prefix = path.join(DEFAULT_LOG_ROOT, 'ci-logs-77-');
     assert.deepStrictEqual(mkdtempCalls, [prefix]);
     // No job log was saved, so the fresh directory is removed again rather than returned empty
     assert.deepStrictEqual(rmCalls, [`${prefix}abc123`]);
     assert.strictEqual(result.outputDir, null);
-    assert.deepStrictEqual(mkdirCalls, [], 'the shared default path must not be created with mkdir');
+    assert.deepStrictEqual(
+      mkdirCalls,
+      [DEFAULT_LOG_ROOT],
+      'only the parent is created with mkdir, never the run directory',
+    );
+  });
+
+  await t.test('downloadLogs defaults to the repository .gemini/tmp, not the system temp dir', async () => {
+    // On macOS os.tmpdir() is under /var/folders, which the BeforeTool hook denies, so logs saved
+    // there could not be searched or read by the agent. .gemini/tmp is gitignored and allowed.
+    const geminiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    assert.strictEqual(path.basename(geminiDir), '.gemini');
+    assert.strictEqual(path.resolve(DEFAULT_LOG_ROOT), path.join(geminiDir, 'tmp'));
+    assert.strictEqual(defaultOutputPrefix(5), path.join(geminiDir, 'tmp', 'ci-logs-5-'));
+    assert.ok(!defaultOutputPrefix(5).startsWith(path.join(tmpdir(), path.sep)), defaultOutputPrefix(5));
   });
 
   await t.test('downloadLogs still reports "no logs" when removing its empty directory fails', async (tc) => {
@@ -1436,7 +1457,7 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
       },
     };
     const runId = 900000000 + Math.floor(Math.random() * 99999999);
-    const prefix = path.basename(path.join(tmpdir(), `ci-logs-${runId}-`));
+    const prefix = path.basename(defaultOutputPrefix(runId));
     // Record the exact directory mkdtemp created so the check cannot pass by looking in the wrong place.
     const fsDefault = fsp.default;
     const realMkdtemp = fsDefault.mkdtemp;
@@ -1457,7 +1478,7 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
     assert.strictEqual(madeDirs.length, 1, 'downloadLogs created one temp directory');
     assert.ok(path.basename(madeDirs[0]).startsWith(prefix), madeDirs[0]);
     await assert.rejects(fsp.access(madeDirs[0]), { code: 'ENOENT' }, 'the created temp directory must be removed');
-    const leftovers = (await fsp.readdir(tmpdir())).filter((name) => name.startsWith(prefix));
+    const leftovers = (await fsp.readdir(DEFAULT_LOG_ROOT)).filter((name) => name.startsWith(prefix));
     assert.deepStrictEqual(leftovers, [], 'the created temp directory must be removed');
 
     // A caller-supplied directory is never deleted
@@ -1483,7 +1504,7 @@ test('github-ci skill - audit fixes (failure pattern, download flags, strict par
       },
     };
     const runId = 900000000 + Math.floor(Math.random() * 99999999);
-    const prefix = path.join(tmpdir(), `ci-logs-${runId}-`);
+    const prefix = defaultOutputPrefix(runId);
     // The namespace object is frozen; scripts call rm through the mutable default export
     const fsDefault = fsp.default;
     const realRm = fsDefault.rm;

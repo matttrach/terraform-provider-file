@@ -1569,6 +1569,19 @@
       "tool_input": {
         "pattern": "**/ﬁle*.go"
       }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": ".gemini/tmp/ci-logs-1-abc/1_build.txt"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "FAIL",
+        "dir_path": ".gemini/tmp/ci-logs-1-abc"
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
@@ -2235,7 +2248,12 @@
     "coproc ls",
     "f() { ls; }; f"
   ],
-  "documentedAllowedCommands": ["echo '{a,b}'", "mkdir -p a/b a/c", "export PATH=/usr/local/bin:$PATH"],
+  "documentedAllowedCommands": [
+    "echo '{a,b}'",
+    "mkdir -p a/b a/c",
+    "export PATH=/usr/local/bin:$PATH",
+    "node .gemini/skills/github-ci/scripts/search_logs.js .gemini/tmp/ci-logs-1-abc FAIL"
+  ],
   "filesystemCaseFoldBlockedCommands": [
     "cat .gemini/ſettings.json",
     "cat ~/.ſsh/config",
