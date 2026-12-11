@@ -3034,12 +3034,6 @@
     {
       "rule": "no-untested-code",
       "file": "internal/provider/file_local/file_local_resource.go",
-      "symbol": "LocalResource.ImportState",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/file_local/file_local_resource.go",
       "symbol": "LocalResource.Read",
       "detail": ""
     },
@@ -3106,12 +3100,6 @@
     {
       "rule": "no-untested-code",
       "file": "internal/provider/file_local_directory/directory_resource.go",
-      "symbol": "LocalDirectoryResource.ImportState",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/file_local_directory/directory_resource.go",
       "symbol": "LocalDirectoryResource.Read",
       "detail": ""
     },
@@ -3155,12 +3143,6 @@
       "rule": "no-untested-code",
       "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
       "symbol": "LocalSnapshotResource.Create",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": "internal/provider/file_local_snapshot/snapshot_resource.go",
-      "symbol": "LocalSnapshotResource.ImportState",
       "detail": ""
     },
     {

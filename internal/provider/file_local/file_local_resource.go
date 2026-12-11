@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/boolvalidator"
@@ -463,8 +464,45 @@ func (r *LocalResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 	tflog.Debug(ctx, fmt.Sprintf("Response Object: %#v", *resp))
 }
 
+// ImportState imports an existing file by its path, "<directory>/<name>".
+// The file is imported as an unprotected file, so a configuration that protects it plans a replacement,
+// which needs the key that verifies its id.
 func (r *LocalResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	directory, name, err := splitImportID(req.ID)
+	if err != nil {
+		resp.Diagnostics.AddError("Error importing file: ", err.Error())
+		return
+	}
+	perm, contents, err := r.client.Read(directory, name)
+	if err != nil && err.Error() == "file not found" {
+		resp.Diagnostics.AddError("Error importing file: ",
+			fmt.Sprintf("no file found at %q, the import id is the path to the file in the format <directory>/<name>", req.ID))
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Error importing file: ", err.Error())
+		return
+	}
+	// calculateID only returns the error of writing to an HMAC hash, which never fails.
+	id, _ := calculateID(contents, unprotectedHmacSecret)
+	state := LocalResourceModel{
+		ID:            types.StringValue(id),
+		Name:          types.StringValue(name),
+		Directory:     types.StringValue(directory),
+		Contents:      types.StringValue(contents),
+		Permissions:   types.StringValue(perm),
+		HmacSecretKey: types.StringValue(""),
+		Protected:     types.BoolValue(false),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// splitImportID splits an import id in the format "<directory>/<name>" into its directory and name.
+func splitImportID(id string) (string, string, error) {
+	if id == "" || strings.HasSuffix(id, "/") || strings.HasSuffix(id, string(os.PathSeparator)) {
+		return "", "", fmt.Errorf("invalid import id %q, the import id is the path to the file in the format <directory>/<name>", id)
+	}
+	return filepath.Dir(id), filepath.Base(id), nil
 }
 
 // **** Internal Functions **** //

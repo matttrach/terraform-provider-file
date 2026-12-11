@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 
-# IDENTIFIER="$(echo -n "these contents are the default for testing" | base64 -w 0 | sha256sum | awk '{print $1}')"
-terraform import file_local_snapshot.example "IDENTIFIER"
+# The import id is the path to the file to snapshot, "<directory>/<name>".
+# The directory and name in the configuration should match the path,
+# for example directory = "path/to/dir" and name = "file.txt".
+terraform import file_local_snapshot.example "path/to/dir/file.txt"
 
-# after this is run you will need to refine the resource more by defining the contents and update_trigger
-# admittedly, it doesn't make a lot of sense to import a snapshot since there isn't anything to reconcile
+# The import takes a new uncompressed snapshot of the file.
+# The update_trigger argument can't be imported, so the next apply takes the snapshot again,
+# or replaces it when the configuration sets compress = true.

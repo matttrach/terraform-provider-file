@@ -9,8 +9,6 @@ import (
 	"github.com/rancher/terraform-provider-file/test/lifecycle"
 )
 
-const importDefect = "file_local_snapshot ImportState passes only the id through and Read is a no-op, so the imported resource has no directory and the next plan replaces it; import ID format pending maintainer decision"
-
 // settings are the knobs the lifecycle steps turn. plainDir is an HCL
 // expression.
 type settings struct {
@@ -221,15 +219,17 @@ func TestLifecycleSnapshot(t *testing.T) {
 		// The CLI import command cannot be used here: it evaluates the data
 		// source that reads the not-yet-imported snapshot and fails before
 		// reaching the provider. An import block defers that read.
-		// product-map: file_local_snapshot import known-defect
-		lifecycle.Step{Name: "import block adopts an existing snapshot", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
-			w.Config(config(s) + `
+		// Import takes an uncompressed snapshot and can't know the
+		// update_trigger, so a compressed config replaces it on the next apply.
+		// product-map: file_local_snapshot import
+		lifecycle.Step{Name: "import block adopts an existing snapshot", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			w.Config(config(s) + fmt.Sprintf(`
 import {
   to = file_local_snapshot.compressed
-  id = "imported"
+  id = %q
 }
-`)
-			lifecycle.RequireAction(t, w.Plan(), "file_local_snapshot.compressed", lifecycle.ActionNoOp)
+`, w.Path("source.txt")))
+			lifecycle.RequireAction(t, w.Plan(), "file_local_snapshot.compressed", lifecycle.ActionReplace)
 			w.Apply()
 			requireSnapshots(t, w, "other in sub", "version three")
 			w.RequireNoChanges()

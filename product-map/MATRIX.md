@@ -8,8 +8,8 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 | Status       | Count |
 | ------------ | ----- |
-| covered      | 46    |
-| KNOWN DEFECT | 3     |
+| covered      | 49    |
+| KNOWN DEFECT | 0     |
 | MISSING      | 0     |
 | exempt       | 0     |
 
@@ -19,59 +19,59 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 Writes a file to the local filesystem and keeps its contents, location and mode in step with the configuration. A protected file must carry an id that matches the HMAC of its contents.
 
-| Permutation             | Status       | Tests                                         |
-| ----------------------- | ------------ | --------------------------------------------- |
-| create                  | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| targeted-apply          | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| replan                  | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| forced-replace          | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| drift                   | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| targeted-destroy        | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| import                  | KNOWN DEFECT | `test/lifecycle/file_local/lifecycle_test.go` |
-| destroy                 | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:contents         | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:directory        | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| replace:hmac_secret_key | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:id               | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:name             | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| update:permissions      | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
-| replace:protected       | covered      | `test/lifecycle/file_local/lifecycle_test.go` |
+| Permutation             | Status  | Tests                                         |
+| ----------------------- | ------- | --------------------------------------------- |
+| create                  | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| targeted-apply          | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| replan                  | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| forced-replace          | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| drift                   | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| targeted-destroy        | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| import                  | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| destroy                 | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:contents         | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:directory        | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| replace:hmac_secret_key | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:id               | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:name             | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| update:permissions      | covered | `test/lifecycle/file_local/lifecycle_test.go` |
+| replace:protected       | covered | `test/lifecycle/file_local/lifecycle_test.go` |
 
 ### `file_local_directory`
 
 Creates a directory and any missing parents, and on destroy removes only the directories it created.
 
-| Permutation        | Status       | Tests                                                                                      |
-| ------------------ | ------------ | ------------------------------------------------------------------------------------------ |
-| create             | covered      | `test/lifecycle/directory/lifecycle_test.go`, `test/local_directory/basic/example_test.go` |
-| targeted-apply     | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| replan             | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| forced-replace     | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| drift              | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| targeted-destroy   | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| import             | KNOWN DEFECT | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| destroy            | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| replace:path       | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
-| update:permissions | covered      | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| Permutation        | Status  | Tests                                                                                      |
+| ------------------ | ------- | ------------------------------------------------------------------------------------------ |
+| create             | covered | `test/lifecycle/directory/lifecycle_test.go`, `test/local_directory/basic/example_test.go` |
+| targeted-apply     | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| replan             | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| forced-replace     | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| drift              | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| targeted-destroy   | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| import             | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| destroy            | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| replace:path       | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
+| update:permissions | covered | `test/lifecycle/directory/lifecycle_test.go`                                               |
 
 ### `file_local_snapshot`
 
 Captures a file's contents into state, optionally compressed, and refreshes the capture only when update_trigger changes.
 
-| Permutation           | Status       | Tests                                                                                    |
-| --------------------- | ------------ | ---------------------------------------------------------------------------------------- |
-| create                | covered      | `test/lifecycle/snapshot/lifecycle_test.go`, `test/local_snapshot/basic/example_test.go` |
-| targeted-apply        | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replan                | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| forced-replace        | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| drift                 | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| targeted-destroy      | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| import                | KNOWN DEFECT | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| destroy               | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replace:compress      | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replace:directory     | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| replace:name          | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
-| update:update_trigger | covered      | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| Permutation           | Status  | Tests                                                                                    |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------- |
+| create                | covered | `test/lifecycle/snapshot/lifecycle_test.go`, `test/local_snapshot/basic/example_test.go` |
+| targeted-apply        | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replan                | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| forced-replace        | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| drift                 | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| targeted-destroy      | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| import                | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| destroy               | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replace:compress      | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replace:directory     | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| replace:name          | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
+| update:update_trigger | covered | `test/lifecycle/snapshot/lifecycle_test.go`                                              |
 
 ## Data sources
 

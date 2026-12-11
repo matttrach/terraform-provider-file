@@ -14,8 +14,6 @@ import (
 // the id of an unprotected file.
 const unprotectedKey = "this-is-the-hmac-secret-key-that-will-be-used-to-calculate-the-hash-of-unprotected-files"
 
-const importDefect = "file_local ImportState passes only the id through, so the import Read has no name or directory and drops the resource; import ID format pending maintainer decision"
-
 // fileLocal renders a file_local resource block. dir is an HCL expression.
 type fileLocal struct {
 	label, dir, name, contents, permissions, extra string
@@ -213,23 +211,28 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireAbsent("sub/b.txt")
 			w.RequireFile("a-renamed.txt", "alpha two", 0o600)
 		}},
-		// product-map: file_local import known-defect
-		lifecycle.Step{Name: "cli import adopts an existing file", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
+		// product-map: file_local import
+		lifecycle.Step{Name: "cli import adopts an existing file", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("sub/b.txt") })
-			w.WriteFile("sub/b.txt", b.contents, 0o640)
-			w.Import("file_local.b", lifecycle.HMAC(b.contents, unprotectedKey))
+			w.WriteFile("sub/b.txt", b.contents, 0o600)
+			w.Import("file_local.b", w.Path("sub/b.txt"))
 			w.RequireState("file_local.a", "file_local.b", "file_local.protected", "data.file_local.a")
 			w.RequireNoChanges()
 			w.Destroy("-target=file_local.b")
+			w.RequireAbsent("sub/b.txt")
 		}},
-		// product-map: file_local import known-defect
-		lifecycle.Step{Name: "import block adopts an existing file", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
+		// product-map: file_local import
+		lifecycle.Step{Name: "import block adopts an existing file", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("sub/b.txt") })
-			w.WriteFile("sub/b.txt", b.contents, 0o640)
-			w.Config(config(a, b, p) + fmt.Sprintf("import {\n  to = file_local.b\n  id = %q\n}\n", lifecycle.HMAC(b.contents, unprotectedKey)))
+			w.WriteFile("sub/b.txt", b.contents, 0o600)
+			w.Config(config(a, b, p) + fmt.Sprintf("import {\n  to = file_local.b\n  id = %q\n}\n\noutput \"b_id\" {\n  value = file_local.b.id\n}\n", w.Path("sub/b.txt")))
 			lifecycle.RequireAction(t, w.Plan(), "file_local.b", lifecycle.ActionNoOp)
 			w.Apply()
 			w.RequireState("file_local.a", "file_local.b", "file_local.protected", "data.file_local.a")
+			// the imported file is unprotected, so its id is derived with the public key
+			if got, want := w.Output("b_id"), lifecycle.HMAC(b.contents, unprotectedKey); got != want {
+				t.Errorf("imported id = %q, want %q", got, want)
+			}
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local destroy

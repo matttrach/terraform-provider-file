@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/google/uuid"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -251,6 +251,29 @@ func (r *LocalSnapshotResource) Delete(ctx context.Context, req resource.DeleteR
 	tflog.Debug(ctx, fmt.Sprintf("Delete Response Object: %+v", *resp))
 }
 
+// ImportState takes a new uncompressed snapshot of the file at the import id, "<directory>/<name>".
+// The update_trigger argument can't be imported, so the first apply after the import updates the snapshot
+// (or replaces it when the configuration compresses it).
 func (r *LocalSnapshotResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	if req.ID == "" || strings.HasSuffix(req.ID, "/") || strings.HasSuffix(req.ID, string(os.PathSeparator)) {
+		resp.Diagnostics.AddError("Error importing snapshot: ",
+			fmt.Sprintf("invalid import id %q, the import id is the path to the file in the format <directory>/<name>", req.ID))
+		return
+	}
+	directory, name := filepath.Dir(req.ID), filepath.Base(req.ID)
+	encodedContents, hash, err := r.takeSnapshot(directory, name, false)
+	if err != nil {
+		resp.Diagnostics.AddError("Error importing snapshot: ",
+			fmt.Sprintf("can't snapshot %q, the import id is the path to the file in the format <directory>/<name>: %s", req.ID, err))
+		return
+	}
+	state := LocalSnapshotResourceModel{
+		ID:            types.StringValue(hash),
+		Name:          types.StringValue(name),
+		Directory:     types.StringValue(directory),
+		LocalSnapshot: types.StringValue(encodedContents),
+		UpdateTrigger: types.StringNull(),
+		Compress:      types.BoolValue(false),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

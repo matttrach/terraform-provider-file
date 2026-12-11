@@ -10,8 +10,6 @@ import (
 	"github.com/rancher/terraform-provider-file/test/lifecycle"
 )
 
-const importDefect = "file_local_directory ImportState passes only the id through, so the import Read finds no created attribute and fails with Bad State; import ID format pending maintainer decision"
-
 // directory renders a file_local_directory resource block. path is relative to local.dir.
 type directory struct {
 	label, path, permissions string
@@ -143,20 +141,24 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.RequireAbsent("q")
 			w.RequireDir("a", 0o755)
 		}},
-		// product-map: file_local_directory import known-defect
-		lifecycle.Step{Name: "cli import adopts an existing directory", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
+		// product-map: file_local_directory import
+		lifecycle.Step{Name: "cli import adopts an existing directory", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("q") })
 			w.Mkdir("q/r", 0o750)
-			w.Import("file_local_directory.nested", lifecycle.SHA256(w.Path("q/r")))
+			w.Import("file_local_directory.nested", w.Path("q/r"))
 			w.RequireState(all...)
 			w.RequireNoChanges()
 			w.Destroy("-target=file_local_directory.nested")
+			// The imported directory is removed on destroy, but not its parents.
+			w.RequireAbsent("q/r")
+			w.RequireDir("q", 0o750)
+			w.Remove("q")
 		}},
-		// product-map: file_local_directory import known-defect
-		lifecycle.Step{Name: "import block adopts an existing directory", KnownDefect: importDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
+		// product-map: file_local_directory import
+		lifecycle.Step{Name: "import block adopts an existing directory", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Remove("q") })
 			w.Mkdir("q/r", 0o750)
-			w.Config(config(a, nested, listed) + fmt.Sprintf("import {\n  to = file_local_directory.nested\n  id = %q\n}\n", lifecycle.SHA256(w.Path("q/r"))))
+			w.Config(config(a, nested, listed) + fmt.Sprintf("import {\n  to = file_local_directory.nested\n  id = %q\n}\n", w.Path("q/r")))
 			lifecycle.RequireAction(t, w.Plan(), "file_local_directory.nested", lifecycle.ActionNoOp)
 			w.Apply()
 			w.RequireState(all...)
@@ -180,7 +182,8 @@ func TestLifecycleDirectory(t *testing.T) {
 			w.Config(config(a, nested, listed))
 			w.Destroy()
 			w.RequireState()
-			w.RequireAbsent("a", "x", "q", "listed")
+			// nested was imported at q/r, so destroy removes q/r but leaves its parent q.
+			w.RequireAbsent("a", "x", "q/r", "listed")
 		}},
 	)
 }
