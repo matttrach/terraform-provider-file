@@ -40,7 +40,7 @@ func (c *OsFileClient) Create(directory string, name string, data string, permis
 	}
 	// OpenFile filters the mode through the umask and ignores it for an existing file,
 	// so set it explicitly to get exactly the configured permissions.
-	return f.Chmod(os.FileMode(modeInt))
+	return applyMode(f, os.FileMode(modeInt))
 }
 
 func (c *OsFileClient) Read(directory string, name string) (rMode string, rContents string, err error) {
@@ -105,6 +105,16 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 	}
 	// OpenFile only applies the mode when it creates the file, so set it explicitly
 	// to apply a permissions change to an existing file.
+	return applyMode(f, mode)
+}
+
+// applyMode sets the file's permissions to mode, unless it already has them.
+// Skipping the no-op chmod keeps writes working where chmod is refused, such as a
+// group-writable file owned by another user or a filesystem without permissions.
+func applyMode(f *os.File, mode os.FileMode) error {
+	if info, err := f.Stat(); err == nil && info.Mode().Perm() == mode.Perm() {
+		return nil
+	}
 	return f.Chmod(mode)
 }
 

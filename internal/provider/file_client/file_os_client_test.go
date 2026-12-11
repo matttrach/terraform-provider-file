@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -378,6 +379,59 @@ func TestOsFileClientCopy(t *testing.T) {
 		}
 		if err := c.Copy(filepath.Join(dir, "sub"), filepath.Join(dir, "b.txt")); err == nil {
 			t.Fatal("expected a read error")
+		}
+	})
+}
+
+func TestOsFileClientApplyMode(t *testing.T) {
+	t.Run("changes a mode that differs", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "a.txt")
+		writeFixture(t, filepath.Dir(path), "a.txt", "x")
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer f.Close()
+		if err := applyMode(f, 0640); err != nil {
+			t.Fatalf("applyMode: %v", err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if info.Mode().Perm() != 0640 {
+			t.Errorf("mode = %#o, want 0640", info.Mode().Perm())
+		}
+	})
+	t.Run("skips chmod when the mode already matches", func(t *testing.T) {
+		// /dev/null is writable by everyone but owned by root, so chmod on it fails for other
+		// users: a nil error proves that a matching mode doesn't call chmod.
+		if runtime.GOOS == "windows" || os.Getuid() == 0 {
+			t.Skip("needs a writable file the test user doesn't own")
+		}
+		f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			t.Skipf("can't open %s: %v", os.DevNull, err)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if err := applyMode(f, info.Mode().Perm()); err != nil {
+			t.Errorf("applyMode with the current mode: %v", err)
+		}
+	})
+	t.Run("fails when the file is closed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "a.txt")
+		writeFixture(t, filepath.Dir(path), "a.txt", "x")
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		f.Close()
+		if err := applyMode(f, 0600); err == nil {
+			t.Error("expected an error for a closed file")
 		}
 	})
 }
