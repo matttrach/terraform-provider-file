@@ -1482,6 +1482,43 @@ test('codebase-search skill - grep.js', async (t) => {
     }
   });
 
+  await t.test('grepContent does not read excluded files through a symlink', async () => {
+    const root = await getRepoRoot();
+    const dirName = 'test-grep-symlink-dir';
+    const dir = path.join(root, dirName);
+    // Built at runtime so this test file does not match the search
+    const token = ['SYMLINK', 'SECRET', process.pid, Date.now()].join('_');
+    await fs.mkdir(path.join(dir, 'secrets'), { recursive: true });
+    try {
+      await fs.writeFile(path.join(dir, 'secrets', 'secret.txt'), `${token}\n`, 'utf8');
+      await fs.symlink(path.join('secrets', 'secret.txt'), path.join(dir, 'public.txt'));
+      await fs.symlink('secrets', path.join(dir, 'alias'));
+      await withAIExclude(root, `${dirName}/secrets/\n`, async () => {
+        // A directory search does not follow symlinks, so the excluded content is never read. The
+        // search starts at the root because a directory that holds excluded entries is blocked; the
+        // glob keeps unrelated repository files out of the search.
+        for (const extra of [{}, { hidden: true, noIgnore: true }]) {
+          const res = await grepContent({
+            pattern: token,
+            searchPath: '.',
+            globs: [`${dirName}/**`],
+            json: true,
+            ...extra,
+          });
+          assert.strictEqual(res.error, undefined, `Unexpected error: ${res.error}`);
+          assert.strictEqual(res.total, 0, `Leaked matches: ${JSON.stringify(res.matches)}`);
+        }
+        // A symlink given as the search path is checked against its target
+        for (const link of ['public.txt', 'alias']) {
+          const res = await grepContent({ pattern: token, searchPath: `${dirName}/${link}` });
+          assert.ok(res.error?.includes('blocked by .aiexclude policy'), `Unexpected result for ${link}: ${res.error}`);
+        }
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('grepContent integration test searches real repository files', async () => {
     const res = await grepContent({ pattern: 'parseGrepArgs', searchPath: '.gemini/skills/codebase-search/scripts' });
     assert.ok(res.total > 0);

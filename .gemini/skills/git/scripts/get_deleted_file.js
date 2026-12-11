@@ -33,6 +33,10 @@ export async function getDeletedFile({ git = simpleGit(), filePath, commit }) {
   }
 
   if (commit) {
+    if (commit.trim().startsWith('-')) {
+      // git would read '<commit>:<path>' as an option (e.g. --output=<file> writes a file)
+      throw new Error(`Invalid commit '${commit}': a commit or ref cannot start with '-'.`);
+    }
     try {
       return await git.show([`${commit}:${relPath}`]);
     } catch {

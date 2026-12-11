@@ -1946,6 +1946,24 @@ test('git skill - getDeletedFile unit tests', async (t) => {
     assert.strictEqual(content, 'commit-specific content\n');
     assert.strictEqual(capturedArg, 'abc1234:file.go');
   });
+
+  await t.test('rejects a commit that git would read as an option', async () => {
+    let showCalled = false;
+    const mockGit = {
+      show: async () => {
+        showCalled = true;
+        return '';
+      },
+    };
+
+    for (const commit of ['--output=/tmp/leak', ' -p']) {
+      await assert.rejects(
+        getDeletedFile({ git: mockGit, filePath: 'file.go', commit }),
+        /a commit or ref cannot start with '-'/,
+      );
+    }
+    assert.strictEqual(showCalled, false, 'git show must not run with an option-like commit');
+  });
 });
 
 test('git skill - getFilesChanged unit tests', async (t) => {
