@@ -252,8 +252,9 @@ func TestLocalSnapshotResourceUpdate(t *testing.T) {
 				}),
 				// want
 				getLocalSnapshotResourceUpdateResponse(t, map[string]string{
-					"id":             testID,                                                 // id shouldn't change
-					"snapshot":       "dGhlc2UgY29udGVudHMgYXJlIHVwZGF0ZWQgZm9yIHRlc3Rpbmc=", // echo -n "these contents are updated for testing" | base64 -w 0 #.
+					// echo -n "these contents are updated for testing" | base64 -w 0 | sha256sum | awk '{print $1}'  #.
+					"id":             "688722c152590a53e3297277d723453a476da8331d5de2478a36673da9cb1c09", // id is recomputed from the new snapshot
+					"snapshot":       "dGhlc2UgY29udGVudHMgYXJlIHVwZGF0ZWQgZm9yIHRlc3Rpbmc=",             // echo -n "these contents are updated for testing" | base64 -w 0 #.
 					"name":           testName,
 					"update_trigger": "updated-trigger",
 					"directory":      defaultDirectory,

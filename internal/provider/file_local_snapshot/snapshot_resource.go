@@ -128,71 +128,56 @@ func (r *LocalSnapshotResource) Create(ctx context.Context, req resource.CreateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	pName := plan.Name.ValueString()
-	pDir := plan.Directory.ValueString()
-	pCompress := plan.Compress.ValueBool()
 
-	tempDir := filepath.Join(os.TempDir(), "terraform-provider-file", "snapshot", uuid.New().String())
-	err := os.MkdirAll(tempDir, os.ModePerm)
+	encodedContents, hash, err := r.takeSnapshot(plan.Directory.ValueString(), plan.Name.ValueString(), plan.Compress.ValueBool())
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating temporary directory: ", err.Error())
+		resp.Diagnostics.AddError("Error creating snapshot: ", err.Error())
 		return
+	}
+	plan.LocalSnapshot = types.StringValue(encodedContents)
+	plan.ID = types.StringValue(hash)
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	tflog.Debug(ctx, fmt.Sprintf("Create Response Object: %+v", *resp))
+}
+
+// takeSnapshot copies the file into a private temporary directory, optionally compresses it, and
+// returns the base64 encoded contents and the id (the SHA256 hash of the file that was encoded).
+// All intermediate files live in the temporary directory, so the source directory is never touched
+// and concurrent snapshots of the same file can't collide.
+func (r *LocalSnapshotResource) takeSnapshot(directory string, name string, compress bool) (encoded string, id string, err error) {
+	tempDir := filepath.Join(os.TempDir(), "terraform-provider-file", "snapshot", uuid.New().String())
+	if err = os.MkdirAll(tempDir, os.ModePerm); err != nil {
+		return "", "", fmt.Errorf("creating temporary directory: %w", err)
 	}
 	defer os.RemoveAll(tempDir)
 
 	// copy the file to a temporary directory to prevent issues with encoding and compressing large files
-	err = r.client.Copy(filepath.Join(pDir, pName), filepath.Join(tempDir, pName))
-	if err != nil {
-		resp.Diagnostics.AddError("Error copying file to temporary directory: ", err.Error())
-		return
+	if err = r.client.Copy(filepath.Join(directory, name), filepath.Join(tempDir, name)); err != nil {
+		return "", "", fmt.Errorf("copying file to temporary directory: %w", err)
 	}
 
-	name := pName
-	if pCompress {
-		err := r.client.Compress(tempDir, pName, "compressed_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error compressing file: ", err.Error())
-			return
+	snapshotName := name
+	if compress {
+		if err = r.client.Compress(tempDir, name, "compressed_"+name); err != nil {
+			return "", "", fmt.Errorf("compressing file: %w", err)
 		}
-		name = "compressed_" + pName
+		snapshotName = "compressed_" + name
 	}
 
-	err = r.client.Encode(tempDir, name, "encoded_"+pName)
+	if err = r.client.Encode(tempDir, snapshotName, "encoded_"+name); err != nil {
+		return "", "", fmt.Errorf("encoding file: %w", err)
+	}
+	_, encoded, err = r.client.Read(tempDir, "encoded_"+name)
 	if err != nil {
-		resp.Diagnostics.AddError("Error encoding file: ", err.Error())
-		return
+		return "", "", fmt.Errorf("reading encoded file: %w", err)
 	}
-	_, encodedContents, err := r.client.Read(tempDir, "encoded_"+pName)
+
+	id, err = r.client.Hash(tempDir, snapshotName)
 	if err != nil {
-		resp.Diagnostics.AddError("Error reading encoded file: ", err.Error())
-		return
+		return "", "", fmt.Errorf("hashing file: %w", err)
 	}
-	plan.LocalSnapshot = types.StringValue(encodedContents)
-
-	hash, err := r.client.Hash(tempDir, name)
-	if err != nil {
-		resp.Diagnostics.AddError("Error hashing file: ", err.Error())
-		return
-	}
-	plan.ID = types.StringValue(hash)
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-
-	if pCompress {
-		err := r.client.Delete(pDir, "compressed_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error cleaning up temporary compressed file: ", err.Error())
-			return
-		}
-	}
-
-	err = r.client.Delete(pDir, "encoded_"+pName)
-	if err != nil {
-		resp.Diagnostics.AddError("Error cleaning up temporary encoded file: ", err.Error())
-		return
-	}
-
-	tflog.Debug(ctx, fmt.Sprintf("Create Response Object: %+v", *resp))
+	return encoded, id, nil
 }
 
 func (r *LocalSnapshotResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -237,52 +222,24 @@ func (r *LocalSnapshotResource) Update(ctx context.Context, req resource.UpdateR
 	sCompress := state.Compress.ValueBool()
 	sID := state.ID.ValueString()
 
-	plan.ID = types.StringValue(sID)
-
 	if pUpdateTrigger != sUpdateTrigger {
 		tflog.Debug(ctx, fmt.Sprintf("Update trigger has changed from %s to %s, updating snapshot.", sUpdateTrigger, pUpdateTrigger))
 
-		name := pName
-		if sCompress {
-			err := r.client.Compress(pDir, pName, "compressed_"+pName)
-			if err != nil {
-				resp.Diagnostics.AddError("Error compressing file: ", err.Error())
-				return
-			}
-			name = "compressed_" + pName
-		}
-
-		err := r.client.Encode(pDir, name, "encoded_"+pName)
+		encodedContents, hash, err := r.takeSnapshot(pDir, pName, sCompress)
 		if err != nil {
-			resp.Diagnostics.AddError("Error encoding file: ", err.Error())
-			return
-		}
-		_, encodedContents, err := r.client.Read(pDir, "encoded_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error reading encoded file: ", err.Error())
+			resp.Diagnostics.AddError("Error updating snapshot: ", err.Error())
 			return
 		}
 		plan.LocalSnapshot = types.StringValue(encodedContents)
+		plan.ID = types.StringValue(hash)
 	} else {
 		tflog.Debug(ctx, fmt.Sprintf("Update trigger hasn't changed, keeping previous snapshot (%s).", sLocalSnapshot))
 		plan.LocalSnapshot = types.StringValue(sLocalSnapshot)
+		plan.ID = types.StringValue(sID)
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Setting state to this plan: \n%+v", &plan))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-
-	if sCompress {
-		err := r.client.Delete(pDir, "compressed_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error cleaning up temporary compressed file: ", err.Error())
-			return
-		}
-	}
-	err := r.client.Delete(pDir, "encoded_"+pName)
-	if err != nil {
-		resp.Diagnostics.AddError("Error cleaning up temporary encoded file: ", err.Error())
-		return
-	}
 	tflog.Debug(ctx, fmt.Sprintf("Update Response Object: %+v", *resp))
 }
 

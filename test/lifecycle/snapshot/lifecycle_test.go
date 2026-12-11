@@ -69,6 +69,10 @@ output "compressed" {
   value     = data.file_local_snapshot.compressed.data
   sensitive = true
 }
+
+output "plain_id" {
+  value = file_local_snapshot.plain.id
+}
 `, s.source, s.plainTrigger, s.plainName, s.plainCompress, s.compressedTrigger, s.plainDir)
 }
 
@@ -139,6 +143,10 @@ func TestLifecycleSnapshot(t *testing.T) {
 			lifecycle.RequireAction(t, plan, "file_local_snapshot.compressed", lifecycle.ActionNoOp)
 			w.Apply()
 			requireSnapshots(t, w, "version two", "version one")
+			// The id is the SHA256 of the snapshotted file, so it must follow the new snapshot.
+			if got, want := w.Output("plain_id"), lifecycle.SHA256("version two"); got != want {
+				t.Errorf("plain id = %q, want %q", got, want)
+			}
 			w.RequireNoChanges()
 		}},
 		// product-map: file_local_snapshot update:update_trigger
@@ -236,8 +244,6 @@ import {
 	)
 }
 
-const concurrentDefect = "file_local_snapshot Update stages compressed_<name> and encoded_<name> in the source directory instead of a private temporary directory, so two snapshots of one file refreshed in the same apply collide; fix pending maintainer decision"
-
 // TestLifecycleSnapshotConcurrentRefresh refreshes two snapshots of the same
 // file in one apply, which terraform runs in parallel.
 func TestLifecycleSnapshotConcurrentRefresh(t *testing.T) {
@@ -251,9 +257,9 @@ func TestLifecycleSnapshotConcurrentRefresh(t *testing.T) {
 			w.Apply()
 			requireSnapshots(t, w, "version one", "version one")
 		}},
-		// The collision is a race, so several rounds make it reproduce reliably.
-		// product-map: file_local_snapshot update:update_trigger known-defect
-		lifecycle.Step{Name: "refreshing both snapshots at once", KnownDefect: concurrentDefect, Run: func(t *testing.T, w *lifecycle.Workspace) {
+		// The collision this guards against is a race, so several rounds make it reproduce reliably.
+		// product-map: file_local_snapshot update:update_trigger
+		lifecycle.Step{Name: "refreshing both snapshots at once", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			s := s
 			for round := 2; round <= 6; round++ {
 				s.source = fmt.Sprintf("version %d", round)
