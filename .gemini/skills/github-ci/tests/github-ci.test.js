@@ -1756,6 +1756,29 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
     );
   });
 
+  await t.test('resolveWorkflow prefers the single active workflow among same-named ones', async () => {
+    const workflows = [
+      { id: 11, name: 'Release Branch Merge', path: '.github/workflows/release.yml', state: 'deleted' },
+      { id: 22, name: 'Release Branch Merge', path: '.github/workflows/release-branch-merge.yml', state: 'active' },
+      { id: 33, name: 'Nightly', path: '.github/workflows/nightly.yml', state: 'disabled_manually' },
+      { id: 44, name: 'Nightly', path: '.github/workflows/nightly-old.yml', state: 'deleted' },
+      { id: 55, name: 'Docs', path: '.github/workflows/docs.yml', state: 'deleted' },
+      { id: 66, name: 'Deploy', path: '.github/workflows/deploy-a.yml', state: 'active' },
+      { id: 77, name: 'Deploy', path: '.github/workflows/deploy-b.yml', state: 'active' },
+      { id: 88, name: 'Deploy', path: '.github/workflows/deploy-old.yml', state: 'deleted' },
+    ];
+    const octokit = { paginate: async () => workflows, rest: { actions: { listRepoWorkflows: () => {} } } };
+    const resolve = (workflow) => resolveWorkflow({ octokit, owner: 'o', repo: 'r', workflow });
+    assert.strictEqual(await resolve('release branch merge'), 22, 'the active workflow wins over a deleted one');
+    await assert.rejects(resolve('Nightly'), /matches more than one workflow in o\/r: 33 .*, 44 /, 'no active match');
+    assert.strictEqual(await resolve('docs'), 55, 'a single inactive match still resolves');
+    await assert.rejects(
+      resolve('deploy'),
+      /matches more than one workflow in o\/r: 66 .*, 77 .*, 88 /,
+      'several active matches list every candidate',
+    );
+  });
+
   await t.test('listRunsPage, listRuns, and findFailedRuns scope requests to the workflow', async () => {
     const calls = [];
     const octokit = {

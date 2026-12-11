@@ -2240,7 +2240,16 @@
     "sed -n 'w .gemini/settings.json' f",
     "sed 's/x/y/w .env' f",
     "sed -e'w .env' f",
-    "sed '1r .env' f"
+    "sed '1r .env' f",
+    "echo '{}' > .gemini/s*.json",
+    "echo x > .gemini/settings.jso?",
+    "echo x >> /home/u/repo/.gemini/settings.js*",
+    "cat < .en?",
+    "cp /dev/null .gemini/hook?/*.mjs",
+    "echo x | tee .gemini/se*s.json",
+    "ln -s x .gemini/hoo*",
+    "rsync -a src/ .gemini/orch*/",
+    "install -m 644 x .gemini/hooks/con*.mjs"
   ],
   "outputRedirectAllowedCommands": [
     "git branch --show-current 2>/dev/null",
@@ -2260,7 +2269,15 @@
     "awk -F, '{print $2 > \"out.txt\"}' f",
     "awk 'BEGIN{print \"hello world\"}'",
     "sed 's/error/warning/g' f",
-    "sed '/^#/d; s/x/y/' f"
+    "sed '/^#/d; s/x/y/' f",
+    "echo x > out/*.log",
+    "echo x > .gemini/tmp/*.log",
+    "go test ./... 2> *.log",
+    "cp src/*.js dist/",
+    "cp *.go .gemini/tmp/",
+    "rsync -a src/ dist/*",
+    "grep x <<< 'a*'",
+    "rsync -a src/ dist/*/"
   ],
   "documentedBlockedCommands": [
     "rm -rf node_modules",

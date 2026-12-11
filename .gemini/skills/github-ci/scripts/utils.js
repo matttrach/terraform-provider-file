@@ -190,8 +190,10 @@ export function parseRunRef(value) {
  * workflow runs API. Numeric IDs and workflow file names (`ci.yml`, or a
  * `.github/workflows/ci.yml` path) are used directly; anything else is matched
  * case-insensitively against the workflow names, then the file names without
- * extension, of the repository's workflows. A name that matches more than one
- * workflow is an error, so the caller can pass the file name or ID instead.
+ * extension, of the repository's workflows. When several workflows match and
+ * exactly one of them is active, that one is used; otherwise a name that
+ * matches more than one workflow is an error, so the caller can pass the file
+ * name or ID instead.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
@@ -211,7 +213,11 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
   const wanted = ref.toLowerCase();
   const fileStem = (w) => path.posix.basename(w.path || '').replace(/\.ya?ml$/i, '');
   const byName = workflows.filter((w) => (w.name || '').toLowerCase() === wanted);
-  const matches = byName.length > 0 ? byName : workflows.filter((w) => fileStem(w).toLowerCase() === wanted);
+  const named = byName.length > 0 ? byName : workflows.filter((w) => fileStem(w).toLowerCase() === wanted);
+  // A renamed or disabled workflow file keeps its name in the list while it has run history;
+  // like `gh run list --workflow`, prefer the single active match over those.
+  const active = named.filter((w) => w.state === 'active');
+  const matches = named.length > 1 && active.length === 1 ? active : named;
   if (matches.length === 0) {
     throw workflowNotFoundError({ ref, owner, repo, workflows });
   }
@@ -231,7 +237,7 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
  * @param {string} params.repo
- * @returns {Promise<Array<{id: number, name: string, path: string}>>}
+ * @returns {Promise<Array<{id: number, name: string, path: string, state?: string}>>}
  */
 async function listWorkflows({ octokit, owner, repo }) {
   return octokit.paginate

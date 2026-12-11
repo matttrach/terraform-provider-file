@@ -1315,6 +1315,20 @@ test('evaluateWithTimeout denies when the rules have not answered within the bud
   assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }, 0), 'deny');
 });
 
+test('evaluateWithTimeout does not pass the parent process flags to its worker', async () => {
+  // A worker that inherited `--input-type=module` would fail to start and deny every call.
+  const hookUrl = new URL('./block-restricted-commands.mjs', import.meta.url).href;
+  const script = `const { evaluateWithTimeout } = await import(${JSON.stringify(hookUrl)});
+console.log(await evaluateWithTimeout('run_shell_command', { command: 'ls' }));`;
+  const child = spawn('node', ['--input-type=module', '-e', script]);
+  let stdout = '';
+  child.stdout.on('data', (data) => {
+    stdout += data.toString();
+  });
+  await new Promise((resolve) => child.on('close', resolve));
+  assert.strictEqual(stdout.trim(), 'allow');
+});
+
 test('block-restricted-commands.mjs counts the time before its input arrives against the budget', async () => {
   const hookPath = fileURLToPath(new URL('./block-restricted-commands.mjs', import.meta.url));
   const child = spawn('node', [hookPath]);
@@ -1365,6 +1379,21 @@ test('block-restricted-commands.mjs answers quickly when a protected path follow
     assert.strictEqual(parseJSON(res.stdout).decision, 'allow');
     assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
   }
+});
+
+test('shellFileGlobTargetsProtectedPath matches a file-name glob against the protected samples', async () => {
+  const { shellFileGlobTargetsProtectedPath } = await import('./block-restricted-commands.mjs');
+  const check = (word, deadline = Infinity) => shellFileGlobTargetsProtectedPath(word, deadline);
+  assert.strictEqual(check('.gemini/s*.json'), true);
+  assert.strictEqual(check('.gemini/settings.jso?'), true);
+  assert.strictEqual(check('.gemini/orch*/'), true, 'a trailing slash still names the directory');
+  assert.strictEqual(check('.gemini/se[t]tings.js*'), true, 'brackets are expanded first');
+  assert.strictEqual(check('.gemini/settings.json'), false, 'a plain word is left to the literal check');
+  assert.strictEqual(check('out/*.log'), false);
+  assert.strictEqual(check('dist/*/'), false);
+  assert.strictEqual(check('/'), false);
+  assert.strictEqual(check('x[a-z][a-z][a-z][a-z][a-z][a-z]*'), true, 'a word too large to expand counts');
+  assert.strictEqual(check('out/*.log', Date.now() - 1), true, 'a word still matched at the deadline counts');
 });
 
 test('letterDecoy adds a q at the start of each name', async () => {

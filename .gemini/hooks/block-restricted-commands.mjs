@@ -3089,6 +3089,36 @@ export function shellGlobNamesProtectedPath(word) {
 }
 
 /**
+ * Commands whose file operands may be written, so a glob operand that bash expands to a single
+ * protected file (`tee .gemini/s*.json`) is a write to it. mv, dd, and truncate are denied
+ * outright (DESTRUCTIVE_BINS).
+ */
+const SHELL_WRITE_COMMANDS = new Set(['tee', 'cp', 'ln', 'install', 'rsync']);
+
+/**
+ * Returns true when a shell word that is always a file name (a redirect target, or an operand
+ * of a SHELL_WRITE_COMMANDS command) is a glob that matches a protected sample path, such as
+ * `.gemini/s*.json` or `.gemini/settings.jso?`. Bash expands a redirect target that matches
+ * exactly one file, so stripping the wildcards (shellGlobNamesProtectedPath) is not enough
+ * there. A word too large to expand counts as protected.
+ * @param {string} word - A lowercased, normalized shell word
+ * @param {number} deadline - Date.now() value after which the word counts as protected
+ * @returns {boolean}
+ */
+export function shellFileGlobTargetsProtectedPath(word, deadline) {
+  if (!/[*?[]/.test(word)) {
+    return false;
+  }
+  const candidates = expandGlobCandidates(word);
+  return (
+    candidates === null ||
+    candidates.some((candidate) =>
+      globTargetsProtectedPath(path.posix.normalize(candidate).replace(/(?<=.)\/+$/, ''), deadline),
+    )
+  );
+}
+
+/**
  * Returns true when an assignment word such as `f=.env` stores a protected path, which a
  * later `cat "$f"` would read without the path ever appearing as an argument. Each
  * `:`-separated entry of a list value is checked. System directories such as `/usr/` are
@@ -3411,6 +3441,9 @@ function evaluateRules(tool_name, rawToolInput) {
         }
       }
     }
+    // Gemini CLI runs the tool when a hook times out, so file-name globs stop being matched
+    // against the protected samples, and count as protected, after GLOB_CHECK_BUDGET_MS.
+    const fileGlobDeadline = Date.now() + GLOB_CHECK_BUDGET_MS;
     for (const exec of execs) {
       if (
         !NON_SHELL_TEXT_COMMANDS.has(exec.baseName) &&
@@ -3482,6 +3515,14 @@ function evaluateRules(tool_name, rawToolInput) {
         if (wordNamesProtectedPath(arg, true)) {
           return 'deny';
         }
+        // A redirect target (the `<` pseudo-executable) or a write command's operand is always a
+        // file name, so its glob is also matched against the protected samples.
+        if (
+          (exec.baseName === '<' || SHELL_WRITE_COMMANDS.has(exec.baseName)) &&
+          canonicalWithDir(arg).some((candidate) => shellFileGlobTargetsProtectedPath(candidate, fileGlobDeadline))
+        ) {
+          return 'deny';
+        }
       }
     }
   }
@@ -3523,7 +3564,12 @@ const EVALUATION_BUDGET_MS = 3500;
 export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION_BUDGET_MS) {
   return new Promise((resolve) => {
     // stdout: true keeps anything the worker prints out of the hook's JSON answer
-    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { tool_name, tool_input }, stdout: true });
+    // execArgv is cleared so a parent's flags (`--input-type=module -e`) cannot break the worker.
+    const worker = new Worker(fileURLToPath(import.meta.url), {
+      workerData: { tool_name, tool_input },
+      stdout: true,
+      execArgv: [],
+    });
     worker.stdout.resume();
     let settled = false;
     const finish = (decision) => {
