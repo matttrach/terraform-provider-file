@@ -713,6 +713,33 @@ test('code-validation skill - execution integration', async (t) => {
     }
   });
 
+  await t.test('runLint explains a missing make or tool in every mode', async () => {
+    const missing = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    const goDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-missing-go-'));
+    const plainDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-missing-plain-'));
+    await fs.writeFile(path.join(goDir, 'go.mod'), 'module test\n', 'utf8');
+    try {
+      const cases = [
+        { mode: 'all', cwd: goDir, fix: false, tool: 'make' },
+        { mode: 'all', cwd: goDir, fix: true, tool: 'make' },
+        { mode: 'all', cwd: plainDir, fix: false, tool: 'make' },
+        { mode: 'prettier', cwd: plainDir, fix: false, tool: 'prettier' },
+        { mode: 'custom', cwd: plainDir, fix: false, tool: 'make' },
+      ];
+      for (const { mode, cwd, fix, tool } of cases) {
+        const res = await runLint({ mode, cwd, fix, stdio: 'pipe', commandRunner: missing });
+        const label = `${mode} fix=${fix} in ${path.basename(cwd)}`;
+        assert.strictEqual(res.success, false, label);
+        assert.strictEqual(res.code, 127, label);
+        assert.match(res.stderr, new RegExp(`'${tool}' is not installed or not on PATH`), label);
+        assert.doesNotMatch(res.stderr, /spawn \S+ ENOENT/, label);
+      }
+    } finally {
+      await fs.rm(goDir, { recursive: true, force: true });
+      await fs.rm(plainDir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('runTest delegates to make unit without recursion', async () => {
     const executed = [];
     const mockRunner = async (cmd, args) => {

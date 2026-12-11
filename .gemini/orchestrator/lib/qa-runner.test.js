@@ -10,10 +10,12 @@ import { fileURLToPath, URL } from 'node:url';
 
 import {
   autoCommitBlockReason,
+  buildCommitMessagePrompt,
   formatDeclinedSuggestions,
   getGitDiff,
   getUntrackedSections,
   isFileInReviewScope,
+  MAX_COMMIT_PROMPT_DIFF_BYTES,
   parseOrchestratorArgs,
   stageAndCommit,
   stageReviewedFiles,
@@ -533,4 +535,32 @@ test('orchestrator review diff covers untracked files', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('buildCommitMessagePrompt keeps small diffs whole and truncates large ones at a line boundary', () => {
+  const small = 'diff --git a/a b/a\n+one\n';
+  const smallPrompt = buildCommitMessagePrompt(small);
+  assert.ok(smallPrompt.endsWith(`based strictly on this diff:\n\n${small}`));
+  assert.doesNotMatch(smallPrompt, /Diff truncated/);
+
+  const line = '+ünïcödé line of an untracked preview\n';
+  const large = line.repeat(Math.ceil((MAX_COMMIT_PROMPT_DIFF_BYTES * 3) / Buffer.byteLength(line)));
+  const prompt = buildCommitMessagePrompt(large);
+  const [, body] = prompt.split('based strictly on this diff:\n\n');
+  const kept = body.slice(0, body.indexOf('\n[Diff truncated'));
+  assert.ok(Buffer.byteLength(kept) <= MAX_COMMIT_PROMPT_DIFF_BYTES, 'diff kept within the budget');
+  assert.ok(kept.length > 0 && kept.endsWith('\n'), 'cut at a line boundary');
+  assert.ok(large.startsWith(kept));
+  assert.doesNotMatch(kept, /\uFFFD/);
+  assert.match(
+    body,
+    new RegExp(
+      `\\[Diff truncated: showing the first ${Buffer.byteLength(kept)} of ${Buffer.byteLength(large)} bytes\\.\\]`,
+    ),
+  );
+
+  // A single oversized line is cut by bytes without leaving a broken character behind
+  const oneLine = 'é'.repeat(100);
+  const cut = buildCommitMessagePrompt(oneLine, 51).split('diff:\n\n')[1];
+  assert.ok(cut.startsWith('é'.repeat(25) + '\n[Diff truncated: showing the first 50 of 200 bytes.]'));
 });

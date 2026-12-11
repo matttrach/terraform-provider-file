@@ -23,7 +23,15 @@ import {
   isGraphqlMutation,
 } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
-import { findPR, formatPR, listPRFiles, parseFindArgs, runCli, summarizePR } from '../scripts/find_pr.js';
+import {
+  FIND_PR_FALLBACK_MAX_PAGES,
+  findPR,
+  formatPR,
+  listPRFiles,
+  parseFindArgs,
+  runCli,
+  summarizePR,
+} from '../scripts/find_pr.js';
 import {
   hideResolvedCopilotReviews,
   isCopilotReview,
@@ -1503,6 +1511,43 @@ test('github-pr skill - findPR unit tests', async (t) => {
     });
 
     assert.strictEqual(pr.number, 200);
+  });
+
+  await t.test('caps the head.ref fallback scan and stops at an open match', async () => {
+    const makeOctokit = (pageFor) => {
+      const served = { pages: 0 };
+      const octokit = {
+        paginate: async (_method, _params, mapFn) => {
+          const out = [];
+          let stop = false;
+          for (let page = 1; page <= 50 && !stop; page++) {
+            served.pages = page;
+            out.push(...mapFn({ data: pageFor(page) }, () => (stop = true)));
+          }
+          return out;
+        },
+        rest: {
+          pulls: {
+            list: async () => ({ data: [] }),
+            get: async (params) => ({ data: { number: params.pull_number } }),
+          },
+        },
+      };
+      return { octokit, served };
+    };
+    const other = (page) => [{ number: page, state: 'closed', head: { ref: 'other' } }];
+    const capped = makeOctokit(other);
+    await assert.rejects(
+      findPR({ octokit: capped.octokit, owner: 'o', repo: 'r', target: 'missing' }),
+      /among the 1000 most recent pull requests in o\/r\. For a branch in a fork, pass '<fork-owner>:missing'/,
+    );
+    assert.strictEqual(capped.served.pages, FIND_PR_FALLBACK_MAX_PAGES);
+    const early = makeOctokit((page) =>
+      page === 3 ? [{ number: 33, state: 'open', head: { ref: 'b' } }] : other(page),
+    );
+    const pr = await findPR({ octokit: early.octokit, owner: 'o', repo: 'r', target: 'b' });
+    assert.strictEqual(pr.number, 33);
+    assert.strictEqual(early.served.pages, 3);
   });
 
   await t.test('resolves PR from GitHub PR URL', async () => {
@@ -4162,6 +4207,20 @@ test('wrapGraphqlWithFallback does not retry a mutation response that carries pa
     const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
     assert.strictEqual(unknown.calls, 1);
   }
+  // A nested field error nulls the payload, but the mutation itself ran
+  const nested = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment', 'comment', 'body'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(nested)).calls, 1);
+  // A top-level field error means the mutation did not run, so it is still retried
+  const topLevel = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(topLevel)).calls, 2);
+  // A read-only query with a nested error is still retried
+  assert.strictEqual((await run(nested, 'query { viewer { login } }')).calls, 2);
   assert.strictEqual(isGraphqlMutation('query { a }'), false);
   assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
   assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);

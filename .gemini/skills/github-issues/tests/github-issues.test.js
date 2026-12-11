@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import {
   describeProjectError,
   parseScopeMessage,
@@ -51,6 +51,7 @@ import {
   formatIssue,
   normalizeProjectFieldValue,
   parseReadArgs,
+  projectsOutcome,
   readIssue,
 } from '../scripts/read_issue.js';
 
@@ -1126,6 +1127,22 @@ test('github-issues skill - projects', async (t) => {
       errors: ['Projects unavailable: No GitHub CLI login found.'],
     });
     assert.strictEqual(failed.issue.title, 'Example issue');
+    // A failed lookup is reported (stderr and exit status 1), not shown as "in no project"
+    assert.deepStrictEqual(projectsOutcome(failed), {
+      warnings: ['Projects unavailable: No GitHub CLI login found.'],
+      failed: true,
+    });
+    assert.deepStrictEqual(
+      projectsOutcome({ projects: { items: [], errors: ['Only the first 50 of 60 project items were retrieved.'] } }),
+      {
+        warnings: ['Only the first 50 of 60 project items were retrieved.'],
+        failed: false,
+      },
+    );
+    assert.deepStrictEqual(projectsOutcome(noProjects), { warnings: [], failed: false });
+    const cliSource = await fs.promises.readFile(new URL('../scripts/read_issue.js', import.meta.url), 'utf8');
+    assert.match(cliSource, /if \(failed\) \{\s*process\.exitCode = 1;/);
+    assert.match(cliSource, /if \(options\.json\) \{\s*for \(const warning of projectWarnings\) \{\s*console\.error\(/);
   });
 
   await t.test('readIssue adds projects only when requested and formatIssue renders them', async () => {
@@ -1487,6 +1504,28 @@ test('github-issues skill - graphql_query', async (t) => {
 
     const resolved = await resolvePlaceholders(['owner', 'repo'], { getRepo: async () => ({ owner: 'o', repo: 'r' }) });
     assert.deepStrictEqual(resolved, { owner: 'o', repo: 'r' });
+    // -R/--repo picks the repository for the placeholders, as SKILL.md promises for every script
+    assert.deepStrictEqual(parseGraphqlArgs(['-R', 'rancher/tf', ...argv]), {
+      help: false,
+      needsPlaceholders: ['owner', 'repo'],
+      repo: 'rancher/tf',
+      variables: {},
+    });
+    assert.strictEqual(parseGraphqlArgs(['--repo=a/b', 'query { x }']).repo, 'a/b');
+    assert.throws(() => parseGraphqlArgs(['-R', 'nope', 'query { x }']), /Invalid --repo 'nope'/);
+    let asked;
+    const getRepo = async (value) => {
+      asked = value;
+      return { owner: 'rancher', repo: 'tf' };
+    };
+    await resolvePlaceholders(['owner'], { repo: 'rancher/tf', getRepo });
+    assert.strictEqual(asked, 'rancher/tf');
+    assert.deepStrictEqual(await resolvePlaceholders(['owner', 'repo'], { repo: 'acme/widgets' }), {
+      owner: 'acme',
+      repo: 'widgets',
+    });
+    const cliSource = await fs.promises.readFile(new URL('../scripts/graphql_query.js', import.meta.url), 'utf8');
+    assert.match(cliSource, /resolvePlaceholders\(options\.needsPlaceholders, \{ repo: options\.repo \}\)/);
     // Mocks go on this subtest's context, so they are restored before the next subtest runs
     mockMethod(tt, sys, 'execFileAsync', async (cmd, args) => {
       assert.deepStrictEqual([cmd, ...args], ['git', 'branch', '--show-current']);
@@ -1806,6 +1845,20 @@ test('wrapGraphqlWithFallback does not retry a mutation response that carries pa
     const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
     assert.strictEqual(unknown.calls, 1);
   }
+  // A nested field error nulls the payload, but the mutation itself ran
+  const nested = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment', 'comment', 'body'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(nested)).calls, 1);
+  // A top-level field error means the mutation did not run, so it is still retried
+  const topLevel = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(topLevel)).calls, 2);
+  // A read-only query with a nested error is still retried
+  assert.strictEqual((await run(nested, 'query { viewer { login } }')).calls, 2);
   assert.strictEqual(isGraphqlMutation('query { a }'), false);
   assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
   assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);

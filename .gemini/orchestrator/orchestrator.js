@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { Command } from 'commander';
 import crypto from 'node:crypto';
@@ -473,6 +474,32 @@ async function verifyTestScopeBoundaries(repoRoot) {
 }
 
 let rl = null;
+
+/** Byte budget for the diff embedded in the commit-message prompt. */
+export const MAX_COMMIT_PROMPT_DIFF_BYTES = 64 * 1024;
+
+/**
+ * Builds the prompt that asks the agent for a commit message. The diff is cut at a line boundary
+ * once it exceeds `maxBytes`, with a note saying so: large untracked previews or generated files can
+ * otherwise push the request past the model's input limit at the last step. The full diff is still
+ * what gets hashed and printed.
+ * @param {string} diffText
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function buildCommitMessagePrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
+  let body = diffText;
+  const totalBytes = Buffer.byteLength(diffText, 'utf8');
+  if (totalBytes > maxBytes) {
+    // Decoding a cut that splits a multi-byte character yields U+FFFD; dropping the partial last
+    // line avoids that and keeps whole diff lines.
+    const head = Buffer.from(diffText, 'utf8').subarray(0, maxBytes).toString('utf8');
+    const lastNewline = head.lastIndexOf('\n');
+    body = lastNewline > 0 ? head.slice(0, lastNewline + 1) : head.replace(/\uFFFD+$/, '');
+    body += `\n[Diff truncated: showing the first ${Buffer.byteLength(body, 'utf8')} of ${totalBytes} bytes.]\n`;
+  }
+  return `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${body}`;
+}
 
 function getReadline() {
   if (!rl) {
@@ -1355,7 +1382,7 @@ ${activePlanContent}
           return;
         }
 
-        const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${diffText}`;
+        const commitPrompt = buildCommitMessagePrompt(diffText);
         const defaultMsgRaw = await runAgentSession({
           initialPrompt: commitPrompt,
           systemInstructions:
@@ -1435,7 +1462,7 @@ ${activePlanContent}
         return;
       }
       console.log('Asking Gemini to generate a commit message candidate...');
-      const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${diffText}`;
+      const commitPrompt = buildCommitMessagePrompt(diffText);
 
       const defaultMsgRaw = await runAgentSession({
         initialPrompt: commitPrompt,
@@ -1489,8 +1516,7 @@ ${activePlanContent}
     console.log('🔒 Cryptographic diff hash successfully verified!');
 
     console.log('Asking Gemini to generate a commit message candidate...');
-    const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:
-\n\n${diffText}`;
+    const commitPrompt = buildCommitMessagePrompt(diffText);
 
     const defaultMsgRaw = await runAgentSession({
       initialPrompt: commitPrompt,

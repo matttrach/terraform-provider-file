@@ -258,9 +258,27 @@
     "find . -exec chown root:root {} \\;",
     "find . -exec mv {} {}.bak \\;",
     "find . -exec git push origin main \\;",
-    "find . -exec git commit -m 'evil' \\;"
+    "find . -exec git commit -m 'evil' \\;",
+    "find . -name .env -exec cat {} +",
+    "find . -not -not -name .env -exec cat {} +",
+    "find . -path .env -prune -exec cat {} +",
+    "find . -newer .env",
+    "find .git -name config",
+    "grep -rn foo . --include=.env",
+    "grep -- --exclude-dir .env"
   ],
-  "findAllowedCommands": ["find . -name '*.go'", "find . -type f -print", "find . -exec echo {} \\;"],
+  "findAllowedCommands": [
+    "find . -name '*.go'",
+    "find . -type f -print",
+    "find . -exec echo {} \\;",
+    "find . -name \"*.go\" -not -path \"./.git/*\"",
+    "find . -name '*.go' ! -path './.git/*' -exec grep -l foo {} +",
+    "find . -path ./.git -prune -o -type f -print",
+    "find . -path ./.git -prune -o -type f -exec grep -l foo {} +",
+    "find . -name .env",
+    "grep -rn foo . --exclude-dir=.git",
+    "grep -rn foo . --exclude-dir .git --exclude=.env"
+  ],
   "blockedWebFetchPayloads": [
     {
       "tool_name": "web_fetch",
@@ -532,7 +550,12 @@
     "gh repo deploy-key delete 1",
     "gh repo autolink create x y",
     "printf 'host=github.com\\n' | gh auth git-credential get",
-    "gh release delete-asset v1 file.zip"
+    "gh release delete-asset v1 file.zip",
+    "gh co 123",
+    "gh -R owner/repo co 1",
+    "gh myext run",
+    "gh auth switch",
+    "gh auth switch --user other"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -549,7 +572,11 @@
     "gh search code config",
     "gh pr list --search create",
     "gh label list",
-    "gh release view v1"
+    "gh release view v1",
+    "gh --version",
+    "gh help pr",
+    "gh search issues foo",
+    "gh -R owner/repo pr list"
   ],
   "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
@@ -816,6 +843,24 @@
       "tool_name": "glob",
       "tool_input": {
         "pattern": "/home/u/repo/.gemini/hook?/*.js"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": ".dev/rc.local.sh"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "/home/u/.config/gemini/default"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "/home/u/.gemini/oauth_creds.json"
       }
     }
   ],
@@ -1139,7 +1184,11 @@
     "cat ~/.config/gh/hosts.yml",
     "cat ~/.netrc",
     "cat ~/.aws/credentials",
-    "cat < ~/.netrc"
+    "cat < ~/.netrc",
+    "cat .dev/rc.local.sh",
+    "grep KEY .dev/rc.local.sh",
+    "cat ~/.config/gemini/default",
+    "cat ~/.gemini/oauth_creds.json"
   ],
   "braceAndRuntimeBlockedCommands": [
     "r{m,} -f victim.txt",

@@ -72,6 +72,9 @@ export const OBSOLETE_TARGET_ARTIFACTS = [
   'update-action-versions.sh',
   'update-modules.sh',
   'run-in-nix.sh',
+  // During a sync, pruneStaleEntries already removes this file when the previous manifest records
+  // it. cleanObsoleteFiles still lists it so that a direct call removes a manifest-owned copy, and
+  // so that an unrecorded copy (no manifest, or a user-owned file) is reported instead of ignored.
   '.gemini/agents/quality_assurance.toml',
 ];
 

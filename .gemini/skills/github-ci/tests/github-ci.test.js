@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { URL } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   getCurrentBranch,
@@ -1251,7 +1251,6 @@ test('github-ci skill - restored failure-handling regressions', async (t) => {
 test('github-ci skill - every script prints --help, including through the .agents symlink', async (t) => {
   const { execFileSync } = await import('node:child_process');
   const fsp = await import('node:fs/promises');
-  const { fileURLToPath } = await import('node:url');
   const scriptsDir = fileURLToPath(new URL('../scripts/', import.meta.url));
   const repoRoot = path.resolve(scriptsDir, '..', '..', '..', '..');
   const agentsScriptsDir = path.join(repoRoot, '.agents', 'skills', 'github-ci', 'scripts');
@@ -2373,10 +2372,11 @@ test('run listing hints name the repository so copied commands target it', async
     `\nDetails: node ${scriptPath('view_run.js')} <run_id> -R rancher/terraform-provider-rancher2  (add --log)`,
   );
   // The hint names the script by a path that works from the current directory, not a bare name
-  const scriptsDir = path.dirname(new URL('../scripts/view_run.js', import.meta.url).pathname);
+  const scriptsDir = path.dirname(fileURLToPath(new URL('../scripts/view_run.js', import.meta.url)));
   assert.strictEqual(scriptPath('view_run.js'), path.relative(process.cwd(), path.join(scriptsDir, 'view_run.js')));
-  assert.notStrictEqual(process.cwd(), scriptsDir, 'run the tests from the repository root');
-  assert.match(viewRunHint('o', 'r', '--log'), /node \S+\/scripts\/view_run\.js <run_id>/);
+  if (process.cwd() !== scriptsDir) {
+    assert.match(viewRunHint('o', 'r', '--log'), /node \S+\/scripts\/view_run\.js <run_id>/);
+  }
   const fsp = await import('node:fs/promises');
   for (const name of ['list_runs.js', 'find_failed_runs.js']) {
     const src = await fsp.readFile(new URL(`../scripts/${name}`, import.meta.url), 'utf8');
@@ -2469,6 +2469,20 @@ test('wrapGraphqlWithFallback does not retry a mutation response that carries pa
     const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
     assert.strictEqual(unknown.calls, 1);
   }
+  // A nested field error nulls the payload, but the mutation itself ran
+  const nested = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment', 'comment', 'body'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(nested)).calls, 1);
+  // A top-level field error means the mutation did not run, so it is still retried
+  const topLevel = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(topLevel)).calls, 2);
+  // A read-only query with a nested error is still retried
+  assert.strictEqual((await run(nested, 'query { viewer { login } }')).calls, 2);
   assert.strictEqual(isGraphqlMutation('query { a }'), false);
   assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
   assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);

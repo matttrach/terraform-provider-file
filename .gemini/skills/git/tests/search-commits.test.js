@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import { Buffer } from 'node:buffer';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -715,6 +716,15 @@ test('git skill - search_commits --show-matches', async (t) => {
       const commits = await searchCommits({ git: simpleGit(dir), pickaxe: 'one\ntwo', showMatches: true });
       assert.strictEqual(commits.length, 1);
       assert.match(formatSearchResults(commits, { pickaxe: 'one\ntwo', showMatches: true }), note);
+      // A binary file: git's pickaxe finds the string, but the diff has no text lines to show
+      await commitFile(dir, 'blob.bin', Buffer.from('\0\x01needle-in-binary\0\x02'), 'feat: binary');
+      const binary = await searchCommits({ git: simpleGit(dir), pickaxe: 'needle-in-binary', showMatches: true });
+      assert.strictEqual(binary.length, 1);
+      assert.deepStrictEqual(binary[0].matches, []);
+      assert.match(
+        formatSearchResults(binary, { pickaxe: 'needle-in-binary', showMatches: true }),
+        /no changed line could be located: .*or the change is in a binary file\.\)/,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

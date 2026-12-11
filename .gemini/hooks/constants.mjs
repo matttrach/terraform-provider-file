@@ -376,9 +376,74 @@ export const GH_NOUN_MUTATING_VERBS = new Map([
   ['workflow', new Set(['run', 'enable', 'disable'])],
   ['issue', new Set(['develop'])],
   ['label', new Set(['clone'])],
-  // `gh auth git-credential get` prints the token, like the denied `gh auth token`.
-  ['auth', new Set(['git-credential'])],
+  // `gh auth git-credential get` prints the token, like the denied `gh auth token`. `switch`
+  // changes the active account; it is listed here so the deny does not rely on the git list.
+  ['auth', new Set(['git-credential', 'switch'])],
 ]);
+
+/**
+ * gh top-level commands, with their built-in aliases. Any other first command word is a user
+ * alias (including gh's default `co` alias for `pr checkout`) or an extension, which can run
+ * anything, so it is denied. Add a new gh command here once it is known to be safe.
+ */
+export const KNOWN_GH_COMMANDS = new Set([
+  'accessibility',
+  'actions',
+  'agent-task',
+  'alias',
+  'api',
+  'attestation',
+  'auth',
+  'browse',
+  'cache',
+  'codespace',
+  'cs',
+  'completion',
+  'config',
+  'extension',
+  'ext',
+  'extensions',
+  'gist',
+  'gpg-key',
+  'help',
+  'issue',
+  'label',
+  'org',
+  'pr',
+  'preview',
+  'project',
+  'release',
+  'repo',
+  'ruleset',
+  'run',
+  'search',
+  'secret',
+  'ssh-key',
+  'status',
+  'variable',
+  'version',
+  'workflow',
+]);
+
+/** find tests whose operand is a pattern matched against path names, not a path find opens. */
+export const FIND_PATTERN_TESTS = new Set([
+  '-name',
+  '-iname',
+  '-path',
+  '-ipath',
+  '-wholename',
+  '-iwholename',
+  '-regex',
+  '-iregex',
+  '-lname',
+  '-ilname',
+]);
+
+/** grep options whose value is a file-name glob that only removes files from the search. */
+export const GREP_EXCLUDE_OPTIONS = new Set(['--exclude', '--exclude-dir']);
+
+/** find actions that run a command on each match, so a selecting pattern picks what it reads. */
+export const FIND_EXEC_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
 
 /**
  * gh command groups with nested groups (`gh repo deploy-key add`, `gh repo autolink create`),

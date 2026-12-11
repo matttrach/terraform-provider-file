@@ -594,6 +594,18 @@ export async function readIssue({
 }
 
 /**
+ * Summarizes the project lookup of a readIssue result: its warnings, and whether the projects
+ * could not be read at all (for example a missing read:project scope), which the CLI reports
+ * with exit status 1 so it is not mistaken for an issue that is in no project.
+ * @param {{projects?: {errors?: string[]}}} result
+ * @returns {{warnings: string[], failed: boolean}}
+ */
+export function projectsOutcome(result) {
+  const warnings = result?.projects?.errors || [];
+  return { warnings, failed: warnings.some((w) => w.startsWith('Projects unavailable')) };
+}
+
+/**
  * Renders a reference list (sub-issues, linked PRs, cross-references) as text lines.
  * @param {object[]} items
  * @param {string} defaultRepo - Repository omitted from the label when it matches
@@ -760,6 +772,8 @@ Options:
                                Status. Uses the gh CLI login (GITHUB_TOKEN and GH_TOKEN are set to
                                "" for it) and needs its read:project scope:
                                gh auth refresh -s read:project
+                               If the projects cannot be read, the issue is still printed, the
+                               reason goes to stderr, and the exit status is 1
       --raw                    Keep HTML comments (e.g. template hints) in issue and comment bodies
       --json                   Output results as JSON (issue.html_url, title, state, created_at,
                                labels, ..., plus comments, related, and projects when requested)
@@ -827,9 +841,19 @@ async function main() {
 
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
-      return;
+    } else {
+      console.log(formatIssue(result));
     }
-    console.log(formatIssue(result));
+    const { warnings: projectWarnings, failed } = projectsOutcome(result);
+    // With --json the problems are only inside the output, so name them on stderr too
+    if (options.json) {
+      for (const warning of projectWarnings) {
+        console.error(`⚠️ ${warning}`);
+      }
+    }
+    if (failed) {
+      process.exitCode = 1;
+    }
   } catch (err) {
     console.error(`❌ Error reading issue #${number} in ${owner}/${repo}: ${err.message}`);
     if (err.status === 404) {

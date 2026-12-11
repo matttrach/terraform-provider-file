@@ -3,7 +3,7 @@ import { access, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { getGhCliOctokit, getRepoDetails, isMainModule, parseScopeMessage, sys } from './auth.js';
+import { getGhCliOctokit, getRepoDetails, isMainModule, parseRepoSpec, parseScopeMessage, sys } from './auth.js';
 
 const READ_ONLY_ERROR =
   'Only read-only queries are allowed; mutations and subscriptions are rejected. ' +
@@ -206,16 +206,16 @@ export function usedPlaceholders(fields = []) {
 
 /**
  * Finds the values for gh placeholders: owner and repo from the same repository detection the
- * other scripts use (GH_REPO, then the upstream, directory, and origin remotes), and branch
- * from the checked-out branch.
+ * other scripts use (-R/--repo, then GH_REPO, then the upstream, directory, and origin
+ * remotes), and branch from the checked-out branch.
  * @param {string[]} names - Placeholder names to resolve
- * @param {{getRepo?: Function}} [deps] - Injected for tests
+ * @param {{getRepo?: Function, repo?: string}} [deps] - `repo` is the -R/--repo value; getRepo is injected for tests
  * @returns {Promise<Record<string, string>>}
  */
-export async function resolvePlaceholders(names, { getRepo = getRepoDetails } = {}) {
+export async function resolvePlaceholders(names, { getRepo = getRepoDetails, repo: repoOption } = {}) {
   const values = {};
   if (names.includes('owner') || names.includes('repo')) {
-    const { owner, repo } = await getRepo();
+    const { owner, repo } = await getRepo(repoOption);
     values.owner = owner;
     values.repo = repo;
   }
@@ -354,7 +354,7 @@ export function buildVariables({ rawFields = [], fields = [], orderedFields, pla
  * them (see resolvePlaceholders) and parse again.
  * @param {string[]} argv
  * @param {{placeholders?: Record<string, string>}} [options]
- * @returns {{help: boolean, needsPlaceholders?: string[], query?: string, queryFile?: string, operationName?: string, variables: object}}
+ * @returns {{help: boolean, needsPlaceholders?: string[], repo?: string, query?: string, queryFile?: string, operationName?: string, variables: object}}
  */
 export function parseGraphqlArgs(argv, { placeholders } = {}) {
   const { values, positionals, tokens } = parseArgs({
@@ -367,6 +367,7 @@ export function parseGraphqlArgs(argv, { placeholders } = {}) {
       field: { type: 'string', short: 'F', multiple: true },
       'query-file': { type: 'string' },
       'operation-name': { type: 'string' },
+      repo: { type: 'string', short: 'R' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -376,10 +377,14 @@ export function parseGraphqlArgs(argv, { placeholders } = {}) {
   if (positionals.length > 1) {
     throw new Error(`Unexpected argument '${positionals[1]}'. Pass the query as a single quoted argument.`);
   }
+  if (values.repo !== undefined && !parseRepoSpec(values.repo)) {
+    throw new Error(`Invalid --repo '${values.repo}' (expected 'owner/repo').`);
+  }
+  const repoOption = values.repo !== undefined ? { repo: values.repo } : {};
 
   const needed = usedPlaceholders(values.field);
   if (needed.length > 0 && !placeholders) {
-    return { help: false, needsPlaceholders: needed, variables: {} };
+    return { help: false, needsPlaceholders: needed, ...repoOption, variables: {} };
   }
   const orderedFields = tokens
     .filter((tok) => tok.kind === 'option' && (tok.name === 'raw-field' || tok.name === 'field'))
@@ -397,7 +402,7 @@ export function parseGraphqlArgs(argv, { placeholders } = {}) {
     throw new Error('The query was given more than once; use only one of the argument, -f/-F query=, or --query-file.');
   }
 
-  const options = { help: false, variables: built.variables };
+  const options = { help: false, ...repoOption, variables: built.variables };
   const query = positionals[0] ?? built.query;
   const queryFile = values['query-file'] ?? built.queryFile;
   if (query !== undefined) {
@@ -489,6 +494,8 @@ Options:
       --query-file <path>      Read the query from a file inside the repository (.aiexclude applies);
                                a relative path is resolved against the current directory
       --operation-name <name>  Operation to run when the document has several (also -f operationName=)
+  -R, --repo <owner/repo>      Repository for the {owner} and {repo} placeholders (overrides GH_REPO
+                               and git remote detection); the query itself names what it reads
   -h, --help                   Show this help message
 
 Examples:
@@ -658,7 +665,7 @@ async function main() {
   try {
     options = parseGraphqlArgs(process.argv.slice(2));
     if (options.needsPlaceholders) {
-      const placeholders = await resolvePlaceholders(options.needsPlaceholders);
+      const placeholders = await resolvePlaceholders(options.needsPlaceholders, { repo: options.repo });
       options = parseGraphqlArgs(process.argv.slice(2), { placeholders });
     }
   } catch (err) {

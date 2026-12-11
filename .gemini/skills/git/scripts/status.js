@@ -223,7 +223,17 @@ export async function getInProgressOperations({ git = simpleGit() } = {}) {
 export async function getStatus({ git = simpleGit() } = {}) {
   // --no-optional-locks: do not take the index lock to refresh stat data, so a status call never
   // collides with another git process (an IDE or another agent). --show-stash needs git 2.35+.
-  const raw = await git.raw(['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '--show-stash', '-z']);
+  // --untracked-files=normal overrides status.showUntrackedFiles=no, which would hide untracked files
+  // and report a dirty tree as clean.
+  const raw = await git.raw([
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '--show-stash',
+    '--untracked-files=normal',
+    '-z',
+  ]);
   const status = parsePorcelainV2(raw);
   status.inProgress = await getInProgressOperations({ git });
   return status;

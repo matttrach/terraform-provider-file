@@ -78,6 +78,10 @@ const {
   MUTATING_GH_NOUNS,
   GH_NOUN_MUTATING_VERBS,
   GH_NESTED_GROUP_NOUNS,
+  KNOWN_GH_COMMANDS,
+  FIND_PATTERN_TESTS,
+  GREP_EXCLUDE_OPTIONS,
+  FIND_EXEC_ACTIONS,
   AWK_BINS,
   RSYNC_DESTRUCTIVE_OPTION,
 } = constants;
@@ -1660,7 +1664,11 @@ function extractExecutables(rawTokens, depth = 0) {
       }
       return executables;
     }
-    for (const rawToken of args) {
+    const patternOperands = patternOperandIndexes(baseName, args);
+    for (const [argIndex, rawToken] of args.entries()) {
+      if (patternOperands.has(argIndex)) {
+        continue;
+      }
       let argToken = rawToken;
       if (argToken.startsWith('-')) {
         if (argToken.includes('=')) {
@@ -1797,6 +1805,51 @@ function fetchWritesLocalRefs(subCmdArgs) {
   return positionals.some((a, i) => i > 0 && writesOutsideRemotes(a)) || refmaps.some(writesOutsideRemotes);
 }
 
+/**
+ * Returns the indexes of arguments that are name patterns rather than paths the command opens,
+ * so they are not checked as protected paths:
+ * - the operand of a find test such as `-path` when it only filters names: negated
+ *   (`find . -not -path './.git/*'`), followed by `-prune`, or in a find that runs no command
+ *   (`find . -name .env` only prints names). With `-exec`, a selecting `-name .env` picks the
+ *   files the command reads, so it is still checked.
+ * - grep's `--exclude` and `--exclude-dir` values (`grep -r x --exclude-dir=.git`), which only
+ *   remove files from the search. `--include` selects files to read, so it is still checked.
+ * @param {string} baseName - Command name
+ * @param {string[]} args - Command arguments
+ * @returns {Set<number>}
+ */
+export function patternOperandIndexes(baseName, args) {
+  const indexes = new Set();
+  if (baseName === 'find') {
+    const runsCommand = args.some((arg) => FIND_EXEC_ACTIONS.has(arg));
+    args.forEach((arg, i) => {
+      if (!FIND_PATTERN_TESTS.has(arg) || i + 1 >= args.length) {
+        return;
+      }
+      let negations = 0;
+      while (args[i - 1 - negations] === '-not' || args[i - 1 - negations] === '!') {
+        negations++;
+      }
+      // `-path x -prune -o ...` skips x; without the `-o`, the rest of the expression still runs on x
+      const pruned = args[i + 2] === '-prune' && (args[i + 3] === '-o' || args[i + 3] === '-or');
+      if (!runsCommand || negations % 2 === 1 || pruned) {
+        indexes.add(i + 1);
+      }
+    });
+  } else if (baseName === 'grep' || baseName === 'egrep' || baseName === 'fgrep') {
+    for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+      const eq = args[i].indexOf('=');
+      if (GREP_EXCLUDE_OPTIONS.has(eq === -1 ? args[i] : args[i].slice(0, eq))) {
+        indexes.add(i);
+        if (eq === -1 && i + 1 < args.length) {
+          indexes.add(++i);
+        }
+      }
+    }
+  }
+  return indexes;
+}
+
 function isStatementMutatingGit(statement) {
   const tokens = tokenize(statement);
   if (tokens.length === 0) {
@@ -1823,6 +1876,10 @@ function isStatementMutatingGit(statement) {
       // a literal reading where only the known value flags take one.
       const paths = [ghCommandPath(args, true), ghCommandPath(args, false)];
       for (const [noun, verb, ...rest] of paths) {
+        // An unknown first word is a gh alias (`gh co` is `gh pr checkout`) or an extension.
+        if (noun && !KNOWN_GH_COMMANDS.has(noun)) {
+          return true;
+        }
         if (noun && (MUTATING_GH_NOUNS.has(noun) || GH_NOUN_MUTATING_VERBS.get(noun)?.has(verb))) {
           return true;
         }
@@ -2103,10 +2160,12 @@ function isPathBlacklisted(target) {
     return true;
   }
 
-  // Credential stores of git, curl, the AWS CLI, and gh.
+  // Credential stores of git, curl, the AWS CLI, and gh, and the Gemini auth files the README
+  // names (`~/.config/gemini/`, `.dev/rc.local.sh`, and the CLI's OAuth tokens).
   if (
     /(?:^|\/)(?:\.git-credentials|\.netrc)(?:$|\/)/.test(canonicalTarget) ||
-    /(?:^|\/)(?:\.aws|\.config\/gh)(?:$|\/)/.test(canonicalTarget)
+    /(?:^|\/)(?:\.aws|\.config\/gh|\.config\/gemini)(?:$|\/)/.test(canonicalTarget) ||
+    /(?:^|\/)(?:\.gemini\/oauth_creds\.json|\.dev\/rc\.local\.sh)(?:$|\/)/.test(canonicalTarget)
   ) {
     return true;
   }
@@ -2432,7 +2491,11 @@ function evaluateRules(tool_name, tool_input) {
       if ([execStripped, ...inShellDir(canonicalExec)].some((candidate) => isPathBlacklisted(candidate))) {
         return 'deny';
       }
-      for (const rawArg of exec.args) {
+      const patternOperands = patternOperandIndexes(exec.baseName, exec.args);
+      for (const [argIndex, rawArg] of exec.args.entries()) {
+        if (patternOperands.has(argIndex)) {
+          continue;
+        }
         let arg = rawArg;
         if (arg.startsWith('-')) {
           if (arg.includes('=')) {

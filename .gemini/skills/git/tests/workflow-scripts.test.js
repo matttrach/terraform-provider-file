@@ -35,6 +35,11 @@ import { formatStatus, getStatus, parsePorcelainV2, parseStatusArgs } from '../s
 // Real-repository tests for status.js, fetch.js, rename-branch.js, and rebase.js. Every
 // repository lives under os.tmpdir() with a local identity and signing disabled.
 
+// Keep the developer's global and system git config (aliases, hooks, signing, status settings) out
+// of every git process these tests start, including the ones simple-git spawns.
+process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+
 const execFileAsync = promisify(execFile);
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts');
 const runGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -140,6 +145,20 @@ test('git skill - status.js', async (t) => {
     assert.deepStrictEqual(parseStatusArgs(['--json']), { help: false, json: true });
     assert.throws(() => parseStatusArgs(['-s']), /Unknown option: -s/);
     assert.throws(() => parseStatusArgs(['x']), /Unexpected argument: x/);
+  });
+
+  await t.test('getStatus lists untracked files even when status.showUntrackedFiles is no', async () => {
+    const dir = await makeRepo();
+    try {
+      runGit(dir, 'commit', '-q', '--allow-empty', '-m', 'init');
+      runGit(dir, 'config', 'status.showUntrackedFiles', 'no');
+      await fs.writeFile(path.join(dir, 'new.txt'), 'x\n');
+      const status = await getStatus({ git: simpleGit(dir) });
+      assert.deepStrictEqual(status.untracked, ['new.txt']);
+      assert.strictEqual(status.clean, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('reports an upstream whose remote branch was deleted as gone, not up to date', async () => {

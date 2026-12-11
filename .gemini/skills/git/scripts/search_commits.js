@@ -709,7 +709,7 @@ export function formatSearchResults(commits, options) {
       lines.push(...formatMatches(c.matches));
       if (c.matches.length === 0 && !c.matchesTruncated) {
         lines.push(
-          '    (Matched by git, but no changed line could be located: -G uses POSIX regex syntax that JavaScript may read differently, and an -S string can span lines.)',
+          '    (Matched by git, but no changed line could be located: -G uses POSIX regex syntax that JavaScript may read differently, an -S string can span lines, or the change is in a binary file.)',
         );
       }
       if (c.matchesTruncated && !truncationNoted) {

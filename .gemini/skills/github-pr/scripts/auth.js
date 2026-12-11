@@ -69,6 +69,21 @@ export function hasPartialData(error) {
 }
 
 /**
+ * Reports whether a failed GraphQL mutation may still have been applied: its response carried
+ * data, or an error points below a top-level field (`path: ['addComment', 'comment', 'body']`).
+ * GitHub nulls the whole payload when a nested non-null field fails, so `{ addComment: null }`
+ * with such a path means the mutation ran and only reading its result failed.
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function mutationMayHaveApplied(error) {
+  return (
+    hasPartialData(error) ||
+    (Array.isArray(error?.errors) && error.errors.some((e) => Array.isArray(e?.path) && e.path.length > 1))
+  );
+}
+
+/**
  * Reports whether a GraphQL request may be a mutation. The check is conservative: any
  * `mutation` word in the document, or a request whose document cannot be read (for example one
  * supplied through `.defaults()`), counts as a mutation.
@@ -82,7 +97,7 @@ export function isGraphqlMutation(query) {
 
 /**
  * Wraps an Octokit `graphql` function so a failed call is retried once when
- * `shouldRetry(error)` returns true, unless it is a mutation whose response carried partial data. Clients derived through `.defaults()` are
+ * `shouldRetry(error)` returns true, unless it is a mutation that may have been applied. Clients derived through `.defaults()` are
  * wrapped as well, so they keep the same fallback instead of bypassing it.
  * Other helpers (for example `paginate` and `endpoint`) are copied over.
  * @param {Function} graphqlFn - Octokit graphql function
@@ -94,10 +109,10 @@ export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
     try {
       return await graphqlFn(query, parameters);
     } catch (error) {
-      // A mutation whose response carries data partly succeeded, so it is not retried: running
-      // it again could apply the mutation twice. A read-only query is safe to retry, and the
+      // A mutation that may have been applied (see mutationMayHaveApplied) is not retried:
+      // running it again could apply the mutation twice. A read-only query is safe to retry, and the
       // other token may be able to read the fields that failed.
-      if (!(isGraphqlMutation(query) && hasPartialData(error)) && shouldRetry(error)) {
+      if (!(isGraphqlMutation(query) && mutationMayHaveApplied(error)) && shouldRetry(error)) {
         return await graphqlFn(query, parameters);
       }
       throw error;

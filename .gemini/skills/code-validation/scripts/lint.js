@@ -263,7 +263,7 @@ async function runNonGoTargets(commandRunner, workingDir, targetName, stdio) {
   if (skipNote && stdio === 'inherit') {
     console.log(skipNote);
   }
-  const res = await commandRunner('make', args, { cwd: workingDir, stdio });
+  const res = explainMissingTool(await commandRunner('make', args, { cwd: workingDir, stdio }), stdio);
   return {
     success: res.success,
     code: res.success ? 0 : res.code || 1,
@@ -545,8 +545,8 @@ export async function runLint({
     }
 
     if (fix) {
-      const fmtRes = await commandRunner('make', ['fmt'], { cwd: workingDir, stdio });
-      const lintRes = await commandRunner('make', ['lint'], { cwd: workingDir, stdio });
+      const fmtRes = explainMissingTool(await commandRunner('make', ['fmt'], { cwd: workingDir, stdio }), stdio);
+      const lintRes = explainMissingTool(await commandRunner('make', ['lint'], { cwd: workingDir, stdio }), stdio);
       const overallSuccess = fmtRes.success && lintRes.success;
       return {
         success: overallSuccess,
@@ -558,7 +558,7 @@ export async function runLint({
       };
     }
 
-    const result = await commandRunner('make', ['lint'], { cwd: workingDir, stdio });
+    const result = explainMissingTool(await commandRunner('make', ['lint'], { cwd: workingDir, stdio }), stdio);
     return { ...result, mode, fix };
   }
 
@@ -631,8 +631,10 @@ export async function runLint({
       break;
   }
 
+  // Every mode runs an external tool (make, eslint, prettier, ...); explain a missing one instead of
+  // surfacing the raw spawn error.
   return {
-    ...result,
+    ...explainMissingTool(result, stdio),
     mode,
     fix,
   };

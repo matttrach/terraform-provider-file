@@ -2,6 +2,9 @@
 import { assertPrUrlRepo, getCurrentPRNumber, getOctokit, getRepoDetails, isOptionLike, parsePrUrl } from './auth.js';
 import { isMainModule } from './is-main-module.js';
 
+/** Pages of 100 pull requests the branch-name fallback in findPR reads at most. */
+export const FIND_PR_FALLBACK_MAX_PAGES = 10;
+
 /**
  * Fetches pull request details via Octokit.
  * @param {object} params
@@ -40,14 +43,26 @@ export async function findPR({ octokit, owner, repo, target }) {
       if (match) {
         pullNumber = match.number;
       } else {
-        // Fallback: search open/all PRs for matching head.ref across forks
+        // Fallback: scan the most recent PRs (newest first) for a matching head.ref, which also
+        // finds fork branches. The scan stops at an open match or after
+        // FIND_PR_FALLBACK_MAX_PAGES pages, so a large repository is not read in full.
+        let pages = 0;
         const allPulls = octokit.paginate
-          ? await octokit.paginate(octokit.rest.pulls.list, {
-              owner,
-              repo,
-              state: 'all',
-              per_page: 100,
-            })
+          ? await octokit.paginate(
+              octokit.rest.pulls.list,
+              { owner, repo, state: 'all', per_page: 100 },
+              (response, done) => {
+                pages++;
+                const data = response.data || [];
+                if (
+                  pages >= FIND_PR_FALLBACK_MAX_PAGES ||
+                  data.some((p) => p.state === 'open' && p.head?.ref === trimmedTarget)
+                ) {
+                  done();
+                }
+                return data;
+              },
+            )
           : (
               await octokit.rest.pulls.list({
                 owner,
@@ -62,6 +77,10 @@ export async function findPR({ octokit, owner, repo, target }) {
           allPulls.find((p) => p.head?.ref === trimmedTarget);
         if (refMatch) {
           pullNumber = refMatch.number;
+        } else if (pages >= FIND_PR_FALLBACK_MAX_PAGES) {
+          throw new Error(
+            `No pull request found for branch '${target}' among the ${FIND_PR_FALLBACK_MAX_PAGES * 100} most recent pull requests in ${owner}/${repo}. For a branch in a fork, pass '<fork-owner>:${trimmedTarget}'; for an older PR, pass its number.`,
+          );
         } else {
           throw new Error(`No pull request found for branch '${target}' in ${owner}/${repo}.`);
         }

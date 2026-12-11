@@ -26,6 +26,8 @@ report.json
 # such as GEMINI_SYSTEM_MD come from .dev/variables.sh.
 .env
 .env.*
+# Personal Gemini authentication (see .gemini/README.md)
+.dev/rc.local.sh
 
 .nix-script.sh
 .claude/settings.local.json
