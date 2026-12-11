@@ -103,7 +103,9 @@ class AgyBackend:
             return AgentResult(False, "", Usage(seconds=seconds), error)
         text = envelope.get("response")
         status = envelope.get("status")
-        ok = proc.returncode == 0 and status in (None, "success", "completed", "ok")
+        # agy reports "SUCCESS"; compare case-insensitively so older or newer spellings work.
+        normalized = status.lower() if isinstance(status, str) else status
+        ok = proc.returncode == 0 and normalized in (None, "success", "completed", "ok")
         return AgentResult(
             ok,
             text if isinstance(text, str) else "",

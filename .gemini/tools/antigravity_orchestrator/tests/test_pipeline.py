@@ -304,7 +304,9 @@ def test_verify_context_uses_the_unit_for_large_or_unreadable_files(tmp_path: Pa
         tmp_path,
         files={"big.txt": big},
         replies={"ReviewResult": [one_finding(line=5)]},
-        overrides={"limits": {"max_unit_lines": 50}},
+        # one worker: the single scripted finding must go to the first unit (lines 1-50), not
+        # to whichever of the 14 units a parallel worker happens to review first
+        overrides={"limits": {"max_unit_lines": 50, "workers": 1}},
     )
     run.run()
     verify_prompt = next(p for name, _, p in run.backend.calls if name == "Verdict")

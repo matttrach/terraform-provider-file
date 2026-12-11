@@ -164,7 +164,7 @@ def test_vertex_fails_on_repeated_invalid_output() -> None:
 # ---- agy -------------------------------------------------------------------------------------
 
 ENVELOPE = (
-    '{"status": "success", "response": "done", "usage": {"input_tokens": 7, '
+    '{"status": "SUCCESS", "response": "done", "usage": {"input_tokens": 7, '
     '"output_tokens": 3, "thinking_tokens": 1, "cache_read_tokens": 4, "total_tokens": 11}}'
 )
 
@@ -235,6 +235,8 @@ def test_agy_command_and_success(tmp_path: Path) -> None:
         (_done("", 2, "auth failed\n"), "auth failed"),
         (_done("", 3), "exit 3"),
         (_done('{"status": "error", "response": 5}', 1), "status error, exit 1"),
+        (_done('{"status": "ERROR", "response": 5}'), "status ERROR, exit 0"),
+        (_done('{"status": 1}'), "status 1, exit 0"),
     ],
 )
 def test_agy_failures_never_raise(tmp_path: Path, outcome: Any, error: str) -> None:
