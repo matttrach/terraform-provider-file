@@ -1049,7 +1049,8 @@ class UnanalyzableShellError extends Error {}
  * hasUnanalyzableExpansion) read it the way bash does. In each of these cases an apostrophe is
  * literal text to bash, but would open a quote for the scanners and hide every later command:
  * - A comment (`#` at the start of a word, outside quotes) is removed up to the end of the line.
- * - An ANSI-C string (`$'it\'s'`) is decoded and written as a plain single-quoted string.
+ * - An ANSI-C string (`$'it\'s'`) is decoded and written as a plain single-quoted string. A
+ *   locale string (`$"…"`) is refused, because a message catalog can translate it into anything.
  * - The body of a here-document is removed and `<<DELIM` becomes the here-string `<<< DELIM`,
  *   so the command still reads stdin. An unquoted delimiter expands the body, so a body with a
  *   command substitution (`$(` or a backtick) cannot be analysed.
@@ -1135,6 +1136,11 @@ export function normalizeShellSource(src, heredocBodies) {
         i++;
       }
       continue;
+    }
+    // Bash translates a locale string (`$"…"`) through the message catalog that TEXTDOMAIN and
+    // TEXTDOMAINDIR select, so its text can become anything.
+    if (char === '$' && src[i + 1] === '"' && dollarRun % 2 === 0) {
+      throw new UnanalyzableShellError('Locale-translated string');
     }
     if (char === '$' && src[i + 1] === "'" && dollarRun % 2 === 0) {
       let end = i + 2;
@@ -2738,7 +2744,9 @@ function isLiteralPathBlacklisted(target, options) {
 
   // Credential stores of git, curl, the AWS CLI, gh, Terraform, Docker, kubectl, gcloud, npm,
   // pip and GnuPG, and the Gemini auth files the README names (`~/.config/gemini/`,
-  // `.dev/rc.local.sh`, and the CLI's OAuth tokens).
+  // `.dev/rc.local.sh`, and the CLI's OAuth tokens: `oauth_creds.json`, the file keychain
+  // `gemini-credentials.json`, whose key derives from the host and user names, and the MCP and
+  // A2A token files, also under `~/.cache/.gemini/` in the sandbox).
   if (
     /(?:^|\/)(?:\.git-credentials|\.netrc)(?:$|\/)/.test(canonicalTarget) ||
     /(?:^|\/)(?:\.terraform\.d\/credentials\.tfrc\.json|\.docker\/config\.json|\.kube\/config)(?:$|\/)/.test(
@@ -2746,7 +2754,10 @@ function isLiteralPathBlacklisted(target, options) {
     ) ||
     /(?:^|\/)(?:\.config\/gcloud|\.gnupg|\.npmrc|\.pypirc)(?:$|\/)/.test(canonicalTarget) ||
     /(?:^|\/)(?:\.aws|\.config\/gh|\.config\/gemini)(?:$|\/)/.test(canonicalTarget) ||
-    /(?:^|\/)(?:\.gemini\/oauth_creds\.json|\.dev\/rc\.local\.sh)(?:$|\/)/.test(canonicalTarget)
+    /(?:^|\/)\.gemini\/(?:oauth_creds|gemini-credentials|mcp-oauth-tokens|a2a-oauth-tokens)\.json(?:$|\/)/.test(
+      canonicalTarget,
+    ) ||
+    /(?:^|\/)\.dev\/rc\.local\.sh(?:$|\/)/.test(canonicalTarget)
   ) {
     return true;
   }
@@ -2754,7 +2765,7 @@ function isLiteralPathBlacklisted(target, options) {
   // denied (`~/.terraformrc`, or `terraform.rc` on Windows), because repositories such as
   // this one track a test `.terraformrc` that agents need to read.
   if (
-    /^(?:~|\$\{?home\}?|\/root|\/(?:users|home)\/[^/]+)\/\.terraformrc$/.test(canonicalTarget) ||
+    /^(?:~[^/]*|\$\{?home\}?|\/root|\/(?:users|home)\/[^/]+)\/\.terraformrc$/.test(canonicalTarget) ||
     /(?:^|\/)terraform\.rc$/.test(canonicalTarget)
   ) {
     return true;
@@ -3012,7 +3023,32 @@ export function rewriteExtendedGlob(pattern) {
 }
 
 /**
- * Expands brace alternatives (`{a,b}`) and bracket classes (`[ab]`, `[a-c]` with ranges expanded)
+ * Expands the body of a brace range (`a..c`, `1..10..2`) the way bash and minimatch do.
+ * @param {string} body - The text between the braces
+ * @returns {string[]|null} The values, or null when the body is not a range. A range longer
+ *   than MAX_GLOB_CANDIDATES returns one value more than that, so the caller refuses it.
+ */
+export function braceRange(body) {
+  const match = /^(?:(-?\d+)\.\.(-?\d+)|([a-z])\.\.([a-z]))(?:\.\.(-?\d+))?$/i.exec(body);
+  if (!match) {
+    return null;
+  }
+  const letters = match[3] !== undefined;
+  const start = letters ? match[3].charCodeAt(0) : Number(match[1]);
+  const end = letters ? match[4].charCodeAt(0) : Number(match[2]);
+  const step = Math.abs(Number(match[5] ?? 1)) || 1;
+  const values = [];
+  for (let v = start; start <= end ? v <= end : v >= end; v += start <= end ? step : -step) {
+    values.push(letters ? String.fromCharCode(v) : String(v));
+    if (values.length > MAX_GLOB_CANDIDATES) {
+      break;
+    }
+  }
+  return values;
+}
+
+/**
+ * Expands brace alternatives (`{a,b}`), brace ranges (`{a..c}`, `{1..3}`), and bracket classes (`[ab]`, `[a-c]` with ranges expanded)
  * into literal candidate patterns, so `.[e]nv*` is checked as `.env*` and `.gemini/{hooks,x}/*`
  * as `.gemini/hooks/*`. A negated class (`[!x]`, `[^x]`) can match almost any character, so it
  * becomes `?`. POSIX classes and extglobs are rewritten first (see rewriteExtendedGlob).
@@ -3029,7 +3065,8 @@ export function expandGlobCandidates(pattern) {
       const brace = /\{([^{}]*)\}/.exec(item);
       const bracket = /\[(!|\^)?([^\][]*)\]/.exec(item);
       if (brace && (!bracket || brace.index <= bracket.index)) {
-        for (const alt of brace[1].split(',')) {
+        const alts = braceRange(brace[1]) ?? brace[1].split(',');
+        for (const alt of alts) {
           next.push(item.slice(0, brace.index) + alt + item.slice(brace.index + brace[0].length));
         }
       } else if (bracket) {

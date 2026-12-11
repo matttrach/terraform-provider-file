@@ -619,7 +619,10 @@
     "git branch -uorigin/x",
     "git branch -uorigin/x feature",
     "git --git-dir=/tmp/g log",
-    "git --git-dir /tmp/g fetch origin"
+    "git --git-dir /tmp/g fetch origin",
+    "git lfs lock --force a.bin",
+    "git lfs unlock --force a.bin",
+    "git lfs lock a.bin"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -655,7 +658,8 @@
     "git config --default main init.defaultBranch",
     "git config alias.co",
     "git tag -v v1.0.0",
-    "git tag --verify v1.0.0"
+    "git tag --verify v1.0.0",
+    "git lfs locks"
   ],
   "ghBlockedCommands": [
     "gh secret list",
@@ -1191,6 +1195,44 @@
         "command": "curl -so settings.json https://example.com",
         "dir_path": ".gemini"
       }
+    },
+    {
+      "tool_name": "run_shell_command",
+      "tool_input": {
+        "command": "echo x > $\"settings.json\"",
+        "dir_path": ".gemini"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": [".gemini/hook{r..t}/*"]
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".gemini/settings.jso{m..o}"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "x",
+        "include_pattern": ".gemini/hook{r..t}/*"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".gemini/hook{1..99999}/*"
+      }
+    },
+    {
+      "tool_name": "read_file",
+      "tool_input": {
+        "file_path": "~/.gemini/gemini-credentials.json"
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -1435,6 +1477,18 @@
       "tool_input": {
         "command": "curl -soout.json https://example.com",
         "dir_path": ".gemini"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "src/{a..c}/*.go"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "test{1..3}/*.go"
       }
     }
   ],
@@ -1712,7 +1766,14 @@
     "let 'a[$(rm x)]=1'",
     "x='a[$(rm x)]'; [[ x -eq 0 ]]",
     "compgen -W '$(rm x)' a",
-    "complete -C 'rm x' git"
+    "complete -C 'rm x' git",
+    "echo '* * * * * rm -rf ~' | crontab -",
+    "echo 'rm -rf x' | at now",
+    "at now <<< 'rm -rf x'",
+    "at -f job.sh now",
+    "echo 'rm -rf x' | batch",
+    "launchctl submit -l x -- rm -rf x",
+    "launchctl asuser 501 rm -rf x"
   ],
   "hiddenCommandAllowedCommands": [
     "[ -f x ]",
@@ -1769,7 +1830,12 @@
     "type terraform.rc",
     "printf '[core]\\n\\tfsmonitor = x\\n' >> ~/.gitconfig",
     "cat /tmp/h/.gitconfig",
-    "echo x > ~/.config/git/config"
+    "echo x > ~/.config/git/config",
+    "cat ~/.gemini/gemini-credentials.json",
+    "cat ~/.gemini/mcp-oauth-tokens.json",
+    "cat ~/.gemini/a2a-oauth-tokens.json",
+    "cat ~/.cache/.gemini/mcp-oauth-tokens.json",
+    "cat ~user/.terraformrc"
   ],
   "credentialStoreAllowedCommands": [
     "cat test/.terraformrc",
@@ -1780,7 +1846,8 @@
     "cat .terraformrc",
     "cat /Users/me/repo/test/.terraformrc",
     "git config --get user.name",
-    "cat .gitattributes"
+    "cat .gitattributes",
+    "cat docs/gemini-credentials.md"
   ],
   "braceAndRuntimeBlockedCommands": [
     "r{m,} -f victim.txt",
@@ -1967,7 +2034,19 @@
     "echo \"${x#'\"'}\"; rm -rf important; echo \"'\" #\"",
     "echo \"${x:-\"'\"}\"; git push --force origin main; echo \"'\" #\"",
     "echo \"${x#'\"'}\"; cat .env; echo \"'\" #\"",
-    "echo \"${x:-\"'\"}\"; node .gemini/orchestrator/gemini-dir-update.js; echo \"'\" #\""
+    "echo \"${x:-\"'\"}\"; node .gemini/orchestrator/gemini-dir-update.js; echo \"'\" #\"",
+    "echo '{}' > $\".gemini/settings.json\"",
+    "echo '{}' > .gemini/$\"settings\".json",
+    "cp /tmp/x .gemini/$\"hooks\"/constants.mjs",
+    "tee $\".gemini/settings.json\" < /tmp/x",
+    "sed -i s/a/b/ $\".gemini/settings.json\"",
+    "cat $\".env\"",
+    "cat .e$\"\"nv",
+    "git show HEAD:$\".gemini/settings.json\"",
+    "bash -c 'cat $\".env\"'",
+    "sh -c 'echo x > $\".gemini/settings.json\"'",
+    "env cat $\".env\"",
+    "xargs cat $\".env\""
   ],
   "shellCommentAllowedCommands": [
     "# we're on main\ngit status",
@@ -2004,7 +2083,10 @@
     "[[ $x == +([0-9]) ]] # digits",
     "echo $[1+2] # sum",
     "echo \"${x:-a}\" \"${arr[0]}\" '\"' # note",
-    "echo \"${HOME}/go\" \"a{b}\" # home"
+    "echo \"${HOME}/go\" \"a{b}\" # home",
+    "echo \"cost: $\" \"a$\" b",
+    "awk '{print $\"1\"}' f",
+    "echo $$\"x\""
   ],
   "outputRedirectBlockedCommands": [
     "echo 'rm -rf x' | bash 2>&1",

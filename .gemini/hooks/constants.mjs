@@ -13,6 +13,11 @@ export const DESTRUCTIVE_BINS = new Set([
   'script',
   'osascript',
   'parallel',
+  // These schedule a command to run later, outside the session.
+  'at',
+  'batch',
+  'crontab',
+  'launchctl',
   // Shells and script interpreters without the -c/stdin analysis that bash, sh, and the
   // other SHELL_WRAPPERS get: any use of them is denied.
   'csh',
@@ -307,7 +312,7 @@ export const GIT_MUTATING_SUBVERBS = new Map([
   ['subtree', new Set(['add', 'merge', 'pull', 'push', 'split'])],
   ['rerere', new Set(['forget', 'clear', 'gc'])],
   ['refs', new Set(['migrate'])],
-  ['lfs', new Set(['push', 'pull', 'checkout', 'migrate', 'prune', 'install', 'uninstall'])],
+  ['lfs', new Set(['push', 'pull', 'checkout', 'migrate', 'prune', 'install', 'uninstall', 'lock', 'unlock'])],
 ]);
 
 export const MUTATING_REMOTE_SUBCOMMANDS = new Set([

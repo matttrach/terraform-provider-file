@@ -801,6 +801,26 @@ test('expandGlobCandidates expands braces and bracket classes into literal candi
   assert.deepStrictEqual(expandGlobCandidates('.gemini/hook[[:alpha:]]/x'), ['.gemini/hook?/x']);
   assert.deepStrictEqual(expandGlobCandidates('.gemini/@(hooks|x)/c'), ['.gemini/hooks/c', '.gemini/x/c']);
   assert.strictEqual(expandGlobCandidates('{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'), null);
+  // Brace ranges expand like minimatch and bash, and a range too long to check is refused
+  assert.deepStrictEqual(expandGlobCandidates('.gemini/hook{r..t}/x'), [
+    '.gemini/hookr/x',
+    '.gemini/hooks/x',
+    '.gemini/hookt/x',
+  ]);
+  assert.strictEqual(expandGlobCandidates('x{1..99999}'), null);
+});
+
+test('braceRange expands letter and number ranges with an optional step', async () => {
+  const { braceRange } = await import('./block-restricted-commands.mjs');
+  assert.deepStrictEqual(braceRange('a..c'), ['a', 'b', 'c']);
+  assert.deepStrictEqual(braceRange('Z..X'), ['Z', 'Y', 'X']);
+  assert.deepStrictEqual(braceRange('1..10..3'), ['1', '4', '7', '10']);
+  assert.deepStrictEqual(braceRange('3..1'), ['3', '2', '1']);
+  assert.deepStrictEqual(braceRange('-1..1..-1'), ['-1', '0', '1']);
+  assert.deepStrictEqual(braceRange('2..2..0'), ['2']);
+  assert.strictEqual(braceRange('a,b'), null);
+  assert.strictEqual(braceRange('a..'), null);
+  assert.strictEqual(braceRange('1..100000').length, 257);
 });
 
 test('importing the hook leaves console and stdout working', async () => {
@@ -914,6 +934,17 @@ test('normalizeShellSource refuses comments and here-documents inside expansions
   ];
   for (const [input, expected] of cases) {
     assert.strictEqual(normalizeShellSource(input), expected, input);
+  }
+});
+
+test('normalizeShellSource refuses locale strings', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
+  for (const input of ['cat $".env"', 'cat .e$""nv', 'echo ${x:-$"a"}', 'cat $$$".env"']) {
+    assert.throws(() => normalizeShellSource(input), /Locale-translated string/, input);
+  }
+  // `$$` is the PID, and `$` before a closing double quote is plain text
+  for (const input of ['echo $$"x"', 'echo "cost: $" b', 'echo \'$"x"\'', 'echo \\$"x"']) {
+    assert.strictEqual(normalizeShellSource(input), input, input);
   }
 });
 
