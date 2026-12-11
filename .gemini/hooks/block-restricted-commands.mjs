@@ -1007,28 +1007,77 @@ function parseStatement(statement, depth = 0) {
 }
 
 /**
+ * Letters whose Unicode case folding is ASCII. macOS APFS and other case-insensitive file
+ * systems fold names this way, so `.gemini/ſettings.json` and `ﬅ` open `settings.json` and
+ * `st`. JS toLowerCase leaves most of them as they are. None is shell syntax, so replacing them
+ * keeps word boundaries.
+ */
+const FILESYSTEM_CASE_FOLDS = {
+  '\u00DF': 'ss',
+  '\u017F': 's',
+  '\u1E9E': 'ss',
+  '\u212A': 'k',
+  '\uFB00': 'ff',
+  '\uFB01': 'fi',
+  '\uFB02': 'fl',
+  '\uFB03': 'ffi',
+  '\uFB04': 'ffl',
+  '\uFB05': 'st',
+  '\uFB06': 'st',
+};
+const FILESYSTEM_CASE_FOLD_PATTERN = new RegExp(`[${Object.keys(FILESYSTEM_CASE_FOLDS).join('')}]`, 'g');
+
+/**
+ * Replaces the letters a case-insensitive file system folds to ASCII, in a string or in every
+ * string inside an array or object, so the checks see the name the file system opens.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+export function foldFilesystemCase(value) {
+  if (typeof value === 'string') {
+    return value.replace(FILESYSTEM_CASE_FOLD_PATTERN, (ch) => FILESYSTEM_CASE_FOLDS[ch]);
+  }
+  if (Array.isArray(value)) {
+    return value.map(foldFilesystemCase);
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, foldFilesystemCase(v)]));
+  }
+  return value;
+}
+
+/**
  * Decodes the body of an ANSI-C quoted string (`$'...'`) the way bash does. bash ends the
- * string at a NUL character, so the rest is dropped.
+ * string at a NUL character, so the rest is dropped. Octal and hex escapes are bytes, so a run
+ * of them is read as UTF-8 (`\305\277` is `ſ`), as bash writes them out in a UTF-8 locale.
  * @param {string} body - The text between `$'` and the closing quote
  * @returns {string}
  */
 function decodeAnsiCString(body) {
   const simple = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
   let out = '';
+  let bytes = [];
+  const flushBytes = () => {
+    if (bytes.length) {
+      out += Buffer.from(bytes).toString('utf-8');
+      bytes = [];
+    }
+  };
   for (let i = 0; i < body.length; i++) {
     let ch = body[i];
     if (ch === '\\' && i + 1 < body.length) {
       const next = body[++i];
       let match;
+      let byte = null;
       if (next in simple) {
         ch = simple[next];
       } else if (next === '\\' || next === "'" || next === '"' || next === '?') {
         ch = next;
       } else if ((match = /^[0-7]{1,3}/.exec(body.slice(i)))) {
-        ch = String.fromCodePoint(parseInt(match[0], 8) & 0xff);
+        byte = parseInt(match[0], 8) & 0xff;
         i += match[0].length - 1;
       } else if (next === 'x' && (match = /^[0-9A-Fa-f]{1,2}/.exec(body.slice(i + 1)))) {
-        ch = String.fromCodePoint(parseInt(match[0], 16));
+        byte = parseInt(match[0], 16);
         i += match[0].length;
       } else if ((next === 'u' || next === 'U') && (match = /^[0-9A-Fa-f]+/.exec(body.slice(i + 1)))) {
         const digits = match[0].slice(0, next === 'u' ? 4 : 8);
@@ -1040,13 +1089,22 @@ function decodeAnsiCString(body) {
       } else {
         ch = `\\${next}`;
       }
+      if (byte !== null) {
+        if (byte === 0) {
+          break;
+        }
+        bytes.push(byte);
+        continue;
+      }
     }
+    flushBytes();
     if (ch === '\0') {
       break;
     }
     out += ch;
   }
-  return out;
+  flushBytes();
+  return foldFilesystemCase(out);
 }
 
 /** Thrown when shell text cannot be normalized safely; the hook then denies the command. */
@@ -2715,6 +2773,7 @@ function isLiteralPathBlacklisted(target, options) {
   if (!target) {
     return false;
   }
+  target = foldFilesystemCase(target);
   // `.agents/` is a symlink farm into `.gemini/`, so check `.agents/x` as `.gemini/x`.
   const canonicalTarget = path.posix.normalize(target).replace(/(?<=^|\/)\.agents\//g, '.gemini/');
   const normalizedTarget = canonicalTarget.endsWith('/') ? canonicalTarget : canonicalTarget + '/';
@@ -3103,7 +3162,9 @@ export function expandGlobCandidates(pattern) {
  * Checks whether a tool call is safe or should be blocked.
  * Fast, 100% deterministic, zero-network evaluation.
  */
-function evaluateRules(tool_name, tool_input) {
+function evaluateRules(tool_name, rawToolInput) {
+  // Check the names a case-insensitive file system opens, not the spelling (`ſ` is `s`)
+  const tool_input = foldFilesystemCase(rawToolInput);
   let cmdStr = '';
   if (tool_name === 'run_shell_command' && tool_input && typeof tool_input.command === 'string') {
     cmdStr = tool_input.command.trim();

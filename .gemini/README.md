@@ -99,6 +99,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 #### Denied
 
 - Agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/` directly. A relative path in a shell command is checked against the tool call's `dir_path`. A shell word is also checked through an option value attached to any letter of a short-option cluster (`-so.env`), the value after each `=` (`make CONFIG=.env`), and the file after each `@` or `<` (`curl -d @.env`, `curl -F f=@.env`).
+- A protected name spelled with a letter that a case-insensitive file system such as macOS APFS folds to ASCII (`.gemini/ſettings.json`, `~/.ßh`, the `ﬁ` and `ﬆ` ligatures), including those letters written as ANSI-C escapes (`$'\305\277'`). The hook folds these letters before it checks anything.
 - `.env` files. Env templates (`.env.example`, `.env.sample`, `.env.template`) are allowed. In a shell command, any word that names `.env` is denied, even a search pattern or `echo` text (`grep -rn '\.env' internal`, `git check-ignore -v .env`, `echo .env >> .gitignore`), because the hook cannot tell a pattern from a file argument. Use `grep_search` to search for the string and `replace` to edit `.gitignore`.
 - The commands listed in `DESTRUCTIVE_BINS` in `.gemini/hooks/constants.mjs`, such as `rm`, `mv`, `chmod`, and `dd`, for any path (`rm -rf node_modules`).
 - Git subcommands that change the repository or its config (`git add`, `git commit`, `git stash`, `git checkout -b`). Use the git skill scripts instead.

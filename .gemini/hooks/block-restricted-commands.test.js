@@ -354,6 +354,17 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
     }
   });
 
+  await t.test('blocks names a case-insensitive file system folds to a protected name', async () => {
+    for (const cmd of vectors.filesystemCaseFoldBlockedCommands) {
+      const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command: cmd } });
+      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected ${JSON.stringify(cmd)} to be denied`);
+    }
+    for (const cmd of vectors.filesystemCaseFoldAllowedCommands) {
+      const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command: cmd } });
+      assert.strictEqual(parseJSON(res.stdout).decision, 'allow', `Expected ${JSON.stringify(cmd)} to be allowed`);
+    }
+  });
+
   await t.test('blocks .env accesses while allowing .envrc without false positives', async () => {
     for (const envPath of vectors.blockedEnvPaths) {
       const readRes = await runHook({
@@ -824,6 +835,43 @@ test('expandGlobCandidates expands braces and bracket classes into literal candi
     '.gemini/hookt/x',
   ]);
   assert.strictEqual(expandGlobCandidates('x{1..99999}'), null);
+});
+
+test('foldFilesystemCase replaces every letter a case-insensitive file system folds to ASCII', async () => {
+  const { foldFilesystemCase } = await import('./block-restricted-commands.mjs');
+  const folds = {
+    '\u00DF': 'ss',
+    '\u017F': 's',
+    '\u1E9E': 'ss',
+    '\u212A': 'k',
+    '\uFB00': 'ff',
+    '\uFB01': 'fi',
+    '\uFB02': 'fl',
+    '\uFB03': 'ffi',
+    '\uFB04': 'ffl',
+    '\uFB05': 'st',
+    '\uFB06': 'st',
+  };
+  for (const [ch, ascii] of Object.entries(folds)) {
+    assert.strictEqual(foldFilesystemCase(`a${ch}b${ch}`), `a${ascii}b${ascii}`, `U+${ch.codePointAt(0).toString(16)}`);
+  }
+  assert.strictEqual(foldFilesystemCase('caf\u00E9 \uFF53 \u0131'), 'caf\u00E9 \uFF53 \u0131');
+  assert.deepStrictEqual(foldFilesystemCase({ a: ['\u017F', { b: '\uFB01' }], n: 1, z: null, t: true }), {
+    a: ['s', { b: 'fi' }],
+    n: 1,
+    z: null,
+    t: true,
+  });
+});
+
+test('normalizeShellSource reads a run of ANSI-C byte escapes as UTF-8', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(normalizeShellSource("echo $'\\305\\277x'"), "echo 'sx'");
+  assert.strictEqual(normalizeShellSource("echo $'\\xc5\\xbf'"), "echo 's'");
+  assert.strictEqual(normalizeShellSource("echo $'caf\\303\\251'"), "echo 'caf\u00E9'");
+  assert.strictEqual(normalizeShellSource("echo $'\\101\\x42C'"), "echo 'ABC'");
+  assert.strictEqual(normalizeShellSource("echo $'a\\101\\0b'"), "echo 'aA'");
+  assert.strictEqual(normalizeShellSource("echo $'\\u017f\\n'"), "echo 's\n'");
 });
 
 test('braceRange expands letter and number ranges with an optional step', async () => {
