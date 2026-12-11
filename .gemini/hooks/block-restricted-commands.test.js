@@ -917,6 +917,36 @@ test('normalizeShellSource refuses comments and here-documents inside expansions
   }
 });
 
+test('normalizeShellSource refuses quotes inside a parameter expansion within double quotes', async () => {
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
+  // Bash nests quotes inside a double-quoted `${…}`, so a flat quote toggle would misread the rest
+  for (const input of [
+    'echo "${x:-"\'"}"; rm -rf important; echo "\'" #"',
+    'echo "${x#\'"\'}"; rm -rf important; echo "\'" #"',
+    'echo "${x:-{a}"\'"}"; rm x',
+    'echo "a${x:-\\\n"}"',
+    'echo "$\\\n{x:-"}"',
+    // A single-quoted `}` does not close the expansion for bash
+    'echo "${x#\'}\'}"',
+  ]) {
+    assert.throws(() => normalizeShellSource(input), /Quote inside a parameter expansion within double quotes/, input);
+  }
+  // Closed expansions, `$$`, an escaped quote, and braces without `$` leave quotes alone
+  for (const input of [
+    'echo "${x}" "${x:-a}" "${arr[0]}" \'"\'',
+    'echo "${x:-{a}}" "b"',
+    'echo "$${x}" "b"',
+    // `$$` is the PID, so the `{` after it is plain text and the quote closes the string
+    'echo "$${x" "b"',
+    'echo "$$$${x" "b"',
+    'echo "${x//\\"/}"',
+    'echo "a{b}c" "d"',
+    'echo "$x{" "\'"',
+  ]) {
+    assert.strictEqual(normalizeShellSource(input), input, input);
+  }
+});
+
 test('normalizeShellSource removes line continuations the way bash does', async () => {
   const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
   const cases = [

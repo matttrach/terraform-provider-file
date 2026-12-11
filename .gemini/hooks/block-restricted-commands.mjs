@@ -1058,7 +1058,8 @@ class UnanalyzableShellError extends Error {}
  *   ANSI-C string or a here-document operator this scan has already passed, so it is refused.
  * Inside a parameter expansion (`${…}`), an arithmetic expansion (`$[…]`), or an extglob group
  * (`@(…)`), bash reads `#` and `<<` as literal text, so a comment or here-document there is
- * refused, as is a newline while a here-document is pending.
+ * refused, as is a newline while a here-document is pending. A quote inside a `${…}` within
+ * double quotes is refused too, because bash nests quotes there.
  * Text that ends inside a quote cannot be analysed either. The output is a fixed point: it
  * normalizes to itself.
  * @param {string} src - Shell text
@@ -1082,6 +1083,10 @@ export function normalizeShellSource(src, heredocBodies) {
   // `<<` as plain text inside them, so a comment or here-document there is refused rather than
   // removed, which would hide the text after it from every check.
   const groups = [];
+  // Open `${…}` braces inside the current double-quoted string. Bash nests quotes there
+  // (`"${x:-"'"}"` is one string), which the flat quote toggles here and in every later scanner
+  // cannot follow, so a quote inside one is refused.
+  let quotedBraces = 0;
 
   for (let i = 0; i < src.length; i++) {
     const char = src[i];
@@ -1101,7 +1106,16 @@ export function normalizeShellSource(src, heredocBodies) {
         i++;
         continue;
       }
+      if (quotedBraces > 0 && (char === '"' || char === "'")) {
+        throw new UnanalyzableShellError('Quote inside a parameter expansion within double quotes');
+      }
       out += char;
+      if (char === '{' && (quotedBraces > 0 || dollarRun % 2 === 1)) {
+        quotedBraces++;
+      } else if (char === '}' && quotedBraces > 0) {
+        quotedBraces--;
+      }
+      dollarRun = char === '$' ? dollarRun + 1 : 0;
       if (char === '\\') {
         escape = true;
       } else if (char === '"') {

@@ -1915,7 +1915,12 @@
     "[[ a == @(b|#c) ]]; rm -rf important",
     "echo ${x/#/ #}; rm -rf important",
     "echo ${x:-{ #}}; rm -rf important",
-    "shopt -s extglob\necho @\\\n(a|#b); rm -rf important"
+    "shopt -s extglob\necho @\\\n(a|#b); rm -rf important",
+    "echo \"${x:-\"'\"}\"; rm -rf important; echo \"'\" #\"",
+    "echo \"${x#'\"'}\"; rm -rf important; echo \"'\" #\"",
+    "echo \"${x:-\"'\"}\"; git push --force origin main; echo \"'\" #\"",
+    "echo \"${x#'\"'}\"; cat .env; echo \"'\" #\"",
+    "echo \"${x:-\"'\"}\"; node .gemini/orchestrator/gemini-dir-update.js; echo \"'\" #\""
   ],
   "shellCommentAllowedCommands": [
     "# we're on main\ngit status",
@@ -1950,7 +1955,9 @@
     "echo ${arr[0]} # note",
     "echo ${x##*/} # base",
     "[[ $x == +([0-9]) ]] # digits",
-    "echo $[1+2] # sum"
+    "echo $[1+2] # sum",
+    "echo \"${x:-a}\" \"${arr[0]}\" '\"' # note",
+    "echo \"${HOME}/go\" \"a{b}\" # home"
   ],
   "outputRedirectBlockedCommands": [
     "echo 'rm -rf x' | bash 2>&1",
