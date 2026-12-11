@@ -398,6 +398,29 @@ function isUnsafeGitConfigPair(pair) {
   return !(GIT_PAGER_CONFIG_KEY.test(key) && SAFE_PAGER_VALUE.test(value));
 }
 
+/**
+ * Finds the command a development environment wrapper runs: the words after `-c`/`--command`
+ * of `nix develop` or `nix shell`, the words after the directory of `direnv exec DIR`, or the
+ * shell string after `--run`/`--command` of `nix-shell`.
+ * @param {string} baseName - Command name
+ * @param {string[]} args - Its arguments
+ * @returns {{commandAt: number} | {stringAt: number} | null} Index into args, or null
+ */
+export function devEnvCommand(baseName, args) {
+  if (baseName === 'nix') {
+    const i = args.findIndex((a) => a === '-c' || a === '--command');
+    return i !== -1 && i + 1 < args.length ? { commandAt: i + 1 } : null;
+  }
+  if (baseName === 'direnv') {
+    return args[0] === 'exec' && args.length > 2 ? { commandAt: 2 } : null;
+  }
+  if (baseName === 'nix-shell') {
+    const i = args.findIndex((a) => a === '--run' || a === '--command');
+    return i !== -1 && i + 1 < args.length ? { stringAt: i + 1 } : null;
+  }
+  return null;
+}
+
 /** Shells that run a -c string, a script operand, or else commands read from stdin. */
 const SHELL_BASE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'fish', 'ksh']);
 
@@ -1462,6 +1485,21 @@ function extractExecutables(rawTokens, depth = 0) {
       return executables;
     }
 
+    // Development environment wrappers run a command given in their arguments: the command
+    // words are analysed as the next executable, and a `nix-shell --run` string as statements.
+    const devEnv = devEnvCommand(baseName, tokens.slice(idx + 1));
+    if (devEnv) {
+      executables.push({ executable: token, baseName, args: tokens.slice(idx + 1) });
+      if (devEnv.stringAt !== undefined) {
+        for (const stmt of splitStatements(tokens[idx + 1 + devEnv.stringAt])) {
+          executables.push(...parseStatement(stmt, depth + 1));
+        }
+        return executables;
+      }
+      idx += 1 + devEnv.commandAt;
+      continue;
+    }
+
     // If it's a wrapper like sudo, env, command, exec, bash -c, etc.
     if (SHELL_WRAPPERS.has(baseName)) {
       executables.push({
@@ -1527,8 +1565,8 @@ function extractExecutables(rawTokens, depth = 0) {
         const isSuCommand = baseName === 'su' && (flag === '--command' || flag.startsWith('--command='));
         const isNonShellEval =
           isNonShellInterpreter &&
-          (flag.startsWith('-c') ||
-            flag.startsWith('-e') ||
+          // python's -c comes from NON_SHELL_EVAL_OPTIONS; node, ruby and perl use -c for a syntax check.
+          (flag.startsWith('-e') ||
             flag.startsWith('--eval') ||
             flag.startsWith('--print') ||
             flag.startsWith('-p') ||

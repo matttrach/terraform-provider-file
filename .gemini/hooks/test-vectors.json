@@ -132,7 +132,7 @@
     "python -c 'import os; os.system(\"rm -rf ./tmp\")'",
     "python2 -c 'import os; os.system(\"rm -rf ./tmp\")'",
     "python3 -c 'import os; os.system(\"rm -rf ./tmp\")'",
-    "ruby -c 'system(\"git commit -m fix\")'",
+    "ruby -e 'system(\"git commit -m fix\")'",
     "perl -e 'system(\"mv old new\")'",
     "echo 'rm -rf x' | bash",
     "echo 'rm -rf x' | sh -s",
@@ -209,7 +209,13 @@
     "watch 'echo hi; rm -rf x'",
     "watch 'echo hi' '&&' rm -rf x",
     "xargs 'echo hi; rm -rf x'",
-    "su root"
+    "su root",
+    "nix develop -c rm -rf internal",
+    "nix develop --command git push",
+    "nix shell nixpkgs#hello -c rm x",
+    "direnv exec . git push",
+    "nix-shell -p hello --run \"rm -rf x\"",
+    "nix develop -c cat .env"
   ],
   "wrappedAllowedCommands": [
     "watch ls -la",
@@ -220,7 +226,11 @@
     "screen -ls",
     "tmux list-sessions",
     "su root -c \"ls\"",
-    "watch 'git status; git log -1'"
+    "watch 'git status; git log -1'",
+    "nix develop -c go test ./...",
+    "direnv exec . go build ./...",
+    "nix-shell -p go --run \"go test ./...\"",
+    "nix flake check"
   ],
   "xargsBlockedCommands": [
     "xargs -I {} rm -rf {}",
@@ -1467,7 +1477,8 @@
     "echo x | perl -mstrict",
     "perl -0777ne 'system(\"rm -rf x\")' file",
     "ruby -wle 'system(\"rm -rf x\")'",
-    "node -pe 'require(\"fs\").rmSync(\"x\")'"
+    "node -pe 'require(\"fs\").rmSync(\"x\")'",
+    "python3 -cprint(1)"
   ],
   "interpreterOptionAllowedCommands": [
     "ruby -Itest test/foo_test.rb",
@@ -1479,7 +1490,9 @@
     "node -rdotenv/config app.js",
     "node -v",
     "perl -v",
-    "python3 -V"
+    "python3 -V",
+    "node -c foo.js",
+    "ruby -c foo.rb"
   ],
   "shellCommandStringBlockedCommands": [
     "bash -ce 'rm -rf x'",

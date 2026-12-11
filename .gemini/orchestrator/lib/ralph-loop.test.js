@@ -2046,12 +2046,13 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     let implementerTurns = null;
     let stageCalled = false;
     let reviewIteration = 0;
-    let pendingImplementerChange = false;
+    // Each implementer attempt changes the repository once, which changes the captured hash.
+    let implementerRuns = 0;
 
     const mockCapture = async () => ({
       diff: 'staged diff',
       status: 'M main.go',
-      diffHash: 'diff-hash',
+      diffHash: `diff-hash-${implementerRuns}`,
       plan: '## Review Plan',
       changedFiles: ['main.go'],
       modifiedFilesContext: '<file path="main.go">content</file>',
@@ -2063,12 +2064,6 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
       captureState: mockCapture,
       stageFn: async () => {
         stageCalled = true;
-      },
-      // Each implementer attempt "changes" the repository once; other checks see no change.
-      detectChange: () => {
-        const hasChanged = pendingImplementerChange;
-        pendingImplementerChange = false;
-        return { hasChanged };
       },
       sessionRunner: async ({ requestedModel, isolate, maxTurnsOverride, initialPrompt }) => {
         if (isolate === true) {
@@ -2099,7 +2094,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
         }
         if (initialPrompt.includes('remaining suggestion(s) to implement')) {
           implementerTurns = maxTurnsOverride;
-          pendingImplementerChange = true;
+          implementerRuns++;
           const match = initialPrompt.match(/ID #(\d+)/i) || initialPrompt.match(/suggestion.*?(\d+)/i);
           const id = match ? match[1] : '1';
           return `<completed_suggestion id="${id}">COMPLETE</completed_suggestion>`;
@@ -3311,6 +3306,28 @@ Validate nil pointer before lookup.
       assert.strictEqual(result.success, false);
     },
   );
+
+  await t.test('runImplementationRalphLoop does not accept a claim backed only by a revert', async () => {
+    // Attempt 1 edits the tree and fails validation; attempt 2 reverts that edit and claims the
+    // suggestion. The tree changed during attempt 2 but matches the accepted state again.
+    let tree = 'h0';
+    let call = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Fix leak' }],
+      maxIterations: 2,
+      captureState: async () => ({ diff: tree, status: 'M main.go', diffHash: tree, plan: '' }),
+      stageFn: async () => {},
+      sessionRunner: async () => {
+        tree = ++call === 1 ? 'h1' : 'h0';
+        return '<completed_suggestion id="1">Fixed</completed_suggestion>';
+      },
+      validator: async () => ({ success: call > 1, stdout: '', stderr: 'red' }),
+      logger: () => {},
+    });
+    assert.ok(call >= 2);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(result.success, false);
+  });
 
   await t.test('runImplementationRalphLoop does not reuse an accepted change for a later claim', async () => {
     const hashes = ['h0', 'h1', 'h1', 'h1'];

@@ -2165,7 +2165,9 @@ export async function runImplementationRalphLoop(options = {}) {
     const changeResult = detectFn(attemptStateBefore, stateAfter);
     const stateChanged = typeof changeResult === 'boolean' ? changeResult : Boolean(changeResult?.hasChanged);
     // Evidence for a claim is a code change since the last accepted suggestion; plan edits alone do not count.
-    const changedSinceAccepted = hasCodeChange(changeResult) || hasCodeChange(detectFn(acceptedBaseline, stateAfter));
+    // A change within this attempt alone is not enough: reverting an earlier failed attempt back to the
+    // accepted state changes the tree but implements nothing.
+    const changedSinceAccepted = hasCodeChange(detectFn(acceptedBaseline, stateAfter));
 
     // Deterministic Backpressure: validate after each suggestion
     let validationResult = sessionError
