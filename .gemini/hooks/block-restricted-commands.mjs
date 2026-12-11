@@ -3563,20 +3563,22 @@ function mapPathFields(tool_name, toolInput, transform) {
  * opening it: a relative path that does not exist under the working directory, as written or
  * without an `@` prefix. The CLI then edits the one file whose path ends with it
  * (`settings.json` can be `.gemini/settings.json`), which the path rules cannot see.
+ * The CLI decides a path is relative before it removes NUL characters, so `\0/settings.json` is
+ * searched for too; it then joins the cleaned path onto the working directory to test it.
  * @param {unknown} filePath - The edit tool's file_path, as sent
  * @param {string} cwd - The session's working directory
  * @returns {boolean}
  */
 export function editPathIsSearched(filePath, cwd) {
-  if (typeof filePath !== 'string') {
+  if (typeof filePath !== 'string' || path.isAbsolute(filePath)) {
     return false;
   }
   const clean = filePath.replace(/\0/g, '');
-  if (!clean || path.isAbsolute(clean)) {
+  if (!clean) {
     return false;
   }
   const stripped = stripAtPrefix(clean);
-  return ![clean, stripped].some((p) => p !== null && p !== '' && fs.existsSync(path.resolve(cwd, p)));
+  return ![clean, stripped].some((p) => p !== null && p !== '' && fs.existsSync(path.join(cwd, p)));
 }
 
 /**

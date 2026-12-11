@@ -45,6 +45,8 @@ plans/*
 plans/current.md
 *.pdf
 agent-scripts/*.log
+# Older orchestrator versions wrote their logs here; they now go to .gemini/tmp
+.gemini/orchestrator/*.log
 PR_DESCRIPTION.md
 REVIEW_FINDINGS.md
 .gemini/tmp

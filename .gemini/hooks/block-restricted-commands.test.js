@@ -923,6 +923,11 @@ test('editPathIsSearched is true for a relative path the edit tool would search 
   assert.strictEqual(editPathIsSearched('.gitignore', repoRoot), false);
   assert.strictEqual(editPathIsSearched('@.gitignore', repoRoot), false);
   assert.strictEqual(editPathIsSearched('.git\0ignore', repoRoot), false);
+  // The CLI tests for an absolute path before it removes NUL characters
+  assert.strictEqual(editPathIsSearched('\0/settings.json', repoRoot), true);
+  assert.strictEqual(editPathIsSearched('\0/hooks/constants.mjs', repoRoot), true);
+  assert.strictEqual(editPathIsSearched('\0/go.mod', repoRoot), false);
+  assert.strictEqual(editPathIsSearched(path.join(repoRoot, 'go.mod'), repoRoot), false);
   assert.strictEqual(editPathIsSearched('.gemini/README.md', repoRoot), false);
   assert.strictEqual(editPathIsSearched(path.join(repoRoot, 'missing-file.go'), repoRoot), false);
   assert.strictEqual(editPathIsSearched('constants.mjs', path.join(repoRoot, '.gemini', 'hooks')), false);

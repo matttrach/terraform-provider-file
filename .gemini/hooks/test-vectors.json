@@ -843,6 +843,14 @@
     { "tool_name": "replace", "tool_input": { "file_path": "constants.mjs", "old_string": "a", "new_string": "b" } },
     {
       "tool_name": "replace",
+      "tool_input": { "file_path": "\u0000/settings.json", "old_string": "a", "new_string": "b" }
+    },
+    {
+      "tool_name": "replace",
+      "tool_input": { "file_path": "\u0000/hooks/constants.mjs", "old_string": "a", "new_string": "b" }
+    },
+    {
+      "tool_name": "replace",
       "tool_input": { "file_path": "hooks/constants.mjs", "old_string": "a", "new_string": "b" }
     },
     {
@@ -1406,6 +1414,7 @@
     }
   ],
   "allowedFileToolPayloads": [
+    { "tool_name": "replace", "tool_input": { "file_path": "\u0000/go.mod", "old_string": "a", "new_string": "b" } },
     { "tool_name": "read_file", "tool_input": { "file_path": "README%2Emd" } },
     { "tool_name": "glob", "tool_input": { "pattern": "**/100%.go" } },
     { "tool_name": "grep_search", "tool_input": { "pattern": "%2Eenv", "dir_path": "internal" } },
