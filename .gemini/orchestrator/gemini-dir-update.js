@@ -762,7 +762,11 @@ export async function pruneTypeConflicts(
     throw new Error(
       `Cannot replace target .gemini entries whose type changed (file <-> directory) because they hold files ` +
         `or directories not installed by a previous sync (not in ${PLATFORM_MANIFEST}): ${details}. ` +
-        `Paths are relative to ${targetGemini}. Move or remove them by hand, then rerun the update.`,
+        `Paths are relative to ${targetGemini}. ` +
+        (managed
+          ? ''
+          : `No ${PLATFORM_MANIFEST} from a previous sync was found, so no file there can be proven to be a platform file. `) +
+        'Move or remove them by hand, then rerun the update.',
     );
   }
 

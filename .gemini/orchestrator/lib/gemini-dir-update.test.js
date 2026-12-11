@@ -806,6 +806,21 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(await pathExists(path.join(targetGemini, 'notes', 'nested')), true);
     assert.strictEqual(await pathExists(path.join(targetGemini, 'old')), true);
 
+    // Without a manifest the error says why nothing can be proven owned and how to recover
+    await assert.rejects(pruneTypeConflicts(sourceGemini, targetGemini, { log: () => {}, managed: null }), (err) => {
+      assert.match(err.message, /notes \(notes\/ /);
+      assert.match(err.message, new RegExp(`No \\${PLATFORM_MANIFEST} from a previous sync was found`));
+      assert.match(err.message, /Move or remove them by hand, then rerun the update\./);
+      return true;
+    });
+    await assert.rejects(
+      pruneTypeConflicts(sourceGemini, targetGemini, { log: () => {}, managed: new Set() }),
+      (err) => {
+        assert.doesNotMatch(err.message, /from a previous sync was found/);
+        return true;
+      },
+    );
+
     // An empty directory a previous sync installed into (its files since deleted) is replaced.
     const removed = await pruneTypeConflicts(sourceGemini, targetGemini, {
       log: () => {},

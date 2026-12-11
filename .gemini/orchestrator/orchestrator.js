@@ -1521,7 +1521,8 @@ ${activePlanContent}
     console.log('======================================');
     console.log(diffText);
     console.log('======================================\n');
-    console.log(`🔐 Cryptographic Diff Hash (SHA-256): ${initialDiffHash}\n`);
+    // Untracked-file fingerprints in the diff use a per-run key, so the hash is comparable only within this run
+    console.log(`🔐 Session Diff Hash (SHA-256, this run only): ${initialDiffHash}\n`);
 
     const workingTreePaths = await getWorkingTreePaths(repoRoot);
     const diffFiles = await getDiffFiles(repoRoot);
