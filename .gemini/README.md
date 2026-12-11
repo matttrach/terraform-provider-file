@@ -92,7 +92,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 ## 5. Execution Reference
 
-> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the npm script wrappers `npm run update`, `npm run setup`, and `npm test`, and `./gemini-dir-update.js`) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook enforces part of this policy (see [What the block-restricted-commands hook covers](#what-the-block-restricted-commands-hook-covers)). It is a guard against mistakes, not a sandbox. Agents should ask the developer to run these commands rather than try to get around the hook.
+> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the npm script wrappers `npm run update`, `npm run setup`, and `npm test`, and `./gemini-dir-update.js`) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook enforces part of this policy (see [What the block-restricted-commands hook covers](#what-the-block-restricted-commands-hook-covers)). It is a guard against mistakes, not a sandbox. Agents should ask the developer to run these commands rather than try to get around the hook. The hook is a Gemini CLI `BeforeTool` hook configured in `.gemini/settings.json`. Other agent hosts that use the `.agents/` mirror, such as Antigravity (`agy`), do not run it.
 
 ### What the block-restricted-commands hook covers
 
@@ -103,6 +103,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 - The commands listed in `DESTRUCTIVE_BINS` in `.gemini/hooks/constants.mjs`, such as `rm`, `mv`, `chmod`, and `dd`, for any path (`rm -rf node_modules`).
 - Git subcommands that change the repository or its config (`git add`, `git commit`, `git stash`, `git checkout -b`). Use the git skill scripts instead.
 - Command substitution and process substitution (`echo $(git rev-parse HEAD)`, `` echo `date` ``, `diff <(ls a) <(ls b)`).
+- Shell syntax the hook does not split into commands: unquoted brace expansion (`mkdir -p a/{b,c}`, `for i in {1..3}`), arithmetic (`$((2*3))`, `((x++))`), `case`, `function`, `coproc`, and function definitions (`f() { ls; }`). Quote the braces, list the words, or run separate commands.
 - A path argument under the system directories in `BLACKLIST_PATHS` (`/etc/`, `/private/`, `/var/`, `/usr/`), even for a read (`cat /etc/hosts`, `ls /usr/local/bin`). Assigned values such as `PATH=/usr/local/bin:$PATH` are allowed.
 - The global git config (`~/.gitconfig`, `~/.config/git/config`), assignments of `GIT_ALLOW_PROTOCOL`, `GIT_DIR`, `GIT_COMMON_DIR`, `XDG_CONFIG_HOME`, and `GH_CONFIG_DIR`, and `git --git-dir`, which let a later read-only git command run code.
 - Reads of the credential files of common tools (git, gh, AWS, Terraform including the home-directory `~/.terraformrc`, Docker, kubectl, gcloud, npm, pip, GnuPG), the Gemini CLI token files (`oauth_creds.json`, `gemini-credentials.json`, `mcp-oauth-tokens.json`, `a2a-oauth-tokens.json`), `gh auth token`, and keychain reads that print a secret (`security find-generic-password -w`).

@@ -97,6 +97,10 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
       const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command: cmd } });
       assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected "${cmd}" to be denied`);
     }
+    for (const cmd of vectors.documentedAllowedCommands) {
+      const res = await runHook({ tool_name: 'run_shell_command', tool_input: { command: cmd } });
+      assert.strictEqual(parseJSON(res.stdout).decision, 'allow', `Expected "${cmd}" to be allowed`);
+    }
   });
 
   await t.test('blocks state-mutating git commands (commit, push, reset, checkout, rebase)', async () => {
