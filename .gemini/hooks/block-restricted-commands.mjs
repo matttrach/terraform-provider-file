@@ -2743,15 +2743,20 @@ export function diffHeaderPaths(text) {
 
 /** A `${name<op>word}` expansion whose word is used when the variable is unset, empty, or set. */
 const PARAMETER_EXPANSION_WITH_WORD = /\$\{(?:[A-Za-z_]\w*|\d+):?[-=+?]([^{}]*)\}/g;
-/** A plain `${name}` or `$name` expansion. */
-const PLAIN_PARAMETER_EXPANSION = /\$\{(?:[A-Za-z_]\w*|\d+)\}|\$(?:[A-Za-z_]\w*|\d)/g;
+/**
+ * Any other `${...}` expansion (`${x}`, `${x[@]}`, `${x:0:0}`, `${@}`), a `$name`, and a special
+ * parameter (`$1`, `$@`, `$*`, `$!`), each of which may be empty.
+ */
+const PLAIN_PARAMETER_EXPANSION = /\$\{[^{}]*\}|\$(?:[A-Za-z_]\w*|[0-9@*#?$!-])/g;
 
 /**
  * Returns the words a parameter expansion in `word` may become, for the path rules: with
  * each `${x:-word}`/`${x-word}`/`${x:=word}`/`${x:+word}` replaced by its word, and with
  * every expansion removed, and each of those split at whitespace. A variable the hook cannot
  * see may be unset or empty, so `cat ${x:-.env}` reads `.env` and `cat .e${x}nv` may read it too.
- * @param {string} word - A word of the command, quotes already removed
+ * Quotes and backslash escapes are removed after the expansions, so `.e$x""nv` and `.e$x\nv`
+ * also become `.env`.
+ * @param {string} word - A word of the command, quotes still in place
  * @returns {string[]} The candidates, empty when the word has no expansion
  */
 export function parameterExpansionCandidates(word) {
@@ -2764,7 +2769,7 @@ export function parameterExpansionCandidates(word) {
       previous = current;
       current = current.replace(PARAMETER_EXPANSION_WITH_WORD, (_, value) => (useWord ? value : ''));
     }
-    return current.replace(PLAIN_PARAMETER_EXPANSION, '').replace(/["']/g, '');
+    return current.replace(PLAIN_PARAMETER_EXPANSION, '').replace(/\\(.)/g, '$1').replace(/["']/g, '');
   };
   // An unquoted expansion is split into words, so `${x:-"a .env"}` also names `.env`.
   const expanded = [expand(true), expand(false)];
@@ -3427,7 +3432,7 @@ function evaluateRules(tool_name, rawToolInput) {
       ...[...cmdStr.matchAll(PARAMETER_EXPANSION_WITH_WORD)].map((match) => match[0]),
     ];
     for (const word of expansionWords) {
-      const candidates = parameterExpansionCandidates(word.replace(/["']/g, '')).map((candidate) =>
+      const candidates = parameterExpansionCandidates(word).map((candidate) =>
         path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase()),
       );
       if (candidates.flatMap((candidate) => [candidate, ...inShellDir(candidate)]).some(isPathBlacklisted)) {

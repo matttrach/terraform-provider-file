@@ -1579,6 +1579,18 @@ test('parameterExpansionCandidates returns the words a parameter expansion may b
     ['${dir}/go.mod', ['/go.mod']],
     ['plain.txt', []],
     ['${HOME}', []],
+    ['.e$@nv', ['.env']],
+    ['.e$*nv', ['.env']],
+    ['.e$!nv', ['.env']],
+    ['.e$#nv', ['.env']],
+    ['.e$-nv', ['.env']],
+    ['.e${@}nv', ['.env']],
+    ['.e${x[@]}nv', ['.env']],
+    ['.e${x:0:0}nv', ['.env']],
+    ['.e$x""nv', ['.env']],
+    ["h$x''ooks", ['hooks']],
+    ['.e$x\\nv', ['.env']],
+    ['"$f"', []],
   ];
   for (const [word, expected] of cases) {
     assert.deepStrictEqual(parameterExpansionCandidates(word), expected, word);

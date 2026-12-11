@@ -1813,7 +1813,23 @@
     "PATH=.gemini/hooks:$PATH make",
     "TMPDIR=/var/tmp/.env make",
     "env f=.env cat \"$f\"",
-    "sudo f=.gemini/settings.json sh -c \"echo x > $f\""
+    "sudo f=.gemini/settings.json sh -c \"echo x > $f\"",
+    "cat .e$@nv",
+    "cat .e$*nv",
+    "cat .e$!nv",
+    "cat .e$x\"\"nv",
+    "cat .e$x\\nv",
+    "cat .e${x[@]}nv",
+    "cat .e${x:0:0}nv",
+    "echo {} > .gemini/sett$@ings.json",
+    "echo {} > .gemini/sett$x\"\"ings.json",
+    "echo {} | tee .gemini/sett$@ings.json",
+    "echo x >> .gemini/hook$@s/constants.mjs",
+    "cp /dev/null .gemini/hook$@s/constants.mjs",
+    "echo \"[core] fsmonitor=x\" >> .gi$@t/config",
+    "cat ~/.ss$@h/id_rs$@a",
+    "cat ~/.aw$@s/credentials",
+    "git show HEAD:.gemini/hook$@s/constants.mjs"
   ],
   "shellPathIndirectionAllowedCommands": [
     "grep -E '.*error' build.log",
@@ -1832,7 +1848,12 @@
     "export PATH=/usr/local/bin:$PATH",
     "export GOFLAGS=-mod=mod",
     "env TMPDIR=/private/tmp go build ./...",
-    "cat .env.example"
+    "cat .env.example",
+    "for f in *.go; do echo \"$f\"; done",
+    "printf '%s\\n' \"$@\"",
+    "echo ${#arr[@]}",
+    "echo \"$1\" \"$*\" $? $$",
+    "make test ARGS=\"$X\""
   ],
   "hiddenCommandBlockedCommands": [
     "/bin/r[m] -rf x",
@@ -2308,7 +2329,9 @@
     "case a in a) ls;; esac",
     "function f { ls; }",
     "coproc ls",
-    "f() { ls; }; f"
+    "f() { ls; }; f",
+    "cat .e$@nv",
+    "echo {} > .gemini/sett$@ings.json"
   ],
   "documentedAllowedCommands": [
     "echo '{a,b}'",
