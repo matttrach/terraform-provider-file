@@ -2322,7 +2322,7 @@ test('github-ci skill - view_run', async (t) => {
     assert.match(text, /last 2 of 5 lines/);
     assert.match(text, / {5}4 {2}d\n {5}5 {2}e/);
     assert.match(text, /Output capped at 2 lines per job/);
-    // The logs are downloaded outside the repository, where only search_logs.js can read them
+    // The hint points at search_logs.js, the skill's own reader for the downloaded log directory
     assert.match(text, /search_logs\.js <dir> <pattern>/);
     assert.doesNotMatch(text, /grep\.js|read-lines\.js/);
     assert.match(text, /download_logs\.js/);

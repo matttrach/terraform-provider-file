@@ -1120,6 +1120,65 @@ test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single
   }
 });
 
+test('hasUnanalyzableExpansion finds extglob patterns outside quotes', async () => {
+  const { hasUnanalyzableExpansion } = await import('./block-restricted-commands.mjs');
+  for (const text of ['/bin/@(rm) -rf x', 'ls !(x)', 'ls +(a)', 'ls ?(a)', 'ls *(a)']) {
+    assert.strictEqual(hasUnanalyzableExpansion(text), true, text);
+  }
+  for (const text of ['echo "@(rm)"', "echo '!(x)'", 'echo (a)', 'if ! (true); then x; fi']) {
+    assert.strictEqual(hasUnanalyzableExpansion(text), false, text);
+  }
+});
+
+test('hasUnanalyzableExpansion allows extglob operators only inside a [[ ]] test in command position', async () => {
+  const { hasUnanalyzableExpansion, isCommandPosition } = await import('./block-restricted-commands.mjs');
+  for (const text of [
+    '[[ $x == +([0-9]) ]]',
+    'if [[ $x == @(a|b) ]]; then y; fi',
+    '! [[ $x == ?(a) ]]',
+    'a; [[ $x == *(b) ]]',
+  ]) {
+    assert.strictEqual(hasUnanalyzableExpansion(text), false, text);
+  }
+  for (const text of [
+    'cat [[ .gemini/@(hooks)/x',
+    '[[ x ]]; /bin/@(rm) -rf x',
+    '[[ a ]] && /bin/@(rm) x',
+    'echo [[ x\n/bin/@(rm) x',
+    'xif [[ @(a) ]]',
+    // A test cut short by a separator ends there, even without its ]]
+    '[[ a; /bin/@(rm) x',
+    '[[ a ]] > .gemini/@(settings).json',
+  ]) {
+    assert.strictEqual(hasUnanalyzableExpansion(text), true, text);
+  }
+  assert.strictEqual(isCommandPosition('[[', 0), true);
+  assert.strictEqual(isCommandPosition('a |  [[', 5), true);
+  assert.strictEqual(isCommandPosition('while [[', 6), true);
+  assert.strictEqual(isCommandPosition('echo [[', 5), false);
+  assert.strictEqual(isCommandPosition('xdo [[', 4), false);
+  assert.strictEqual(isCommandPosition('a.do [[', 5), false);
+});
+
+test('isBraceExpansion reads quoted and escaped characters as part of the brace word', async () => {
+  const { isBraceExpansion } = await import('./block-restricted-commands.mjs');
+  for (const text of [
+    "{rm,-rf,' ',x}",
+    '{rm,-rf,\\ ,x}',
+    "{rm,-rf,';',x}",
+    '{a,"b c"}',
+    '{a,${x}}',
+    '{1..3}',
+    '{a,"}"}',
+    '{a,"b\\"c"}',
+  ]) {
+    assert.strictEqual(isBraceExpansion(text, 0), true, text);
+  }
+  for (const text of ['{u}', '{}', '{ ls; }', "{a',b'}", '{a\\,b}', '{a, b}', '{a,b', '{${x:-a,b}}', '{a"b,c"}']) {
+    assert.strictEqual(isBraceExpansion(text, 0), false, text);
+  }
+});
+
 test('globTargetsProtectedPath matches globs that name a protected path', async () => {
   const { globTargetsProtectedPath } = await import('./block-restricted-commands.mjs');
   for (const pattern of [

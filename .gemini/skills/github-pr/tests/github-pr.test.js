@@ -598,7 +598,13 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       },
       rest: { pulls: { list: async () => ({ data: [] }) } },
     };
-    await assert.rejects(getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), /Bad credentials/);
+    await assert.rejects(getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), (err) => {
+      // The lookup is named in the message, and the API status and error are kept
+      assert.match(err.message, /^Could not look up the PR for branch '.*': Bad credentials$/);
+      assert.strictEqual(err.status, 401);
+      assert.strictEqual(err.cause.message, 'Bad credentials');
+      return true;
+    });
   });
 
   await t.test('does not use the gh fallback when the API reports several matching PRs', async () => {
@@ -3678,6 +3684,25 @@ test('github-pr skill - audit fixes (strict parsing, URL repo checks, GraphQL fa
       },
     };
     await assert.rejects(() => findPR({ octokit, owner: 'o', repo: 'r', target: '--json' }), /Invalid PR target/);
+  });
+
+  await t.test('findPR says no single PR was found when several open PRs use the current branch', async (tc) => {
+    mockMethod(tc, console, 'error', () => {});
+    mockMethod(tc, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/shared\n' };
+      }
+      return { stdout: '' };
+    });
+    const twoPrs = [
+      { number: 1, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+      { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+    ];
+    const octokit = { paginate: async () => twoPrs, rest: { pulls: { list: async () => ({ data: [] }) } } };
+    await assert.rejects(
+      () => findPR({ octokit, owner: 'o', repo: 'r' }),
+      /no single open PR found for the current branch; pass a PR number, URL, or branch\.$/,
+    );
   });
 
   await t.test('readComments rejects a string PR URL from another repository', async () => {

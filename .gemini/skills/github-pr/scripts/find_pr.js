@@ -96,7 +96,9 @@ export async function findPR({ octokit, owner, repo, target }) {
   } else {
     pullNumber = await getCurrentPRNumber(octokit, { owner, repo });
     if (!pullNumber) {
-      throw new Error('No pull request target specified and no PR found for current branch.');
+      throw new Error(
+        'No pull request target specified and no single open PR found for the current branch; pass a PR number, URL, or branch.',
+      );
     }
   }
 

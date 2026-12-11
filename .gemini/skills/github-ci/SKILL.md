@@ -120,7 +120,7 @@ If `run_id_or_branch` is omitted or `current`, it automatically targets the most
 
 ### 5. Download Job and Step Logs
 
-For in-depth analysis when full log dumps are required, download and extract all job and step logs into a fresh temporary directory (`.gemini/tmp/ci-logs-<run_id>-XXXXXX` in the repository, printed on completion):
+For in-depth analysis when full log dumps are required, download and extract all job and step logs into a fresh temporary directory (`tmp/ci-logs-<run_id>-XXXXXX` in the `.gemini` directory that holds the skill, which is the repository's gitignored `.gemini/tmp/` for a repository install; the path is printed on completion):
 
 ```bash
 node ./scripts/download_logs.js [run_id] [--failed-only]

@@ -935,18 +935,94 @@ function extractFlockExecutables(args, depth) {
   return [];
 }
 
+/** Keywords after which a word is in command position. */
+const COMMAND_POSITION_KEYWORDS = new Set(['if', 'elif', 'while', 'until', 'then', 'do', 'else']);
+
+/**
+ * Reports whether the word at `index` is in command position: at the start, after a
+ * separator (`;`, `&`, `|`, `(`, `{`, newline, `!`), or after a keyword such as `if`. Scans
+ * back over whitespace and one word only, so it stays linear.
+ * @param {string} text
+ * @param {number} index
+ * @returns {boolean}
+ */
+export function isCommandPosition(text, index) {
+  let end = index;
+  while (end > 0 && /[ \t]/.test(text[end - 1])) {
+    end--;
+  }
+  if (end === 0 || /[;&|({\n!]/.test(text[end - 1])) {
+    return true;
+  }
+  let start = end;
+  while (start > 0 && /[a-z]/.test(text[start - 1])) {
+    start--;
+  }
+  return (start === 0 || /\s/.test(text[start - 1])) && COMMAND_POSITION_KEYWORDS.has(text.slice(start, end));
+}
+
+/**
+ * Reports whether the unquoted `{` at `start` opens a brace expansion: a matching `}` in the
+ * same word with an unquoted `,` or `..` before it. Quoted text and backslash-escaped
+ * characters belong to the word, as in bash, so `{rm,-rf,' ',x}` and `{rm,-rf,\\ ,x}` are
+ * expansions even though they contain a space. A nested `${...}` is skipped.
+ * @param {string} text
+ * @param {number} start - Index of the `{`
+ * @returns {boolean}
+ */
+export function isBraceExpansion(text, start) {
+  let quote = '';
+  let separator = false;
+  for (let end = start + 1; end < text.length; end++) {
+    const char = text[end];
+    if (quote) {
+      if (char === quote) {
+        quote = '';
+      } else if (quote === '"' && char === '\\') {
+        end++;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === '\\') {
+      end++;
+    } else if (char === '$' && text[end + 1] === '{') {
+      let depth = 0;
+      for (end++; end < text.length; end++) {
+        if (text[end] === '{') {
+          depth++;
+        } else if (text[end] === '}' && --depth === 0) {
+          break;
+        }
+      }
+    } else if (char === '}') {
+      return separator;
+    } else if (/[\s{;|&<>()]/.test(char)) {
+      return false;
+    } else if (char === ',' || (char === '.' && text[end + 1] === '.')) {
+      separator = true;
+    }
+  }
+  return false;
+}
+
 /**
  * Returns true when shell text holds an expansion the parser cannot follow: a command
  * substitution (backtick or `$(`), a process substitution (`<(`, `>(`), or unquoted `((`
  * arithmetic, whose `;` and `<` the statement splitter misreads (hiding a C-style
- * `for ((...)) do rm ...` body), or unquoted brace expansion (`r{m,}`, `.e{nv,}`, `{1..3}`), which
- * turns one word into several that the tokenizer cannot see. `{}`, `${var}`, and `{ cmd; }`
- * groups are not brace expansions. Text inside single quotes is skipped, because the shell
- * does not expand it.
+ * `for ((...)) do rm ...` body), unquoted brace expansion (`r{m,}`, `.e{nv,}`, `{1..3}`,
+ * `{rm,-rf,' ',x}`), which turns one word into several that the tokenizer cannot see, or an
+ * extglob pattern (`@(rm)`, `!(x)`), which bash expands once `shopt -s extglob` is set.
+ * `{}`, `${var}`, and `{ cmd; }` groups are not brace expansions. Text inside single quotes
+ * is skipped, because the shell does not expand it. A `[[ ... ]]` test that starts a command
+ * may use extglob operators, because bash matches them there as a pattern, not as file names;
+ * the test ends at its `]]` or at the first `;`, `&`, `|`, or newline.
  * @param {string} text
  * @returns {boolean}
  */
 export function hasUnanalyzableExpansion(text) {
+  let inTestCommand = false;
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let escape = false;
@@ -978,14 +1054,16 @@ export function hasUnanalyzableExpansion(text) {
       if (!inDoubleQuote && char === '(' && text[i + 1] === '(') {
         return true;
       }
-      if (!inDoubleQuote && char === '{' && text[i - 1] !== '$') {
-        let end = i + 1;
-        while (end < text.length && !/[\s{};|&<>()]/.test(text[end])) {
-          end++;
-        }
-        if (text[end] === '}' && /,|\.\./.test(text.slice(i + 1, end))) {
-          return true;
-        }
+      if (!inDoubleQuote && char === '[' && text[i + 1] === '[' && isCommandPosition(text, i)) {
+        inTestCommand = true;
+      } else if (inTestCommand && (/[;&|\n]/.test(char) || (char === ']' && text[i + 1] === ']'))) {
+        inTestCommand = false;
+      }
+      if (!inDoubleQuote && !inTestCommand && char === '(' && /[@+!?*]/.test(text[i - 1] ?? '')) {
+        return true;
+      }
+      if (!inDoubleQuote && char === '{' && text[i - 1] !== '$' && isBraceExpansion(text, i)) {
+        return true;
       }
     }
   }

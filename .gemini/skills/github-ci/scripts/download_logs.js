@@ -18,7 +18,8 @@ import {
 export const MAX_JOB_FILE_NAME_LENGTH = 100;
 
 /**
- * Parent of the default download directories: the repository's gitignored .gemini/tmp. The
+ * Parent of the default download directories: the tmp directory of the .gemini directory that
+ * holds this skill, which is the repository's gitignored .gemini/tmp for a repository install. The
  * system temp dir is not used because on macOS it lives under /var/folders, which the
  * BeforeTool hook denies, so the agent could not search or read the logs it downloaded.
  */

@@ -520,7 +520,12 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
     // gh is unavailable or found no PR for this branch
   }
   if (apiError) {
-    throw apiError;
+    // Name the failed lookup so callers that print the error do not show a bare API message
+    const err = new Error(`Could not look up the PR for branch '${branch}': ${apiError.message}`, { cause: apiError });
+    if (apiError.status !== undefined) {
+      err.status = apiError.status;
+    }
+    throw err;
   }
   return null;
 }

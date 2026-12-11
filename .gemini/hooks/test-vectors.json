@@ -1964,7 +1964,21 @@
     "ls | xargs -J % rm -rf %",
     "find . -name x.sh -exec sh -c {} \\;",
     "find . -exec {} \\;",
-    "find . -name x -exec sh -c 'cat {}' \\;"
+    "find . -name x -exec sh -c 'cat {}' \\;",
+    "{rm,-rf,' ',x}",
+    "{rm,-rf,\\ ,x}",
+    "{rm,-rf,';',x}",
+    "{git,commit,-m,' '}",
+    "cat {.env,' '}",
+    "cat {a,\"b c\"}",
+    "echo {} | {tee,.gemini/settings.json,' '}",
+    "{sed,-i,d,.gemini/hooks/block-restricted-commands.mjs,' '}",
+    "cat {.env,${x}}",
+    "shopt -s extglob\n/bin/@(rm) -rf x",
+    "shopt -s extglob\ncat .gemini/@(hooks)/constants.mjs",
+    "bash -O extglob -c 'ls !(x)'",
+    "cat [[ .gemini/@(hooks)/constants.mjs",
+    "[[ x ]]; /bin/@(rm) -rf x"
   ],
   "braceAndRuntimeAllowedCommands": [
     "ls | xargs -I {} echo {}",
@@ -1980,7 +1994,14 @@
     "awk '{print $1,$2}' f",
     "git remote -v",
     "ls | xargs -0 -n1 wc -l",
-    "xargs"
+    "xargs",
+    "echo \"{a,b}\"",
+    "echo {a',b'}",
+    "echo ${x:-a,b}",
+    "echo \"a?(b)\"",
+    "grep -E 'x+(y)' f",
+    "echo $?",
+    "if [[ $x == @(a|b) ]]; then echo y; fi"
   ],
   "interpreterOptionBlockedCommands": [
     "cat a.py | python3 -v",
