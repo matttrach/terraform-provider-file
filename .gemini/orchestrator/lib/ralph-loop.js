@@ -294,8 +294,9 @@ export async function captureGitState({
 
   const sanitizedDiff = stripDiffMetadata(diff);
   // Untracked files are not in the diff (unless they were staged above), and their status line
-  // stays '??' while their content changes, so their content is folded into the hash.
-  const untrackedDigest = await hashUntrackedFiles(runner, root, fileArgs);
+  // stays '??' while their content changes, so their content is folded into the hash. A
+  // staged-only snapshot reviews the index alone, so untracked files are not part of it.
+  const untrackedDigest = stagedOnly ? '' : await hashUntrackedFiles(runner, root, fileArgs);
   const diffHash = crypto
     .createHash('sha256')
     .update(sanitizedDiff || '')

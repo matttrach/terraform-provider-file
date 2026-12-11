@@ -1739,6 +1739,43 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.ok(Array.isArray(summary.keptUnmanagedEntries));
   });
 
+  await t.test('updateGemini: dry-run reports a pruned obsolete file once', async () => {
+    const { gemini } = await makeSourceRepo('e2e-dry-prune-source');
+    const target = path.join(tmpBase, 'e2e-dry-prune-target');
+    await fs.mkdir(path.join(target, '.gemini', 'agents'), { recursive: true });
+    await fs.writeFile(path.join(target, '.gemini', 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+    await fs.writeFile(
+      path.join(target, '.gemini', PLATFORM_MANIFEST),
+      JSON.stringify({ files: ['agents/quality_assurance.toml'] }) + '\n',
+    );
+    const logs = [];
+    const result = await updateGemini(
+      { source: gemini, target, skipInstall: true, skipValidation: true, dryRun: true },
+      {
+        log: (m) => logs.push(m),
+        runCmd: async () => ({ stdout: '', stderr: '' }),
+        checkIgnore: async () => '',
+      },
+    );
+    assert.deepStrictEqual(result.summary.prunedEntries, ['agents/quality_assurance.toml']);
+    assert.ok(!result.summary.cleaned.includes('.gemini/agents/quality_assurance.toml'));
+    assert.strictEqual(logs.filter((m) => m.includes('quality_assurance.toml')).length, 1);
+    assert.strictEqual(await pathExists(path.join(target, '.gemini', 'agents', 'quality_assurance.toml')), true);
+  });
+
+  await t.test('cleanObsoleteFiles skips paths the sync already pruned', async () => {
+    const targetDir = path.join(tmpBase, 'clean-already-pruned');
+    await fs.mkdir(path.join(targetDir, '.gemini', 'agents'), { recursive: true });
+    await fs.writeFile(path.join(targetDir, '.gemini', 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+    const managed = new Set(['agents/quality_assurance.toml']);
+    const opts = { dryRun: true, log: () => {}, managed };
+    assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), ['.gemini/agents/quality_assurance.toml']);
+    assert.deepStrictEqual(
+      await cleanObsoleteFiles(targetDir, { ...opts, alreadyPruned: ['.gemini/agents/quality_assurance.toml'] }),
+      [],
+    );
+  });
+
   await t.test('updateGemini: dry-run reports nested .gemini and .agents without writing', async () => {
     const { gemini } = await makeSourceRepo('e2e-dry-source');
     const target = path.join(tmpBase, 'e2e-dry-target');

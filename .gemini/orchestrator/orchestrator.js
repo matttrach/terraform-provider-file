@@ -569,7 +569,7 @@ export function formatDeclinedSuggestions(declined = []) {
  * again: suggestion IDs and wording change between review passes, so a later pass cannot be
  * shown to have resolved or accepted it, and an unattended run fails closed instead.
  * Returns an empty string when auto-commit may proceed.
- * @param {{declined?: Array<{id: number, severity?: string}>}} [loopResult] - The review loop result
+ * @param {{declined?: Array<{id: number, severity?: string, text?: string}>}} [loopResult] - The review loop result
  * @returns {string}
  */
 export function autoCommitBlockReason(loopResult = {}) {
@@ -578,8 +578,9 @@ export function autoCommitBlockReason(loopResult = {}) {
   if (critical.length === 0) {
     return '';
   }
-  const ids = critical.map((d) => `#${d.id}`).join(', ');
-  return `❌ Auto-commit skipped: the implementer declined critical suggestion(s) ${ids}. A later review pass may have addressed them, but an unattended run cannot confirm that. The changes are left uncommitted; review the declines above, then commit manually.`;
+  // Suggestion IDs restart in each review pass, so the declines are named by their text
+  const items = critical.map((d) => `\n  - ${d.text || `suggestion #${d.id}`}`).join('');
+  return `❌ Auto-commit skipped: the implementer declined ${critical.length} critical suggestion(s):${items}\nA later review pass may have addressed them, but an unattended run cannot confirm that. The changes are left uncommitted; review the declines above, then commit manually.`;
 }
 
 export const USAGE = `

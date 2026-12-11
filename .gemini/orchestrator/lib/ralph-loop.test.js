@@ -401,6 +401,8 @@ test('captureGitState mock execution', async (t) => {
     );
     assert.ok(executedCommands.some((c) => c.includes('status --porcelain') && c.includes('-- staged-file.go')));
     assert.ok(state.diff.includes('+staged change'));
+    // A staged-only snapshot does not hash untracked files, which are not part of the index
+    assert.ok(executedCommands.every((c) => !c.includes('--others')));
   });
 
   await t.test('omits content of files exceeding size limit to protect context window', async () => {
@@ -1812,7 +1814,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
       assert.strictEqual(omitted.completed, true);
       assert.strictEqual(omitted.declined.length, 1);
       assert.strictEqual(omitted.declined[0].severity, 'critical');
-      assert.match(autoCommitBlockReason(omitted), /Auto-commit skipped: .* #1\b/);
+      assert.match(autoCommitBlockReason(omitted), /Auto-commit skipped[\s\S]*\n {2}- [^\n]*Add a nil check/);
 
       // The reviewer kept raising it, so the disagreement is still open
       const disputed = await runWith(true);

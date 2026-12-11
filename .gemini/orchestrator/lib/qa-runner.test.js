@@ -371,16 +371,21 @@ test('autoCommitBlockReason stops auto-commit only for declined critical suggest
   assert.strictEqual(autoCommitBlockReason(), '');
   assert.strictEqual(autoCommitBlockReason({}), '');
   assert.strictEqual(autoCommitBlockReason({ declined: [{ id: 1, severity: 'medium' }] }), '');
-  assert.match(
-    autoCommitBlockReason({
-      declined: [
-        { id: 2, severity: 'critical' },
-        { id: 3, severity: 'medium' },
-        { id: 4, severity: 'critical' },
-      ],
-    }),
-    /Auto-commit skipped: the implementer declined critical suggestion\(s\) #2, #4\. .*The changes are left uncommitted/,
-  );
+  const reason = autoCommitBlockReason({
+    declined: [
+      { id: 2, severity: 'critical' },
+      { id: 3, severity: 'medium', text: 'Rename a variable' },
+      { id: 1, severity: 'critical', text: 'Escape the query' },
+      { id: 1, severity: 'critical', text: 'Check the error' },
+    ],
+  });
+  assert.match(reason, /Auto-commit skipped: the implementer declined 3 critical suggestion\(s\):/);
+  assert.match(reason, /The changes are left uncommitted/);
+  // IDs restart in each review pass, so each decline is named by its text
+  assert.match(reason, /^ {2}- suggestion #2$/m);
+  assert.match(reason, /^ {2}- Escape the query$/m);
+  assert.match(reason, /^ {2}- Check the error$/m);
+  assert.doesNotMatch(reason, /Rename a variable/);
 });
 
 test('formatDeclinedSuggestions lists declines and flags critical ones', () => {

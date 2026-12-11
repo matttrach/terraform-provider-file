@@ -371,13 +371,16 @@ export function stripCompileDocsScript(scriptText) {
  *   target .gemini), or null when there is none. When omitted, the manifest on disk is read; callers
  *   that already rewrote it must pass the previous one.
  * @param {Array<string>} [options.skipped] - Receives obsolete paths kept as possibly user-owned
+ * @param {Array<string>} [options.alreadyPruned] - Paths relative to the target root that the sync
+ *   already pruned; skipped so a dry run, which leaves them on disk, does not report them twice
  * @returns {Promise<string[]>} List of cleaned file/directory paths relative to target root
  */
 export async function cleanObsoleteFiles(
   targetRoot,
-  { dryRun = false, log = console.log, managed = undefined, skipped = [] } = {},
+  { dryRun = false, log = console.log, managed = undefined, skipped = [], alreadyPruned = [] } = {},
 ) {
   const cleaned = [];
+  const pruned = new Set(alreadyPruned);
   // Obsolete paths kept by this call (the caller's `skipped` array may hold earlier entries).
   const keptHere = new Set();
   const previous =
@@ -388,7 +391,7 @@ export async function cleanObsoleteFiles(
 
   for (const relPath of OBSOLETE_TARGET_ARTIFACTS) {
     const fullPath = path.join(targetRoot, relPath);
-    if (!(await lstatOrNull(fullPath))) {
+    if (pruned.has(relPath) || !(await lstatOrNull(fullPath))) {
       continue;
     }
     if (!relPath.startsWith('.gemini/')) {
@@ -1729,6 +1732,7 @@ export async function updateGemini(options, deps = {}) {
     log,
     managed: copyRes.previousManifest ?? null,
     skipped: skippedObsolete,
+    alreadyPruned: (copyRes.pruned ?? []).map((rel) => `.gemini/${rel}`),
   });
 
   // 5. Ensure .gitignore rules, and warn when installed files would be ignored by Git
