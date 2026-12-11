@@ -377,6 +377,29 @@ test('git skill - real repositories', async (t) => {
     }
   });
 
+  await t.test('a path through a symlinked directory cannot stage or commit an excluded file', async () => {
+    // findAIExcludedPaths matches paths as given; git itself refuses paths beyond a symlink, so
+    // spelling secret/key.txt as alias/key.txt cannot get around the policy
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'secret/key.txt', 'old\n', 'docs: init');
+      await commitFile(dir, '.aiexclude', 'secret/\n', 'docs: add policy');
+      await fs.symlink('secret', path.join(dir, 'alias'));
+      await fs.writeFile(path.join(dir, 'secret', 'key.txt'), 'new\n');
+      const head = runGit(dir, 'rev-parse', 'HEAD').trim();
+      const git = simpleGit(dir);
+      await assert.rejects(stageFiles({ git, files: ['alias/key.txt'] }));
+      assert.strictEqual(runGit(dir, 'diff', '--cached', '--name-only').trim(), '');
+      await assert.rejects(
+        createCommit({ git, message: 'docs: leak', gpgSign: false, files: ['alias/key.txt'], ...builtinChecks }),
+      );
+      assert.strictEqual(runGit(dir, 'rev-parse', 'HEAD').trim(), head);
+      assert.strictEqual(runGit(dir, 'show', 'HEAD:secret/key.txt'), 'old\n');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('a scoped commit applies the .aiexclude policy to the paths it records', async () => {
     const dir = await makeRepo();
     try {

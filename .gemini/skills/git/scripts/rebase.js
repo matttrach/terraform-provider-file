@@ -132,8 +132,82 @@ export async function getUnstagedFiles(git, conflicts) {
 }
 
 /**
- * Lists staged files that the commit that stopped the rebase does not touch. `git rebase --skip`
- * resets the index and working tree to HEAD, so staged edits to these files would be lost.
+ * Returns the names `files` (paths the stopped commit touches) have on the rebased branch after
+ * renames since the commit's parent. When upstream renamed a file or directory, git applies the
+ * commit's edits under the new name, so those paths belong to the commit too. File renames map
+ * one path; for directory renames (a renamed file whose trailing path is unchanged, or whose
+ * directory changed), every path under the old directory is mapped. This can name more paths
+ * than git's own directory rename detection, which only makes the callers' checks less strict.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {Iterable<string>} files Repository-root-relative paths the stopped commit touches.
+ * @returns {Promise<Array<string>>} The new names; empty when the commit has no parent.
+ */
+export async function getRenamedStoppedCommitPaths(git, files) {
+  let raw;
+  try {
+    raw = await git.raw([
+      '-c',
+      'diff.relative=false',
+      'diff',
+      '-M',
+      '--name-status',
+      '--diff-filter=R',
+      '-z',
+      'REBASE_HEAD^',
+      'HEAD',
+      '--',
+    ]);
+  } catch {
+    // A root commit has no parent to compare with
+    return [];
+  }
+  // -z --name-status prints "R<score>\0<old>\0<new>\0" for each rename
+  const tokens = raw.split('\0');
+  const fileRenames = new Map();
+  const dirRenames = new Map();
+  for (let i = 0; i + 2 < tokens.length; i += 3) {
+    const [from, to] = [tokens[i + 1], tokens[i + 2]];
+    fileRenames.set(from, [...(fileRenames.get(from) || []), to]);
+    const fromParts = from.split('/');
+    const toParts = to.split('/');
+    let popped = 0;
+    while (fromParts.length > 1 && toParts.length > 1 && fromParts.at(-1) === toParts.at(-1)) {
+      fromParts.pop();
+      toParts.pop();
+      popped++;
+    }
+    if (popped === 0) {
+      // The file was renamed as well; compare the directories it is in
+      fromParts.pop();
+      toParts.pop();
+    }
+    const fromDir = fromParts.join('/');
+    const toDir = toParts.join('/');
+    if (fromDir && toDir && fromDir !== toDir) {
+      dirRenames.set(fromDir, new Set([...(dirRenames.get(fromDir) || []), toDir]));
+    }
+  }
+  const renamed = new Set();
+  for (const file of files) {
+    for (const to of fileRenames.get(file) || []) {
+      renamed.add(to);
+    }
+    for (const [fromDir, toDirs] of dirRenames) {
+      if (file.startsWith(`${fromDir}/`)) {
+        for (const toDir of toDirs) {
+          renamed.add(`${toDir}${file.slice(fromDir.length)}`);
+        }
+      }
+    }
+  }
+  return [...renamed];
+}
+
+/**
+ * Lists staged files that the commit that stopped the rebase does not touch, counting the new
+ * names of files upstream renamed (see getRenamedStoppedCommitPaths) as touched.
+ * `git rebase --skip` resets the index and working tree to HEAD, so staged edits to these files
+ * would be lost; `git rebase --continue` would fold them into the rebased commit.
  * @param {import('simple-git').SimpleGit} git
  * @returns {Promise<Array<string>>}
  */
@@ -150,6 +224,9 @@ export async function getStagedFilesOutsideStoppedCommit(git) {
     inCommit = new Set(raw.split('\0').filter(Boolean));
   } catch {
     // Without REBASE_HEAD every staged file counts as outside the commit
+  }
+  for (const file of await getRenamedStoppedCommitPaths(git, [...inCommit])) {
+    inCommit.add(file);
   }
   return staged.filter((file) => !inCommit.has(file));
 }
@@ -366,9 +443,11 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
  * @param {object} [params]
  * @param {string} [params.cwd]
  * @param {boolean} [params.skip] Drop the commit that stopped the rebase instead of continuing with it.
+ * @param {boolean} [params.includeStaged] Let --continue add staged changes to files the stopped
+ *   commit does not touch to the rebased commit (for a conflict resolution that needs them).
  * @returns {Promise<RebaseResult>}
  */
-export async function continueRebase({ cwd = process.cwd(), skip = false } = {}) {
+export async function continueRebase({ cwd = process.cwd(), skip = false, includeStaged = false } = {}) {
   const git = simpleGit(cwd);
   const rebase = await getRebase(git);
   if (!rebase) {
@@ -393,6 +472,16 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
         note: 'Conflicts are not resolved yet.',
       };
     }
+    // git rebase --continue commits everything staged into the rebased commit, so staged edits
+    // to other files would silently become part of it
+    if (!includeStaged) {
+      const stagedElsewhere = await toCwdRelative(git, cwd, await getStagedFilesOutsideStoppedCommit(git));
+      if (stagedElsewhere.length > 0) {
+        throw new Error(
+          `--continue would add staged changes to files the stopped commit does not touch to the rebased commit: ${stagedElsewhere.join(', ')}. Unstage them (unstage-files.js) and commit them after the rebase, or run rebase.js --continue --include-staged if resolving the conflict needs them.`,
+        );
+      }
+    }
   } else {
     // git rebase --skip resets the index and working tree, which would silently lose edits to
     // other files, whether they are unstaged or staged
@@ -405,7 +494,7 @@ export async function continueRebase({ cwd = process.cwd(), skip = false } = {})
     const stagedElsewhere = await toCwdRelative(git, cwd, await getStagedFilesOutsideStoppedCommit(git));
     if (stagedElsewhere.length > 0) {
       throw new Error(
-        `--skip would discard staged changes to files the stopped commit does not touch: ${stagedElsewhere.join(', ')}. Commit them after the rebase, or unstage and revert them first. (If upstream renamed the files the commit edits, git stages the edits under the new names; run rebase.js --abort, which is always safe, and rebase again.)`,
+        `--skip would discard staged changes to files the stopped commit does not touch: ${stagedElsewhere.join(', ')}. Commit them after the rebase, or unstage and revert them first. If you are unsure, run rebase.js --abort, which is always safe.`,
       );
     }
   }
@@ -573,10 +662,10 @@ export function formatRebaseResult(result) {
  * Parses CLI arguments for rebase.js.
  * @param {Array<string>} [args]
  * @returns {{help: boolean, json: boolean, action: 'start'|'continue'|'skip'|'abort'|'status', fetch: boolean,
- *   gpgSign: boolean, onto?: string}}
+ *   gpgSign: boolean, includeStaged: boolean, onto?: string}}
  */
 export function parseRebaseArgs(args = []) {
-  const options = { help: false, json: false, action: 'start', fetch: false, gpgSign: true };
+  const options = { help: false, json: false, action: 'start', fetch: false, gpgSign: true, includeStaged: false };
   const actions = [];
   const positionals = [];
   for (const arg of args) {
@@ -590,6 +679,8 @@ export function parseRebaseArgs(args = []) {
       options.fetch = true;
     } else if (arg === '--no-gpg-sign') {
       options.gpgSign = false;
+    } else if (arg === '--include-staged') {
+      options.includeStaged = true;
     } else if (['--continue', '--skip', '--abort', '--status'].includes(arg)) {
       actions.push(arg.slice(2));
     } else if (arg.startsWith('-')) {
@@ -602,6 +693,9 @@ export function parseRebaseArgs(args = []) {
   }
   if (actions.length > 1) {
     throw new Error(`Only one of --continue, --skip, --abort, or --status may be given.`);
+  }
+  if (options.includeStaged && actions[0] !== 'continue') {
+    throw new Error('--include-staged only applies to --continue.');
   }
   if (actions.length === 1) {
     options.action = actions[0];
@@ -631,7 +725,7 @@ export function parseRebaseArgs(args = []) {
  */
 export function printHelp() {
   console.log(`Usage: rebase.js <onto> [--fetch] [--no-gpg-sign] [--json]
-       rebase.js --continue | --skip | --abort | --status [--json]
+       rebase.js --continue [--include-staged] | --skip | --abort | --status [--json]
 
 Rebases the current branch onto another branch or commit, non-interactively. Never opens an
 editor. Use it instead of 'git rebase'.
@@ -644,7 +738,11 @@ Options:
       --no-gpg-sign
                   Do not sign the rewritten commits (they are signed by default, like commit.js);
                   --continue and --skip keep the choice made when the rebase started
-      --continue  Continue after resolving conflicts and staging the files (stage-files.js)
+      --continue  Continue after resolving conflicts and staging the files (stage-files.js);
+                  refuses while files the stopped commit does not touch have staged changes,
+                  which would become part of the rebased commit
+      --include-staged
+                  With --continue, include those staged changes in the rebased commit
       --skip      Drop the commit that stopped the rebase and continue; discards its changes and
                   refuses to run while other tracked files have unstaged changes, or while files
                   the stopped commit does not touch have staged changes
@@ -688,7 +786,7 @@ async function main() {
   if (options.action === 'start') {
     result = await startRebase({ onto: options.onto, fetch: options.fetch, gpgSign: options.gpgSign });
   } else if (options.action === 'continue' || options.action === 'skip') {
-    result = await continueRebase({ skip: options.action === 'skip' });
+    result = await continueRebase({ skip: options.action === 'skip', includeStaged: options.includeStaged });
   } else if (options.action === 'abort') {
     result = await abortRebase();
   } else {

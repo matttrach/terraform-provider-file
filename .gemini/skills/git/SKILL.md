@@ -141,7 +141,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
 
   When it stops on conflicts it exits 1 and lists the conflicted files. Resolve them, then:
   1. Stage the resolved files: `node ./scripts/stage-files.js <file...>`
-  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch). `--skip` refuses when staged changes touch files the stopped commit does not, or when other tracked files have unstaged changes, because skipping would discard them.
+  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch). `--skip` refuses when staged changes touch files the stopped commit does not, or when other tracked files have unstaged changes, because skipping would discard them. `--continue` refuses the same staged changes, because they would become part of the rebased commit; unstage them and commit them after the rebase, or pass `--include-staged` when the conflict resolution needs them. Files upstream renamed count under their new names.
   3. Publish the rewritten branch: `node ./scripts/push.js -f` (force-with-lease)
 
   Rewritten commits are signed by default, like `commit.js`. Pass `--no-gpg-sign` when starting the rebase to opt out; `--continue` and `--skip` keep the choice made at the start.

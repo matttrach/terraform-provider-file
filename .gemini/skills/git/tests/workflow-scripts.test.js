@@ -20,6 +20,8 @@ import {
   continueRebase,
   fetchedCommitFor,
   formatRebaseResult,
+  getRenamedStoppedCommitPaths,
+  getStagedFilesOutsideStoppedCommit,
   parseRebaseArgs,
   rebaseStatus,
   startRebase,
@@ -629,8 +631,12 @@ test('git skill - rebase.js', async (t) => {
       action: 'start',
       fetch: true,
       gpgSign: true,
+      includeStaged: false,
       onto: 'origin/main',
     });
+    assert.strictEqual(parseRebaseArgs(['--continue', '--include-staged']).includeStaged, true);
+    assert.throws(() => parseRebaseArgs(['--skip', '--include-staged']), /--include-staged only applies to --continue/);
+    assert.throws(() => parseRebaseArgs(['main', '--include-staged']), /--include-staged only applies to --continue/);
     assert.strictEqual(parseRebaseArgs(['main', '--no-gpg-sign']).gpgSign, false);
     assert.throws(() => parseRebaseArgs(['--continue', '--no-gpg-sign']), /--no-gpg-sign only applies/);
     assert.strictEqual(parseRebaseArgs(['--continue']).action, 'continue');
@@ -1001,6 +1007,121 @@ test('git skill - rebase.js', async (t) => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  await t.test('--continue refuses staged changes to files the stopped commit does not touch', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'g.txt', 'g\n', 'other file');
+      await commitFile(dir, 'f.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      await commitFile(dir, 'f.txt', 'feature\n', 'feature change');
+      runGit(dir, 'switch', '-q', 'side');
+      await commitFile(dir, 'f.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+
+      await startRebase({ gpgSign: false, onto: 'side', cwd: dir });
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      await fs.writeFile(path.join(dir, 'g.txt'), 'staged edit\n');
+      runGit(dir, 'add', 'f.txt', 'g.txt');
+      await assert.rejects(
+        continueRebase({ cwd: dir }),
+        /--continue would add staged changes to files the stopped commit does not touch to the rebased commit: g\.txt\.[\s\S]*unstage-files\.js[\s\S]*--include-staged/,
+      );
+      assert.strictEqual((await rebaseStatus({ cwd: dir })).status, 'conflict', 'the rebase is still stopped');
+
+      // With --include-staged the edit becomes part of the rebased commit
+      const result = await continueRebase({ cwd: dir, includeStaged: true });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(dir, 'log', '--format=%s', '-1').trim(), 'feature change');
+      assert.deepStrictEqual(
+        runGit(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').filter(Boolean).sort(),
+        ['f.txt', 'g.txt'],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('files upstream renamed count as part of the stopped commit for --continue and --skip', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'g.txt', 'g\n', 'other file');
+      await fs.mkdir(path.join(dir, 'd'));
+      await fs.writeFile(path.join(dir, 'd', 'x.txt'), 'a1\na2\na3\na4\n');
+      await fs.writeFile(path.join(dir, 'f.txt'), 'l1\nl2\nl3\nl4\nl5\nl6\n');
+      runGit(dir, 'add', 'f.txt', 'd/x.txt');
+      await commitFile(dir, 'c.txt', 'base\n', 'base');
+      runGit(dir, 'branch', 'side');
+      // feature edits f.txt, adds a file to d/, and changes c.txt in a way that conflicts
+      await fs.writeFile(path.join(dir, 'f.txt'), 'l1\nl2\nFEATURE\nl4\nl5\nl6\n');
+      await fs.writeFile(path.join(dir, 'd', 'new.txt'), 'new\n');
+      runGit(dir, 'add', 'f.txt', 'd/new.txt');
+      await commitFile(dir, 'c.txt', 'feature\n', 'feature change');
+      // side renames f.txt to r.txt and d/ to e/
+      runGit(dir, 'switch', '-q', 'side');
+      runGit(dir, 'mv', 'f.txt', 'r.txt');
+      runGit(dir, 'mv', 'd', 'e');
+      await commitFile(dir, 'c.txt', 'side\n', 'side change');
+      runGit(dir, 'switch', '-q', 'feature');
+
+      assert.strictEqual((await startRebase({ gpgSign: false, onto: 'side', cwd: dir })).status, 'conflict');
+      await fs.writeFile(path.join(dir, 'c.txt'), 'resolved\n');
+      runGit(dir, 'add', 'c.txt', 'e/new.txt');
+      // git staged the commit's edits under the new names: r.txt and e/new.txt
+      assert.deepStrictEqual(runGit(dir, 'diff', '--cached', '--name-only').split('\n').filter(Boolean).sort(), [
+        'c.txt',
+        'e/new.txt',
+        'r.txt',
+      ]);
+      // Only a staged edit to an unrelated file counts as outside the commit
+      await fs.writeFile(path.join(dir, 'g.txt'), 'staged edit\n');
+      runGit(dir, 'add', 'g.txt');
+      assert.deepStrictEqual(await getStagedFilesOutsideStoppedCommit(simpleGit(dir)), ['g.txt']);
+      runGit(dir, 'reset', '-q', '--', 'g.txt');
+      runGit(dir, 'checkout', '--', 'g.txt');
+      assert.deepStrictEqual(await getStagedFilesOutsideStoppedCommit(simpleGit(dir)), []);
+
+      const result = await continueRebase({ cwd: dir });
+      assert.strictEqual(result.status, 'done');
+      assert.strictEqual(runGit(dir, 'show', 'HEAD:r.txt'), 'l1\nl2\nFEATURE\nl4\nl5\nl6\n');
+      assert.strictEqual(runGit(dir, 'show', 'HEAD:e/new.txt'), 'new\n');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('getRenamedStoppedCommitPaths maps file and directory renames', async () => {
+    const renames = [
+      ['R100', 'd/x.txt', 'e/x.txt'],
+      ['R100', 'a/b/x.txt', 'a/c/x.txt'],
+      ['R090', 'p/q/old.txt', 's/t/new.txt'],
+      ['R100', 'f.txt', 'r.txt'],
+      ['R100', 'top.txt', 'sub/top.txt'],
+    ];
+    let args;
+    const git = {
+      raw: async (a) => {
+        args = a;
+        return `${renames.flat().join('\0')}\0`;
+      },
+    };
+    const files = ['d/new.txt', 'a/b/m.txt', 'p/q/n.txt', 'f.txt', 'top2.txt', 'dd/x.txt', 'top.txt'];
+    assert.deepStrictEqual((await getRenamedStoppedCommitPaths(git, files)).sort(), [
+      'a/c/m.txt',
+      'e/new.txt',
+      'r.txt',
+      's/t/n.txt',
+      'sub/top.txt',
+    ]);
+    assert.ok(args.includes('REBASE_HEAD^') && args.includes('HEAD') && args.includes('-M'));
+    // A root commit has no parent, so there is nothing to map
+    const failing = {
+      raw: async () => {
+        throw new Error('bad revision');
+      },
+    };
+    assert.deepStrictEqual(await getRenamedStoppedCommitPaths(failing, ['f.txt']), []);
   });
 
   await t.test('reports conflicted and unstaged file names with quotes verbatim', async () => {
