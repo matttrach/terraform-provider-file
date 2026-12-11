@@ -146,6 +146,16 @@ func TestLocalResourceModifyPlan(t *testing.T) {
 			req:  modifyPlanRequest(protectedAttrs(planTestID, planTestKey), protectedAttrs(planTestID, planTestKey), protectedAttrs(planTestID, planTestKey)),
 		},
 		{
+			// UseStateForUnknown plans the key saved in state, which Update uses too.
+			name: "no-op after removing the key argument uses the key saved in state",
+			req:  modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, planTestKey), protectedAttrs(planTestID, planTestKey)),
+		},
+		{
+			name:    "no-op after removing the key argument with the wrong key saved in state",
+			req:     modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, "the-wrong-key"), protectedAttrs(planTestID, planTestKey)),
+			wantErr: "doesn't match our calculations",
+		},
+		{
 			name:    "update from a protected file without a key",
 			req:     modifyPlanRequest(unprotected, unprotected, protectedAttrs(planTestID, "")),
 			wantErr: "existing file's id can't be verified",

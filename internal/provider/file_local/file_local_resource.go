@@ -181,7 +181,8 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	if !plan.Protected.ValueBool() {
 		return
 	}
-	// The plan holds an unknown key whenever the argument isn't configured, so read the key from the config.
+	// A configured key that is only known at apply time leaves the planned key unknown,
+	// so check the config to tell it apart from an argument that isn't configured.
 	var configuredKey types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("hmac_secret_key"), &configuredKey)...)
 	if resp.Diagnostics.HasError() {
@@ -191,7 +192,10 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		// Values that are only known at apply time are verified by Create and Update.
 		return
 	}
-	key := secretKey(configuredKey)
+	// Use the planned key, as Create and Update do: it is the configured key, or the key saved in
+	// state when the argument is removed, and unknown (so the environment variable is used) when the
+	// argument isn't configured for a new file.
+	key := secretKey(plan.HmacSecretKey)
 	if err := validateProtected(true, plan.ID.ValueString(), key, plan.Contents.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Protected file can't be verified: ", err.Error())
 	}

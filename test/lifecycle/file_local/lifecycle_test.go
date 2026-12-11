@@ -330,3 +330,43 @@ func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 		}},
 	)
 }
+
+// TestLifecycleFileLocalKeyArgumentRemoved checks a protected file whose hmac_secret_key argument
+// is removed from the configuration after create: the key saved in state still verifies it, as it
+// always has at apply time, so plan, update and destroy keep working without the environment variable.
+func TestLifecycleFileLocalKeyArgumentRemoved(t *testing.T) {
+	t.Parallel()
+	ws := lifecycle.New(t)
+	const key = "saved-key"
+	p := fileLocal{label: "p", dir: "local.dir", name: "p.txt", contents: "saved secret", extra: protectedExtra(key, "saved secret")}
+	withoutKey := func(f fileLocal) fileLocal {
+		f.extra = fmt.Sprintf("  protected = true\n  id        = %q\n", lifecycle.HMAC(f.contents, key))
+		return f
+	}
+
+	ws.Steps(
+		lifecycle.Step{Name: "create with the key argument", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, "")
+			w.Config(p.hcl())
+			w.Apply()
+			w.RequireFile("p.txt", "saved secret", 0o600)
+		}},
+		lifecycle.Step{Name: "removing the key argument plans no changes", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Config(withoutKey(p).hcl())
+			w.RequireNoChanges()
+		}},
+		lifecycle.Step{Name: "update verifies with the key saved in state", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			p.contents = "saved secret two"
+			w.Config(withoutKey(p).hcl())
+			lifecycle.RequireAction(t, w.Plan(), "file_local.p", lifecycle.ActionUpdate)
+			w.Apply()
+			w.RequireFile("p.txt", "saved secret two", 0o600)
+			w.RequireNoChanges()
+		}},
+		lifecycle.Step{Name: "destroy verifies with the key saved in state", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Destroy()
+			w.RequireState()
+			w.RequireAbsent("p.txt")
+		}},
+	)
+}
