@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -61,6 +62,41 @@ export const ESLINT_CONFIG_FILES = [
 
 /** Entries of the source `.agents` directory that are local-only and never synced. */
 export const AGENTS_LOCAL_ENTRIES = new Set(['node_modules', 'tmp']);
+
+/**
+ * SHA-256 digests of every version of an obsolete platform file that this platform shipped. A copy
+ * whose bytes match one was installed by a sync from before the manifest existed, so it can be
+ * removed without a manifest entry; any other content may be the user's and is kept.
+ */
+export const SHIPPED_OBSOLETE_DIGESTS = new Map([
+  [
+    '.gemini/agents/quality_assurance.toml',
+    new Set([
+      '2631e62ca955540d016d282037be60a36b27544a635199691d99f9e40c35dc64',
+      '09d8819173114c28c0bfafaafc0ad2aa9c4850afc7d6d934030deef58c7a5799',
+    ]),
+  ],
+]);
+
+/**
+ * Reports whether a path is a regular file whose content matches a shipped version of it.
+ * @param {string} fullPath
+ * @param {string} relPath - Path relative to the target root
+ * @param {Map<string, Set<string>>} [digests]
+ * @returns {Promise<boolean>}
+ */
+export async function matchesShippedContent(fullPath, relPath, digests = SHIPPED_OBSOLETE_DIGESTS) {
+  const known = digests.get(relPath);
+  const stat = known ? await lstatOrNull(fullPath) : null;
+  if (!stat || !stat.isFile()) {
+    return false;
+  }
+  const digest = crypto
+    .createHash('sha256')
+    .update(await fs.readFile(fullPath))
+    .digest('hex');
+  return known.has(digest);
+}
 
 export const OBSOLETE_TARGET_ARTIFACTS = [
   '.boilerplate-sync.json',
@@ -361,8 +397,9 @@ export function stripCompileDocsScript(scriptText) {
  * recorded file). Anything else may be user-owned and is kept with a warning. The manifest records
  * only files inside `.gemini/`, so obsolete paths at the target root (outside `.gemini/`) can never
  * be proven owned: they are always kept and listed together in one note per sync instead of one
- * warning each. All obsolete `.gemini/` paths are kept with a warning when there is no usable
- * manifest (first install or a pre-manifest sync).
+ * warning each. Without a usable manifest (first install or a pre-manifest sync), an obsolete
+ * `.gemini/` file is removed only when its content matches a version the platform shipped
+ * (`SHIPPED_OBSOLETE_DIGESTS`); everything else is kept with a warning.
  * @param {string} targetRoot
  * @param {object} [options]
  * @param {boolean} [options.dryRun=false]
@@ -373,11 +410,19 @@ export function stripCompileDocsScript(scriptText) {
  * @param {Array<string>} [options.skipped] - Receives obsolete paths kept as possibly user-owned
  * @param {Array<string>} [options.alreadyPruned] - Paths relative to the target root that the sync
  *   already pruned; skipped so a dry run, which leaves them on disk, does not report them twice
+ * @param {Map<string, Set<string>>} [options.shippedDigests] - Digests of shipped obsolete files
  * @returns {Promise<string[]>} List of cleaned file/directory paths relative to target root
  */
 export async function cleanObsoleteFiles(
   targetRoot,
-  { dryRun = false, log = console.log, managed = undefined, skipped = [], alreadyPruned = [] } = {},
+  {
+    dryRun = false,
+    log = console.log,
+    managed = undefined,
+    skipped = [],
+    alreadyPruned = [],
+    shippedDigests = SHIPPED_OBSOLETE_DIGESTS,
+  } = {},
 ) {
   const cleaned = [];
   const pruned = new Set(alreadyPruned);
@@ -401,7 +446,10 @@ export async function cleanObsoleteFiles(
       continue;
     }
     const unmanaged = await listUnmanagedFiles(fullPath, relPath, owned);
-    if (unmanaged.length === 0 && (owned.has(relPath) || hasOwnedDescendant(owned, relPath))) {
+    const provenOwned =
+      (unmanaged.length === 0 && (owned.has(relPath) || hasOwnedDescendant(owned, relPath))) ||
+      (await matchesShippedContent(fullPath, relPath, shippedDigests));
+    if (provenOwned) {
       cleaned.push(relPath);
       log(`🧹 [Clean] Removing obsolete artifact: ${relPath}`);
       if (!dryRun) {

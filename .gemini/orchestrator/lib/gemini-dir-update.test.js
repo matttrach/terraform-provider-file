@@ -1,5 +1,6 @@
 import assert from 'node:assert';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,8 @@ import {
   gitCheckIgnore,
   isLocalOrExcluded,
   listInstalledPaths,
+  matchesShippedContent,
+  OBSOLETE_TARGET_ARTIFACTS,
   parseArgs,
   parseProductRootsLiteral,
   pathExists,
@@ -33,6 +36,7 @@ import {
   runTargetEslint,
   runValidation,
   seedProductPaths,
+  SHIPPED_OBSOLETE_DIGESTS,
   stripCompileDocsScript,
   syncAgentsDir,
   updateGemini,
@@ -1761,6 +1765,50 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.ok(!result.summary.cleaned.includes('.gemini/agents/quality_assurance.toml'));
     assert.strictEqual(logs.filter((m) => m.includes('quality_assurance.toml')).length, 1);
     assert.strictEqual(await pathExists(path.join(target, '.gemini', 'agents', 'quality_assurance.toml')), true);
+  });
+
+  await t.test(
+    'cleanObsoleteFiles removes a shipped obsolete file without a manifest, keeps edited copies',
+    async () => {
+      const targetDir = path.join(tmpBase, 'clean-shipped-digest');
+      const rel = '.gemini/agents/quality_assurance.toml';
+      const full = path.join(targetDir, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      const shipped = 'name = "qa"\n';
+      const digest = crypto.createHash('sha256').update(shipped).digest('hex');
+      const shippedDigests = new Map([[rel, new Set([digest])]]);
+      const logs = [];
+      const opts = { log: (m) => logs.push(m), managed: null, shippedDigests };
+
+      // An edited copy may be the user's, so it is kept
+      await fs.writeFile(full, 'name = "qa"\n# mine\n');
+      assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), []);
+      assert.strictEqual(await pathExists(full), true);
+
+      // A byte-identical shipped copy is removed even without a manifest
+      await fs.writeFile(full, shipped);
+      assert.strictEqual(await matchesShippedContent(full, rel, shippedDigests), true);
+      assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, { ...opts, dryRun: true }), [rel]);
+      assert.strictEqual(await pathExists(full), true);
+      assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), [rel]);
+      assert.strictEqual(await pathExists(full), false);
+
+      // A symlink or directory never matches, and paths without digests never match
+      await fs.symlink('/elsewhere', full);
+      assert.strictEqual(await matchesShippedContent(full, rel, shippedDigests), false);
+      assert.strictEqual(await matchesShippedContent(full, '.gemini/other.toml', shippedDigests), false);
+    },
+  );
+
+  await t.test('SHIPPED_OBSOLETE_DIGESTS lists only obsolete .gemini files with SHA-256 digests', () => {
+    assert.ok(SHIPPED_OBSOLETE_DIGESTS.size > 0);
+    for (const [rel, digests] of SHIPPED_OBSOLETE_DIGESTS) {
+      assert.ok(OBSOLETE_TARGET_ARTIFACTS.includes(rel), rel);
+      assert.ok(rel.startsWith('.gemini/'), rel);
+      for (const d of digests) {
+        assert.match(d, /^[0-9a-f]{64}$/);
+      }
+    }
   });
 
   await t.test('cleanObsoleteFiles skips paths the sync already pruned', async () => {
