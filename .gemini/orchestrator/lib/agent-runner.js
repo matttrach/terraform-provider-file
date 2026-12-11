@@ -548,11 +548,12 @@ export function toolExecutionTimeoutError(timeoutMs, cause) {
  * any are in flight, arms the separate (longer) `toolTimeoutMs` instead of `idleTimeoutMs`.
  *
  * A tool call is complete when `onToolCompleted()` is called (runAgentSession wires it to the
- * TurnTracker tool registry wrapper, which reports every executed or refused call), when a
- * `tool_call_result`/`tool_call_response` chunk arrives, or when the next model response starts
- * (a `tool_call_request`, `content`, or `thought` chunk after a `finished` chunk), which implies
- * the SDK already ran the tools. Missing completion signals only keep the longer timeout armed;
- * they never cause an early abort.
+ * TurnTracker tool registry wrapper, which reports every executed or refused call), or when the
+ * next model response starts (a `tool_call_request`, `content`, or `thought` chunk after a
+ * `finished` chunk), which implies the SDK already ran the tools. `tool_call_result` and
+ * `tool_call_response` chunks are not counted: they report the same call as the registry wrapper,
+ * so counting both would end the tool window while another concurrent tool is still running.
+ * Missing completion signals only keep the longer timeout armed; they never cause an early abort.
  *
  * Only requests for tools that can run are counted (`isRunnableTool`): a call to an unknown or
  * blocked (unregistered) tool is refused without reaching the registry wrapper, so it would never
@@ -648,8 +649,6 @@ export class StreamIdleWatchdog {
       if (this.#isRunnableTool(chunk.value?.name)) {
         this.#inFlight += 1;
       }
-    } else if (type === 'tool_call_result' || type === 'tool_call_response') {
-      this.#inFlight = Math.max(0, this.#inFlight - 1);
     } else if (type === 'finished') {
       this.#responseFinished = true;
     } else if (type === 'content' || type === 'thought') {

@@ -776,6 +776,42 @@ test('runAgentSession maxTurns override integration', async (t) => {
     watchdog.stop();
   });
 
+  await t.test('StreamIdleWatchdog counts each concurrent tool call as complete only once', () => {
+    const timers = [];
+    const fired = [];
+    const watchdog = new StreamIdleWatchdog({
+      idleTimeoutMs: 10,
+      toolTimeoutMs: 1000,
+      setTimer: (fn, ms) => {
+        const timer = { fn, ms, cleared: false };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimer: (timer) => {
+        timer.cleared = true;
+      },
+      onTimeout: (info) => fired.push(info),
+    });
+    const active = () => timers.filter((tm) => !tm.cleared);
+    watchdog.start();
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'run_shell_command' } });
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'read_file' } });
+    watchdog.onChunk({ type: 'finished' });
+    assert.strictEqual(watchdog.toolsInFlight, 2);
+    // The short read_file call settles through the registry wrapper and also yields a result chunk.
+    watchdog.onToolCompleted();
+    watchdog.onChunk({ type: 'tool_call_result', value: 'contents' });
+    watchdog.onChunk({ type: 'tool_call_response', value: 'contents' });
+    assert.strictEqual(watchdog.toolsInFlight, 1, 'the long tool is still running');
+    assert.strictEqual(watchdog.activeTimeoutMs, 1000);
+    assert.strictEqual(active().at(-1).ms, 1000, 'the long tool keeps the tool timeout armed');
+    assert.deepStrictEqual(fired, []);
+    watchdog.onToolCompleted();
+    assert.strictEqual(watchdog.toolsInFlight, 0);
+    assert.strictEqual(active().at(-1).ms, 10);
+    watchdog.stop();
+  });
+
   await t.test('tool execution timeouts are not quota errors', () => {
     assert.strictEqual(isQuotaError(toolExecutionTimeoutError(1000)), false);
   });
