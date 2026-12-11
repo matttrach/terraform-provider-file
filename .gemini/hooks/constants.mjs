@@ -93,6 +93,13 @@ export const EXEC_ENV_VARS = new Set([
   'GIT_COMMON_DIR',
   'XDG_CONFIG_HOME',
   'GH_CONFIG_DIR',
+  // A nested Gemini CLI reads its settings (which can disable this hook), trusted folders, and
+  // home directory from these, and runs the IDE server command.
+  'GEMINI_CLI_HOME',
+  'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
+  'GEMINI_CLI_SYSTEM_DEFAULTS_PATH',
+  'GEMINI_CLI_TRUSTED_FOLDERS_PATH',
+  'GEMINI_CLI_IDE_SERVER_STDIO_COMMAND',
   'SSH_ASKPASS',
   'GH_PAGER',
   'GH_EDITOR',
