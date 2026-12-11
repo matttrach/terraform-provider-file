@@ -208,7 +208,8 @@
     "watch 'rm -rf' x",
     "watch 'echo hi; rm -rf x'",
     "watch 'echo hi' '&&' rm -rf x",
-    "xargs 'echo hi; rm -rf x'"
+    "xargs 'echo hi; rm -rf x'",
+    "su root"
   ],
   "wrappedAllowedCommands": [
     "watch ls -la",
@@ -218,7 +219,7 @@
     "unshare -r id",
     "screen -ls",
     "tmux list-sessions",
-    "su root",
+    "su root -c \"ls\"",
     "watch 'git status; git log -1'"
   ],
   "xargsBlockedCommands": [
@@ -1242,7 +1243,20 @@
     "echo 'require(\"fs\").rmSync(\"x\")' | node /dev/stdin",
     "echo 'rm -rf x' | source /dev/stdin",
     "echo 'rm -rf x' | sh /dev/fd/0",
-    "echo 'rm -rf x' | . /proc/self/fd/0"
+    "echo 'rm -rf x' | . /proc/self/fd/0",
+    "echo \"rm -rf x\" | sudo -s",
+    "echo x | sudo -i",
+    "echo x | sudo --shell",
+    "echo x | sudo --login",
+    "echo x | sudo -H -s",
+    "echo x | sudo su",
+    "echo x | su",
+    "echo x | su root",
+    "echo x | su -",
+    "echo x | doas -s",
+    "echo x | chroot /",
+    "echo x | unshare",
+    "echo x | unshare -r"
   ],
   "stdinInterpreterAllowedCommands": [
     "node --test",
@@ -1266,7 +1280,14 @@
     "grep '<' notes.txt",
     "cat <<'EOF'\nhello\nEOF",
     "source scripts/env.sh",
-    ". ./scripts/env.sh"
+    ". ./scripts/env.sh",
+    "sudo ls",
+    "sudo -s ls",
+    "sudo -u bob ls",
+    "su root -c \"ls\"",
+    "chroot / ls",
+    "unshare -r ls",
+    "sudo -E go test ./..."
   ],
   "shellPathIndirectionBlockedCommands": [
     "cat .env*",

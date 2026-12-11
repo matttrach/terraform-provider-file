@@ -402,6 +402,28 @@ function isUnsafeGitConfigPair(pair) {
 const SHELL_BASE_NAMES = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'fish', 'ksh']);
 
 /**
+ * Whether a wrapper starts the user's shell, which reads its commands from stdin: `sudo` or
+ * `doas` with a shell or login option and no command, `su` without -c, and `chroot DIR` or
+ * `unshare` with no command.
+ * @param {string} baseName - Wrapper name
+ * @param {string[]} wrapperArgs - The wrapper's own options and operands
+ * @param {boolean} noCommand - Whether no command follows the wrapper's arguments
+ * @returns {boolean}
+ */
+export function startsStdinShell(baseName, wrapperArgs, noCommand) {
+  if (baseName === 'su') {
+    return !wrapperArgs.some((t) => /^-[a-zA-Z]*c/.test(t) || t === '--command' || t.startsWith('--command='));
+  }
+  if (!noCommand) {
+    return false;
+  }
+  if (baseName === 'sudo' || baseName === 'doas') {
+    return wrapperArgs.some((t) => /^-[A-Za-z]*[si]/.test(t) || t === '--shell' || t === '--login');
+  }
+  return baseName === 'chroot' || baseName === 'unshare';
+}
+
+/**
  * Whether a script operand is really stdin or another open file descriptor
  * (`echo 'rm -rf x' | bash /dev/stdin`), whose contents cannot be analysed.
  * @param {string|undefined} word - The operand
@@ -1713,11 +1735,14 @@ function extractExecutables(rawTokens, depth = 0) {
       }
       // `echo 'rm -rf x' | bash` or `bash -s`: the shell reads its commands from stdin, which
       // cannot be analysed. A script operand (`bash script.sh`) is analysed as the executable.
+      // Wrappers that start the user's shell when no command follows (`sudo -s`, `sudo -i`,
+      // `doas -s`, `su` without -c, `chroot DIR`, `unshare`) read stdin the same way.
       if (
-        SHELL_BASE_NAMES.has(baseName) &&
-        (idx >= tokens.length ||
-          isFileDescriptorPath(tokens[idx]) ||
-          tokens.slice(wrapperArgsStart, idx).some((t) => /^-[A-Za-z]*s/.test(t) || t === '-'))
+        startsStdinShell(baseName, tokens.slice(wrapperArgsStart, idx), idx >= tokens.length) ||
+        (SHELL_BASE_NAMES.has(baseName) &&
+          (idx >= tokens.length ||
+            isFileDescriptorPath(tokens[idx]) ||
+            tokens.slice(wrapperArgsStart, idx).some((t) => /^-[A-Za-z]*s/.test(t) || t === '-')))
       ) {
         executables.push(denyMarker());
         return executables;

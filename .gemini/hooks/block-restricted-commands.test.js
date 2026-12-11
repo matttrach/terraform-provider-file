@@ -990,6 +990,29 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
   }
 });
 
+test('startsStdinShell finds wrappers that start a shell reading stdin', async () => {
+  const { startsStdinShell } = await import('./block-restricted-commands.mjs');
+  const cases = [
+    ['su', [], true, true],
+    ['su', ['-', 'root'], true, true],
+    ['su', ['-c', 'ls'], false, false],
+    ['su', ['--command=ls'], false, false],
+    ['sudo', ['-s'], true, true],
+    ['sudo', ['-H', '-i'], true, true],
+    ['sudo', ['--login'], true, true],
+    ['sudo', ['-s'], false, false],
+    ['sudo', ['-E'], true, false],
+    ['doas', ['-s'], true, true],
+    ['chroot', ['/'], true, true],
+    ['chroot', ['/'], false, false],
+    ['unshare', ['-r'], true, true],
+    ['env', [], true, false],
+  ];
+  for (const [name, args, noCommand, expected] of cases) {
+    assert.strictEqual(startsStdinShell(name, args, noCommand), expected, `${name} ${args.join(' ')} ${noCommand}`);
+  }
+});
+
 test('heredocDelimiter applies bash quote removal', async () => {
   const { heredocDelimiter } = await import('./block-restricted-commands.mjs');
   const cases = [

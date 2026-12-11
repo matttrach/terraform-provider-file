@@ -15,6 +15,7 @@ import {
   ensureRootWrapper,
   formatGeminiFiles,
   gitCheckIgnore,
+  isLocalOrExcluded,
   listInstalledPaths,
   parseArgs,
   parseProductRootsLiteral,
@@ -1757,4 +1758,13 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(await pathExists(path.join(target, '.agents')), false);
     assert.strictEqual(await pathExists(path.join(target, '.gemini', 'system.md')), false);
   });
+});
+
+test('isLocalOrExcluded keeps local env files but syncs env templates', () => {
+  for (const rel of ['.env', '.env.local', path.join('skills', '.env.prod'), 'x.log', path.join('tmp', 'a')]) {
+    assert.strictEqual(isLocalOrExcluded(rel), true, rel);
+  }
+  for (const rel of ['.env.example', '.env.sample', '.env.template', '.envrc.md', 'settings.json', 'environment.md']) {
+    assert.strictEqual(isLocalOrExcluded(rel), false, rel);
+  }
 });
