@@ -10,6 +10,7 @@ import {
   getCurrentBranch,
   getCurrentPRNumber,
   getHeadOwner,
+  looksLikeUrl,
   getOctokit,
   getRepoDetails,
   isOptionLike,
@@ -18,6 +19,7 @@ import {
   parsePrUrl,
   sys,
   wrapGraphqlWithFallback,
+  hasPartialData,
 } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
 import { findPR, formatPR, listPRFiles, parseFindArgs, runCli, summarizePR } from '../scripts/find_pr.js';
@@ -259,6 +261,39 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(await getHeadOwner('feat'), 'pushme');
     mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'https://github.com/team/repo' }, urls));
     assert.strictEqual(await getHeadOwner('feat'), 'team');
+    // A trailing slash is still a valid URL
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'https://github.com/team/repo/' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'team');
+  });
+
+  await t.test('getHeadOwner looks up a remote whose name contains a slash instead of parsing it', async () => {
+    const urls = { origin: 'git@github.com:me/repo.git', 'team/fork': 'git@github.com:alt/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.pushRemote': 'team/fork' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'alt');
+    // A remote URL with a trailing slash parses too
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.pushRemote': 'fork' }, { ...urls, fork: 'https://github.com/slashy/repo.git/' }),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'slashy');
+  });
+
+  await t.test('looksLikeUrl tells URLs apart from remote names', () => {
+    for (const url of [
+      'https://github.com/o/r',
+      'ssh://git@github.com/o/r.git',
+      'git@github.com:o/r.git',
+      'github.com:o/r',
+      '/srv/git/r.git',
+      './r.git',
+    ]) {
+      assert.strictEqual(looksLikeUrl(url), true, url);
+    }
+    for (const name of ['origin', 'team/fork', 'a/b/c']) {
+      assert.strictEqual(looksLikeUrl(name), false, name);
+    }
   });
 
   await t.test('getHeadOwner uses a fork tracking remote only when origin is the target repository', async () => {
@@ -4080,4 +4115,39 @@ test('every script entrypoint runs through async main().catch', async () => {
 test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
   assert.strictEqual(console.error.mock, undefined, 'console.error is still mocked');
+});
+
+test('wrapGraphqlWithFallback does not retry a response that carries partial data', async () => {
+  const forbidden = (data) =>
+    Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
+  const run = async (error) => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      if (calls === 1) {
+        throw error;
+      }
+      return { ok: true };
+    };
+    const wrapped = wrapGraphqlWithFallback(fn, () => true);
+    const outcome = await wrapped('mutation { x }').then(
+      (value) => ({ value }),
+      (err) => ({ err }),
+    );
+    return { calls, ...outcome };
+  };
+  // Part of the mutation went through: running it again could apply it twice
+  const partial = await run(forbidden({ addComment: { id: 'C1' }, other: null }));
+  assert.strictEqual(partial.calls, 1);
+  assert.match(partial.err.message, /Resource not accessible/);
+  // Nothing resolved: retrying with the other token is safe
+  for (const data of [undefined, null, { addComment: null }]) {
+    const retried = await run(forbidden(data));
+    assert.strictEqual(retried.calls, 2);
+    assert.deepStrictEqual(retried.value, { ok: true });
+  }
+  assert.strictEqual(hasPartialData({ data: { a: null, b: { id: 1 } } }), true);
+  assert.strictEqual(hasPartialData({ data: { a: null } }), false);
+  assert.strictEqual(hasPartialData({ data: 'text' }), false);
+  assert.strictEqual(hasPartialData(undefined), false);
 });

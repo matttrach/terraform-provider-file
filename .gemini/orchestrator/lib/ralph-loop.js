@@ -113,7 +113,8 @@ async function runGitDiffWithUnbornFallback(
   { extraArgs = [], fileArgs = [], stagedOnly = false, logFallback = false } = {},
 ) {
   const baseArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', ...extraArgs];
-  const execOptions = { cwd: root, maxBuffer: GIT_MAX_BUFFER };
+  // isUnbornHeadError matches git's English messages, so keep git from translating them.
+  const execOptions = { cwd: root, maxBuffer: GIT_MAX_BUFFER, env: { ...process.env, LC_ALL: 'C' } };
   const primaryRef = stagedOnly ? '--cached' : 'HEAD';
 
   try {

@@ -59,8 +59,18 @@ function isAuthError(err) {
 }
 
 /**
+ * Reports whether a GraphQL error response still carries data (some fields resolved).
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function hasPartialData(error) {
+  const data = error?.data;
+  return Boolean(data) && typeof data === 'object' && Object.values(data).some((v) => v !== null && v !== undefined);
+}
+
+/**
  * Wraps an Octokit `graphql` function so a failed call is retried once when
- * `shouldRetry(error)` returns true. Clients derived through `.defaults()` are
+ * `shouldRetry(error)` returns true and the response carried no partial data. Clients derived through `.defaults()` are
  * wrapped as well, so they keep the same fallback instead of bypassing it.
  * Other helpers (for example `paginate` and `endpoint`) are copied over.
  * @param {Function} graphqlFn - Octokit graphql function
@@ -72,7 +82,9 @@ export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
     try {
       return await graphqlFn(query, parameters);
     } catch (error) {
-      if (shouldRetry(error)) {
+      // A response that carries data partly succeeded (a mutation may have been applied), so it
+      // is not retried: running it again could apply the mutation twice.
+      if (!hasPartialData(error) && shouldRetry(error)) {
         return await graphqlFn(query, parameters);
       }
       throw error;

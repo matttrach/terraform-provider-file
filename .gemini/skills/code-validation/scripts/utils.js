@@ -91,7 +91,9 @@ export async function makeTargetStatus(target, { cwd, commandRunner = runCommand
     return 'exists';
   }
   const output = `${res.stderr || ''}\n${res.stdout || ''}`;
-  if (/spawn \S*make ENOENT/.test(output)) {
+  // runCommand reports a spawn failure as the error message alone, so match the whole stderr: make's
+  // own output can mention another program's spawn error (for example `spawn cmake ENOENT`).
+  if (/^spawn (?:\S*\/)?make ENOENT$/.test((res.stderr || '').trim())) {
     if (cwd && !(await fileExists(cwd))) {
       throw new Error(`Directory not found: ${cwd}`);
     }

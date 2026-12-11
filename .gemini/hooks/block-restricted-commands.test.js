@@ -605,6 +605,11 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
     await expectShellDecisions(vectors.shellCommentAllowedCommands, 'allow');
   });
 
+  await t.test('reads output redirects as redirects, not as command arguments', async () => {
+    await expectShellDecisions(vectors.outputRedirectBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.outputRedirectAllowedCommands, 'allow');
+  });
+
   await t.test('checks the path of a <rev>:<path> argument', async () => {
     await expectShellDecisions(vectors.revisionPathBlockedCommands, 'deny');
     await expectShellDecisions(vectors.revisionPathAllowedCommands, 'allow');
@@ -827,7 +832,20 @@ test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single
 
 test('globTargetsProtectedPath matches globs that name a protected path', async () => {
   const { globTargetsProtectedPath } = await import('./block-restricted-commands.mjs');
-  for (const pattern of ['.gemini/hook?/*.js', '.e*v', '.?nv', '**/.e*v*', '.git/c*', '.agents/orch*/**', 'id_*']) {
+  for (const pattern of [
+    '.gemini/hook?/*.js',
+    // The real hook files are .mjs and .json
+    '.gemini/hook?/*.mjs',
+    '.gemini/h*/b*',
+    '.agents/h*/c*.mjs',
+    '.gemini/hooks/test-*.json',
+    '.e*v',
+    '.?nv',
+    '**/.e*v*',
+    '.git/c*',
+    '.agents/orch*/**',
+    'id_*',
+  ]) {
     assert.strictEqual(globTargetsProtectedPath(pattern), true, pattern);
   }
   for (const pattern of ['**/*.js', '**/*', '*.json', '.gemini/*/SKILL.md', 'internal/**/*.go', '.gemini/hooks/x.js']) {

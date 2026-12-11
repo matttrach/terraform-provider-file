@@ -59,8 +59,18 @@ function isAuthError(err) {
 }
 
 /**
+ * Reports whether a GraphQL error response still carries data (some fields resolved).
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function hasPartialData(error) {
+  const data = error?.data;
+  return Boolean(data) && typeof data === 'object' && Object.values(data).some((v) => v !== null && v !== undefined);
+}
+
+/**
  * Wraps an Octokit `graphql` function so a failed call is retried once when
- * `shouldRetry(error)` returns true. Clients derived through `.defaults()` are
+ * `shouldRetry(error)` returns true and the response carried no partial data. Clients derived through `.defaults()` are
  * wrapped as well, so they keep the same fallback instead of bypassing it.
  * Other helpers (for example `paginate` and `endpoint`) are copied over.
  * @param {Function} graphqlFn - Octokit graphql function
@@ -72,7 +82,9 @@ export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
     try {
       return await graphqlFn(query, parameters);
     } catch (error) {
-      if (shouldRetry(error)) {
+      // A response that carries data partly succeeded (a mutation may have been applied), so it
+      // is not retried: running it again could apply the mutation twice.
+      if (!hasPartialData(error) && shouldRetry(error)) {
         return await graphqlFn(query, parameters);
       }
       throw error;
@@ -251,6 +263,21 @@ async function readGitConfig(key) {
 }
 
 /**
+ * Tells a URL (`https://...`, `ssh://...`, scp-like `git@host:owner/repo`, or a local path) apart
+ * from a remote name. Remote names may contain '/' (`team/fork`) but never ':' before a '/'.
+ * @param {string} value - Remote name or URL
+ * @returns {boolean}
+ */
+export function looksLikeUrl(value) {
+  if (value.includes('://') || value.startsWith('/') || value.startsWith('.')) {
+    return true;
+  }
+  const colon = value.indexOf(':');
+  const slash = value.indexOf('/');
+  return colon > 0 && (slash === -1 || colon < slash);
+}
+
+/**
  * Resolves the owner and repository of a remote's push URL, or of a URL given in place of a
  * remote name.
  * @param {string} remote - Remote name or URL
@@ -263,9 +290,13 @@ async function remoteRepo(remote) {
   }
   try {
     // git accepts a URL in place of a remote name for pushRemote/pushDefault
-    const isUrl = remote.includes('/') || remote.includes(':');
-    const raw = isUrl ? remote : (await sys.execFileAsync('git', ['remote', 'get-url', '--push', remote])).stdout;
-    const url = raw.trim().replace(/\.git$/, '');
+    const raw = looksLikeUrl(remote)
+      ? remote
+      : (await sys.execFileAsync('git', ['remote', 'get-url', '--push', remote])).stdout;
+    const url = raw
+      .trim()
+      .replace(/\/+$/, '')
+      .replace(/\.git$/, '');
     const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
     return match ? { owner: match[1], repo: match[2] } : null;
   } catch {

@@ -967,9 +967,13 @@ function splitStatements(rawCmdStr) {
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let escape = false;
+  // True when the previous character was an unquoted, unescaped `<` or `>`.
+  let afterRedirect = false;
 
   for (let i = 0; i < cmdStr.length; i++) {
     const char = cmdStr[i];
+    const followsRedirect = afterRedirect;
+    afterRedirect = false;
 
     if (escape) {
       if (char === '\n') {
@@ -1000,6 +1004,19 @@ function splitStatements(rawCmdStr) {
     }
 
     if (!inSingleQuote && !inDoubleQuote) {
+      // `2>&1`, `<&3`, `&>log`, and `>|log` are redirects, not `&` or `|` separators.
+      if (
+        (char === '&' && (followsRedirect || cmdStr[i + 1] === '>')) ||
+        (char === '|' && followsRedirect && cmdStr[i - 1] === '>')
+      ) {
+        current += char;
+        continue;
+      }
+      if (char === '<' || char === '>') {
+        afterRedirect = true;
+        current += char;
+        continue;
+      }
       if (char === '\n' || char === ';') {
         if (current.trim()) {
           statements.push(current.trim());
@@ -1036,16 +1053,18 @@ function splitStatements(rawCmdStr) {
 }
 
 /**
- * Token that tokenize emits for an unquoted input redirect (`<`, `<<`, `<<-`, `<<<`, `<>`).
- * The word after it is the redirect's file, here-document delimiter, or here-string, not an
- * argument of the command. The NUL character cannot appear in a shell word.
+ * Token that tokenize emits for an unquoted redirect: input (`<`, `<<`, `<<-`, `<<<`, `<>`) or
+ * output (`>`, `>>`, `>|`, `&>`, `&>>`, `>&file`). The word after it is the redirect's file,
+ * here-document delimiter, or here-string, not an argument of the command. The NUL character
+ * cannot appear in a shell word.
  */
-const STDIN_REDIRECT = '\u0000<';
+const REDIRECT = '\u0000<';
 
 /**
- * Tokenizes a single command statement into words, respecting quotes. An input redirect
- * becomes the STDIN_REDIRECT token, and a file descriptor number written right before it
- * (`0<file`) is dropped.
+ * Tokenizes a single command statement into words, respecting quotes. A redirect becomes the
+ * REDIRECT token, and a file descriptor number written right before it (`0<file`, `2>log`) or
+ * the `&` of `&>` is dropped. A descriptor duplication or close (`2>&1`, `>&-`) has no file
+ * word and is dropped entirely.
  */
 function tokenize(statement) {
   const tokens = [];
@@ -1053,9 +1072,13 @@ function tokenize(statement) {
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let escape = false;
+  // True when the last character added to `current` was an unquoted, unescaped `&`.
+  let afterAmpersand = false;
 
   for (let i = 0; i < statement.length; i++) {
     const char = statement[i];
+    const followsAmpersand = afterAmpersand;
+    afterAmpersand = false;
 
     if (escape) {
       if (char === '\n') {
@@ -1101,13 +1124,38 @@ function tokenize(statement) {
         if ((count === 2 && statement[i + 1] === '-') || (count === 1 && statement[i + 1] === '>')) {
           i++;
         }
-        tokens.push(STDIN_REDIRECT);
+        tokens.push(REDIRECT);
+        continue;
+      }
+      if (char === '>') {
+        const word = followsAmpersand ? current.slice(0, -1) : current;
+        if (word && !/^\d+$/.test(word)) {
+          tokens.push(word);
+        }
+        current = '';
+        if (statement[i + 1] === '>' || statement[i + 1] === '|') {
+          i++;
+        }
+        if (statement[i + 1] === '&') {
+          i++;
+          const dup = /^(?:\d+|-)(?=$|[\s;|&()<>])/.exec(statement.slice(i + 1));
+          if (dup) {
+            i += dup[0].length;
+            continue;
+          }
+        }
+        tokens.push(REDIRECT);
+        continue;
+      }
+      if (char === '&') {
+        afterAmpersand = true;
+        current += char;
         continue;
       }
       // \s is wider than bash's word separators (space, tab, newline): it also splits on \r, \v, \f,
       // and NBSP. normalizeShellSource has already applied bash's rules, so the extra splits only
       // produce more words to check, which fails safe.
-      if (/\s/.test(char) || char === '(' || char === ')' || char === '>' || char === '{' || char === '}') {
+      if (/\s/.test(char) || char === '(' || char === ')' || char === '{' || char === '}') {
         if (current) {
           tokens.push(current);
           current = '';
@@ -1136,16 +1184,17 @@ function extractExecutables(rawTokens, depth = 0) {
     throw new Error('Recursion depth exceeded');
   }
   const executables = [];
-  // The shell removes input redirects before it runs the command, so their words are not
-  // arguments: in `python3 <<'EOF'` the delimiter is not a script operand, and python3 reads
-  // its code from stdin. The redirect files are kept as a pseudo-executable so the path rules
-  // still see them (`cat < .env`).
+  // The shell removes redirects before it runs the command, so their words are not arguments:
+  // in `python3 <<'EOF'` the delimiter is not a script operand, and python3 reads its code from
+  // stdin; in `echo x | bash 2>log` bash still reads stdin, and in `git stash > list` the stash
+  // is pushed. The redirect files are kept as a pseudo-executable so the path rules still see
+  // them (`cat < .env`, `echo x > .gemini/settings.json`).
   const tokens = [];
   const redirectWords = [];
   for (let i = 0; i < rawTokens.length; i++) {
-    if (rawTokens[i] !== STDIN_REDIRECT) {
+    if (rawTokens[i] !== REDIRECT) {
       tokens.push(rawTokens[i]);
-    } else if (i + 1 < rawTokens.length && rawTokens[i + 1] !== STDIN_REDIRECT) {
+    } else if (i + 1 < rawTokens.length && rawTokens[i + 1] !== REDIRECT) {
       redirectWords.push(rawTokens[++i]);
     }
   }
@@ -1437,10 +1486,7 @@ function extractExecutables(rawTokens, depth = 0) {
             continue;
           }
 
-          // Check if it is a flag that consumes argument, if so, we should consume the next token
-          // Check if it is a flag that *might* be a blacklist path.
-          // This seems to be the problematic part causing false negatives?
-          // If flag starts with -, skip it but don't just increment idx once.
+          // 4. Any other flag takes no value: skip just the flag.
           idx++;
           continue;
         }
@@ -2031,7 +2077,7 @@ const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch']);
 
 /**
  * Protected sample paths, each paired with a decoy that differs only in the protected name.
- * Stripping wildcards misses patterns such as `.gemini/hook?/*.js` or `.e*v`, so a glob is
+ * Stripping wildcards misses patterns such as `.gemini/hook?/*.mjs` or `.e*v`, so a glob is
  * also matched against these samples. A glob that matches the sample but not its decoy names
  * the protected path; one that matches both (`**\/*.js`) is a broad wildcard and is left to
  * the tool's default excludes and .gitignore filtering.
@@ -2043,10 +2089,16 @@ const PROTECTED_GLOB_SAMPLES = [
   ['x/.env.local', 'x/.qqq.local'],
   ['.gemini/hooks', '.gemini/qqqqq'],
   ['.gemini/hooks/x.js', '.gemini/qqqqq/x.js'],
+  ['.gemini/hooks/block-restricted-commands.mjs', '.gemini/qqqqq/qqqqqqqqqqqqqqqqqqqqqqqqq.mjs'],
+  ['.gemini/hooks/constants.mjs', '.gemini/qqqqq/qqqqqqqqq.mjs'],
+  ['.gemini/hooks/test-vectors.json', '.gemini/qqqqq/qqqqqqqqqqqq.json'],
   ['.gemini/orchestrator', '.gemini/qqqqqqqqqqqq'],
   ['.gemini/orchestrator/x.js', '.gemini/qqqqqqqqqqqq/x.js'],
   ['.gemini/settings.json', '.gemini/qqqqqqqq.json'],
   ['.agents/hooks/x.js', '.agents/qqqqq/x.js'],
+  ['.agents/hooks/block-restricted-commands.mjs', '.agents/qqqqq/qqqqqqqqqqqqqqqqqqqqqqqqq.mjs'],
+  ['.agents/hooks/constants.mjs', '.agents/qqqqq/qqqqqqqqq.mjs'],
+  ['.agents/hooks/test-vectors.json', '.agents/qqqqq/qqqqqqqqqqqq.json'],
   ['.agents/orchestrator/x.js', '.agents/qqqqqqqqqqqq/x.js'],
   ['.git', '.qqq'],
   ['.git/config', '.qqq/config'],

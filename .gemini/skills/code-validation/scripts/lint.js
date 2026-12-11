@@ -306,6 +306,11 @@ const NOT_SHELL_EXTENSIONS = new Set(['.md', '.js', '.mjs']);
 async function hasShellShebang(file) {
   let handle;
   try {
+    // Opening a FIFO or device (directly or through a symlink) can block forever; only regular
+    // files can be scripts.
+    if (!(await fs.stat(file)).isFile()) {
+      return false;
+    }
     handle = await fs.open(file, 'r');
     const buf = new Uint8Array(256);
     const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
@@ -367,7 +372,9 @@ function failure(message, stdio, code = 1) {
  * @returns {object}
  */
 export function explainMissingTool(result, stdio) {
-  const match = !result.success && /spawn (\S+) ENOENT/.exec(result.stderr || '');
+  // runCommand reports a spawn failure as the error message alone; anchoring keeps a tool's own
+  // output that merely mentions such an error from being relabeled.
+  const match = !result.success && /^spawn (\S+) ENOENT$/.exec((result.stderr || '').trim());
   if (!match) {
     return result;
   }

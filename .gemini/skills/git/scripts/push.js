@@ -9,6 +9,8 @@ export const CANONICAL_UPSTREAM_PATTERNS = [/[/:](rancher)\//i, /[/:](rancher-sa
  * Returns the default branch names recorded by every remote's `HEAD` symref (`origin/HEAD`,
  * `upstream/HEAD`, ...), deduplicated. Empty when no remote has one (e.g. `git remote set-head`
  * was never run); main and master stay protected regardless.
+ * Fails open by design: when the refs cannot be read it warns and returns an empty list, so a
+ * broken ref store only narrows protection to main/master instead of blocking every push.
  * @param {import('simple-git').SimpleGit} git
  * @returns {Promise<Array<string>>}
  */

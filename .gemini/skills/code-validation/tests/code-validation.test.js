@@ -10,6 +10,7 @@ import { parseFormatArgs, runFormat, SUPPORTED_TARGETS } from '../scripts/format
 import {
   buildNonGoMakeArgs,
   discoverFmtPrerequisites,
+  explainMissingTool,
   discoverLintPrerequisites,
   isGoTarget,
   parseRulePrerequisites,
@@ -1512,6 +1513,21 @@ test('code-validation skill - downstream layout support', async (t) => {
     assert.strictEqual(await makeTargetStatus('test', { cwd: os.tmpdir(), commandRunner: runner }), 'missing');
   });
 
+  await t.test('makeTargetStatus only treats a spawn error of make itself as a missing make', async () => {
+    // make's own output can name another program's spawn error; that is a recipe failure, not a missing make
+    const cmakeMissing = async () => ({
+      success: false,
+      code: 2,
+      stdout: '',
+      stderr: 'Error: spawn cmake ENOENT\nmake: *** [unit] Error 1',
+    });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: cmakeMissing }), 'exists');
+    const quoted = async () => ({ success: false, code: 2, stdout: '', stderr: 'tool: spawn make ENOENT (retrying)' });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: quoted }), 'exists');
+    const absolute = async () => ({ success: false, code: 1, stdout: '', stderr: 'spawn /usr/bin/make ENOENT' });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: absolute }), 'no-make');
+  });
+
   await t.test('makeTargetStatus reports a missing directory instead of a missing make', async () => {
     const missingDir = path.join(os.tmpdir(), `no-such-dir-${process.pid}-${Date.now()}`);
     // The real spawn fails with ENOENT for the missing cwd, the same error as a missing make
@@ -1922,6 +1938,54 @@ test('listShellScripts checks new untracked scripts but not ignored ones', async
     };
     const { files } = await listShellScripts(runner, dir);
     assert.deepStrictEqual(files, ['new-tool', 'new.sh', 'tracked.sh']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('explainMissingTool only rewrites a bare spawn ENOENT error', () => {
+  const bare = explainMissingTool({ success: false, code: 1, stdout: '', stderr: 'spawn rga ENOENT' }, 'pipe');
+  assert.strictEqual(bare.code, 127);
+  assert.match(bare.stderr, /'rga' is not installed or not on PATH/);
+  // A tool's own output that mentions a spawn error is left alone
+  const mixed = {
+    success: false,
+    code: 1,
+    stdout: '',
+    stderr: 'In a.sh line 3:\nError: spawn rga ENOENT\n1 error found',
+  };
+  assert.deepStrictEqual(explainMissingTool(mixed, 'pipe'), mixed);
+  const ok = { success: true, code: 0, stdout: 'spawn rga ENOENT', stderr: '' };
+  assert.deepStrictEqual(explainMissingTool(ok, 'pipe'), ok);
+});
+
+test('listShellScripts skips non-regular files instead of blocking on them', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-fifo-sh-'));
+  try {
+    const fifo = path.join(dir, 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    await fs.symlink('pipe', path.join(dir, 'link-to-pipe'));
+    const runner = async () => ({ success: true, code: 0, stdout: 'link-to-pipe\0', stderr: '' });
+    let settled = false;
+    // Settle into a value right away so an early rejection is never reported as unhandled
+    const outcome = listShellScripts(runner, dir).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    );
+    outcome.then(() => {
+      settled = true;
+    });
+    // Without the check the open blocks on the FIFO; writing to it then unblocks it so the
+    // assertion below fails instead of hanging the test run.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const blocked = !settled;
+    if (blocked) {
+      await fs.writeFile(fifo, '#!/bin/sh\n');
+    }
+    const { value, error } = await outcome;
+    assert.strictEqual(blocked, false, 'listShellScripts blocked opening the FIFO');
+    assert.strictEqual(error, undefined);
+    assert.deepStrictEqual(value.files, []);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

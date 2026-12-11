@@ -188,6 +188,8 @@ export function summarizeJob(job) {
     name: job.name,
     status: job.status,
     conclusion: job.conclusion,
+    // Re-running a job keeps its name; the attempt tells which run these results came from.
+    runAttempt: job.run_attempt,
     startedAt: job.started_at,
     completedAt: job.completed_at,
     url: job.html_url,

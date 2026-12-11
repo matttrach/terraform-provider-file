@@ -187,6 +187,11 @@ export function buildSearchArgs(options) {
   if (options.diffRegex) {
     args.push(`-G${options.diffRegex}`);
   }
+  if (options.pickaxe || options.diffRegex) {
+    // -S/-G search a textconv driver's output by default; match the committed text instead, the
+    // same text --show-matches prints.
+    args.push('--no-textconv');
+  }
   if (options.ignoreCase) {
     args.push('--regexp-ignore-case');
   }
@@ -212,12 +217,12 @@ export function buildSearchArgs(options) {
   if (options.showMatches) {
     // Deliberately no --pickaxe-all: only the files whose diff matched -S/-G are printed, which is
     // what --show-matches wants.
-    // Fixed a/ and b/ prefixes keep the header parseable under diff.noprefix or diff.mnemonicPrefix,
-    // and --no-textconv shows the committed text rather than a conversion driver's output.
+    // Fixed a/ and b/ prefixes keep the header parseable under diff.noprefix or diff.mnemonicPrefix.
+    // --no-textconv (added with -S/-G above, which --show-matches requires) shows the committed text
+    // rather than a conversion driver's output.
     args.push(
       '-p',
       '--no-ext-diff',
-      '--no-textconv',
       '--src-prefix=a/',
       '--dst-prefix=b/',
       `--unified=${options.context ?? DEFAULT_MATCH_CONTEXT}`,

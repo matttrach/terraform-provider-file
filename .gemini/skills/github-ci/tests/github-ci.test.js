@@ -13,12 +13,14 @@ import {
   parseRepoSpec,
   sys,
   wrapGraphqlWithFallback,
+  hasPartialData,
 } from '../scripts/auth.js';
 import { downloadLogs, parseDownloadArgs, resolveDownloadTarget, safeJobFileName } from '../scripts/download_logs.js';
 import { findFailedRuns, parseRunArgs } from '../scripts/find_failed_runs.js';
 import { getFailedLog, parseFailedLogArgs } from '../scripts/get_failed_log.js';
 import { listRuns } from '../scripts/list_runs.js';
 import { parseSearchArgs, searchLogs } from '../scripts/search_logs.js';
+import { summarizeJob } from '../scripts/view_run.js';
 import { isFailedJob, parsePositiveInt, parseRunId, viewRunHint } from '../scripts/utils.js';
 
 /**
@@ -2411,4 +2413,53 @@ test('resolveDownloadTarget uses -R and searches every branch of another reposit
 
 test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
+});
+
+test('wrapGraphqlWithFallback does not retry a response that carries partial data', async () => {
+  const forbidden = (data) =>
+    Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
+  const run = async (error) => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      if (calls === 1) {
+        throw error;
+      }
+      return { ok: true };
+    };
+    const wrapped = wrapGraphqlWithFallback(fn, () => true);
+    const outcome = await wrapped('mutation { x }').then(
+      (value) => ({ value }),
+      (err) => ({ err }),
+    );
+    return { calls, ...outcome };
+  };
+  // Part of the mutation went through: running it again could apply it twice
+  const partial = await run(forbidden({ addComment: { id: 'C1' }, other: null }));
+  assert.strictEqual(partial.calls, 1);
+  assert.match(partial.err.message, /Resource not accessible/);
+  // Nothing resolved: retrying with the other token is safe
+  for (const data of [undefined, null, { addComment: null }]) {
+    const retried = await run(forbidden(data));
+    assert.strictEqual(retried.calls, 2);
+    assert.deepStrictEqual(retried.value, { ok: true });
+  }
+  assert.strictEqual(hasPartialData({ data: { a: null, b: { id: 1 } } }), true);
+  assert.strictEqual(hasPartialData({ data: { a: null } }), false);
+  assert.strictEqual(hasPartialData({ data: 'text' }), false);
+  assert.strictEqual(hasPartialData(undefined), false);
+});
+
+test('summarizeJob reports which run attempt a job belongs to', () => {
+  const job = {
+    id: 7,
+    name: 'unit',
+    status: 'completed',
+    conclusion: 'failure',
+    run_attempt: 2,
+    steps: [{ number: 3, name: 'Test', conclusion: 'failure' }],
+  };
+  const summary = summarizeJob(job);
+  assert.strictEqual(summary.runAttempt, 2);
+  assert.deepStrictEqual(summary.failedSteps, [{ number: 3, name: 'Test', conclusion: 'failure' }]);
 });

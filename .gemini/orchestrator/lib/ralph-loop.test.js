@@ -305,6 +305,36 @@ test('captureGitState mock execution', async (t) => {
     assert.ok(executedCommands.some((c) => c.includes('--cached')));
   });
 
+  await t.test('runs git diff with LC_ALL=C so unborn-HEAD detection sees English messages', async () => {
+    const diffLocales = [];
+    const mockExec = async (cmd, args, opts) => {
+      const fullCmd = `${cmd} ${args.join(' ')}`;
+      if (fullCmd.includes('status --porcelain')) {
+        return { stdout: 'A  newfile.go\n' };
+      }
+      if (args.includes('diff')) {
+        diffLocales.push(opts?.env?.LC_ALL);
+        if (fullCmd.includes('HEAD')) {
+          throw new Error('fatal: ambiguous argument "HEAD": unknown revision or path not in the working tree.');
+        }
+        return { stdout: fullCmd.includes('--name-only') ? 'newfile.go\n' : 'diff --git a/newfile.go b/newfile.go\n' };
+      }
+      return { stdout: '' };
+    };
+
+    await captureGitState({
+      repoRoot: process.cwd(),
+      planPath: '/nonexistent/plan.md',
+      stageBeforeIteration: false,
+      execFn: mockExec,
+    });
+
+    assert.ok(diffLocales.length >= 2, `expected the HEAD diff and its fallback, got ${diffLocales.length}`);
+    for (const locale of diffLocales) {
+      assert.strictEqual(locale, 'C');
+    }
+  });
+
   await t.test('falls back to empty tree diff with --cached when HEAD is unborn and simple diff fails', async () => {
     const executedCommands = [];
     const mockExec = async (cmd, args) => {

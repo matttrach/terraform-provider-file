@@ -197,6 +197,7 @@ test('git skill - buildSearchArgs', async (t) => {
       '--author=-a',
       '--since=1 week ago',
       '-S-y',
+      '--no-textconv',
       '--regexp-ignore-case',
       '--fixed-strings',
       '--all-match',
@@ -214,10 +215,18 @@ test('git skill - buildSearchArgs', async (t) => {
     assert.ok(!buildSearchArgs({ diffRegex: 'x' }).includes('--pickaxe-all'));
   });
 
+  await t.test('matches -S/-G against the committed text, not textconv output', () => {
+    assert.ok(buildSearchArgs({ pickaxe: 'x' }).includes('--no-textconv'));
+    assert.ok(buildSearchArgs({ diffRegex: 'x', includeFiles: true }).includes('--no-textconv'));
+    const shown = buildSearchArgs({ diffRegex: 'x', showMatches: true });
+    assert.strictEqual(shown.filter((a) => a === '--no-textconv').length, 1);
+    assert.ok(!buildSearchArgs({ grep: ['x'] }).includes('--no-textconv'));
+  });
+
   await t.test('uses the default limit and --all', () => {
     const args = buildSearchArgs({ diffRegex: 'x', allRefs: true });
     assert.ok(args.includes(`--max-count=${DEFAULT_SEARCH_LIMIT + 1}`));
-    assert.deepStrictEqual(args.slice(-4), ['-Gx', '--exclude=refs/stash', '--all', '--']);
+    assert.deepStrictEqual(args.slice(-5), ['-Gx', '--no-textconv', '--exclude=refs/stash', '--all', '--']);
   });
 });
 

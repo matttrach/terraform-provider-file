@@ -19,6 +19,7 @@ import {
   PROJECT_ACCESS_HINT,
   sys,
   wrapGraphqlWithFallback,
+  hasPartialData,
 } from '../scripts/auth.js';
 import {
   assertReadOnly,
@@ -1755,4 +1756,39 @@ test('assertReadOnly can keep query file tokens out of its errors', () => {
 
 test('earlier tests leave no mocks installed', () => {
   assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
+});
+
+test('wrapGraphqlWithFallback does not retry a response that carries partial data', async () => {
+  const forbidden = (data) =>
+    Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
+  const run = async (error) => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      if (calls === 1) {
+        throw error;
+      }
+      return { ok: true };
+    };
+    const wrapped = wrapGraphqlWithFallback(fn, () => true);
+    const outcome = await wrapped('mutation { x }').then(
+      (value) => ({ value }),
+      (err) => ({ err }),
+    );
+    return { calls, ...outcome };
+  };
+  // Part of the mutation went through: running it again could apply it twice
+  const partial = await run(forbidden({ addComment: { id: 'C1' }, other: null }));
+  assert.strictEqual(partial.calls, 1);
+  assert.match(partial.err.message, /Resource not accessible/);
+  // Nothing resolved: retrying with the other token is safe
+  for (const data of [undefined, null, { addComment: null }]) {
+    const retried = await run(forbidden(data));
+    assert.strictEqual(retried.calls, 2);
+    assert.deepStrictEqual(retried.value, { ok: true });
+  }
+  assert.strictEqual(hasPartialData({ data: { a: null, b: { id: 1 } } }), true);
+  assert.strictEqual(hasPartialData({ data: { a: null } }), false);
+  assert.strictEqual(hasPartialData({ data: 'text' }), false);
+  assert.strictEqual(hasPartialData(undefined), false);
 });

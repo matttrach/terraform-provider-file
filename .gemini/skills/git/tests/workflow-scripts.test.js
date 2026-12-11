@@ -1304,6 +1304,19 @@ test('git skill - getDefaultBranches tolerates an empty for-each-ref result', as
   assert.deepStrictEqual(await getDefaultBranches({ raw: async () => '' }), []);
 });
 
+test('git skill - getDefaultBranches warns and falls back to main/master when refs cannot be read', async (t) => {
+  const warnings = [];
+  t.mock.method(console, 'warn', (msg) => warnings.push(String(msg)));
+  const broken = {
+    raw: async () => {
+      throw new Error('fatal: bad object refs/remotes/origin/HEAD');
+    },
+  };
+  assert.deepStrictEqual(await getDefaultBranches(broken), []);
+  assert.strictEqual(warnings.length, 1);
+  assert.match(warnings[0], /only main\/master are protected: fatal: bad object/);
+});
+
 test('git skill - SKILL.md rebase section lists every guard rebase.js enforces', async () => {
   const skillDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const skill = await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8');

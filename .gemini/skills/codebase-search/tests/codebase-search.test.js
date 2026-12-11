@@ -281,7 +281,7 @@ test('codebase-search skill - utils.js', async (t) => {
     }
   });
 
-  await t.test('isExcludedByAIExclude treats a symlink to the repository root like the root', async () => {
+  await t.test('isExcludedByAIExclude blocks a symlink to the repository root but not the root', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-rootlink-'));
     try {
       await runCommand('git', ['init'], { cwd: tmpDir });
@@ -290,8 +290,12 @@ test('codebase-search skill - utils.js', async (t) => {
       await fs.writeFile(path.join(tmpDir, 'secret_dir', 'hidden.txt'), 'secret', 'utf8');
       await fs.symlink('.', path.join(tmpDir, 'self'));
 
-      // Resolves to an empty relative path; git would reject that pathspec and the check would throw
-      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'self'), tmpDir), false);
+      // Entries under the link would dodge anchored patterns, so the link itself is blocked
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'self'), tmpDir), true);
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'self') + path.sep, tmpDir), true);
+      // A real directory is still judged by its contents (callers never pass the root itself)
+      await fs.mkdir(path.join(tmpDir, 'docs'));
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'docs'), tmpDir), false);
       // Excluded files reached through the link are still blocked
       assert.strictEqual(
         await isExcludedByAIExclude(path.join(tmpDir, 'self', 'secret_dir', 'hidden.txt'), tmpDir),
