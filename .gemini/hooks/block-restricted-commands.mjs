@@ -615,6 +615,84 @@ function isUnsafeAwkInvocation(args) {
   return false;
 }
 
+/** npm/npx options that take the next word as their value. */
+const NPM_OPTIONS_WITH_VALUE = new Set([
+  '-p',
+  '--package',
+  '-w',
+  '--workspace',
+  '--prefix',
+  '--registry',
+  '--cache',
+  '--userconfig',
+  '--loglevel',
+  '--node-options',
+  '--script-shell',
+]);
+
+/** npm/npx options that take no value. Any other long option is assumed to take one. */
+const NPM_BOOLEAN_OPTIONS = new Set([
+  '--yes',
+  '--no',
+  '--quiet',
+  '--silent',
+  '--no-install',
+  '--ignore-existing',
+  '--offline',
+  '--prefer-offline',
+  '--prefer-online',
+  '--workspaces',
+  '--include-workspace-root',
+]);
+
+/**
+ * Returns true when npx, `npm exec`, or `npm x` gets `-c`/`--call`, which runs its value
+ * as a shell command string (`npx -c 'rm -rf x'`). Only options before the package name
+ * belong to npm: in `npx prettier -c .` the `-c` is prettier's `--check`.
+ * @param {string} baseName - The executable name
+ * @param {string[]} args - Its arguments
+ * @returns {boolean}
+ */
+export function runsPackageShellCommand(baseName, args) {
+  /**
+   * Scans npm options from `start` and returns whether one is `-c`/`--call`, or else
+   * the index of the first operand (-1 when there is none).
+   */
+  const scanOptions = (start) => {
+    for (let i = start; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === '--') {
+        return { operand: -1 };
+      }
+      // `-c` alone, `--call`, or a cluster of boolean short options ending in c (`-yc`).
+      if (/^(?:-[yqs]*c|--call)(?:=|$)/.test(arg) || /^-[yqs]*c./.test(arg)) {
+        return { call: true };
+      }
+      if (!arg.startsWith('-')) {
+        return { operand: i };
+      }
+      if (arg.includes('=')) {
+        continue;
+      }
+      if (NPM_OPTIONS_WITH_VALUE.has(arg) || (arg.startsWith('--') && !NPM_BOOLEAN_OPTIONS.has(arg))) {
+        i++;
+      }
+    }
+    return { operand: -1 };
+  };
+  if (baseName === 'npx') {
+    return Boolean(scanOptions(0).call);
+  }
+  if (baseName !== 'npm') {
+    return false;
+  }
+  const command = scanOptions(0);
+  if (command.call || command.operand === -1 || !['exec', 'x'].includes(args[command.operand])) {
+    return Boolean(command.call);
+  }
+  return Boolean(scanOptions(command.operand + 1).call);
+}
+
 /**
  * Returns true when rsync arguments delete files or name a command to run
  * (`--delete`, `--remove-source-files`, `-e`/`--rsh`, `--rsync-path`).
@@ -1338,6 +1416,11 @@ function extractExecutables(rawTokens, depth = 0) {
       let payloadFoundInWrapper = false;
       while (idx < tokens.length) {
         const flag = tokens[idx];
+        // `command -v rm` and `command -V rm` only print how the name resolves.
+        if (baseName === 'command' && /^-[pvV]*[vV][pvV]*$/.test(flag)) {
+          payloadFoundInWrapper = true;
+          break;
+        }
         if ((baseName === 'env' || baseName === 'sudo') && !flag.startsWith('-') && isOpaqueWrapperAssignment(flag)) {
           executables.push(denyMarker());
           return executables;
@@ -1633,7 +1716,8 @@ function extractExecutables(rawTokens, depth = 0) {
     }
     if (
       (AWK_BINS.has(baseName) && isUnsafeAwkInvocation(args)) ||
-      (baseName === 'rsync' && isUnsafeRsyncInvocation(args))
+      (baseName === 'rsync' && isUnsafeRsyncInvocation(args)) ||
+      runsPackageShellCommand(baseName, args)
     ) {
       executables.push(denyMarker());
       return executables;
@@ -2107,6 +2191,36 @@ function isStatementMutatingGit(statement) {
   return false;
 }
 
+/** `git symbolic-ref` options that do not write a ref. */
+const SYMBOLIC_REF_READ_OPTIONS = new Set(['-q', '--quiet', '--short', '--no-short', '--recurse', '--no-recurse']);
+
+/**
+ * Reports whether `git symbolic-ref` only reads a ref: one operand (`HEAD`) and only read
+ * options. A second operand sets the ref, and `-d`/`--delete`/`-m` write too. A variable
+ * could expand to several words, so any `$` counts as a write.
+ * @param {string[]} subArgs - The arguments after `symbolic-ref`
+ * @returns {boolean}
+ */
+function isSymbolicRefRead(subArgs) {
+  let operands = 0;
+  let endOfOptions = false;
+  for (const arg of subArgs) {
+    if (arg.includes('$')) {
+      return false;
+    }
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true;
+    } else if (!endOfOptions && arg.startsWith('-')) {
+      if (!SYMBOLIC_REF_READ_OPTIONS.has(arg)) {
+        return false;
+      }
+    } else {
+      operands++;
+    }
+  }
+  return operands === 1;
+}
+
 const TAG_LIST_FILTERS = new Set(['--contains', '--no-contains', '--merged', '--no-merged', '--points-at']);
 
 /**
@@ -2114,13 +2228,49 @@ const TAG_LIST_FILTERS = new Set(['--contains', '--no-contains', '--merged', '--
  * The sub-verb must be the first argument: `git stash -p list` is a push that stashes `list`.
  * @param {string} subCmd - The git subcommand
  * @param {Array<string>} subArgs - The arguments after the subcommand
- * @returns {boolean} True for `git stash list|show` and `git worktree list`
+ * @returns {boolean} True for `git stash list|show`, `git worktree list`, and a
+ *   `git symbolic-ref` read
  */
 function isReadOnlyGitForm(subCmd, subArgs) {
+  if (subCmd === 'symbolic-ref') {
+    return isSymbolicRefRead(subArgs);
+  }
   if (subCmd === 'stash') {
     return subArgs[0] === 'list' || subArgs[0] === 'show';
   }
   return subCmd === 'worktree' && subArgs[0] === 'list';
+}
+
+/** A `${name<op>word}` expansion whose word is used when the variable is unset, empty, or set. */
+const PARAMETER_EXPANSION_WITH_WORD = /\$\{(?:[A-Za-z_]\w*|\d+):?[-=+?]([^{}]*)\}/g;
+/** A plain `${name}` or `$name` expansion. */
+const PLAIN_PARAMETER_EXPANSION = /\$\{(?:[A-Za-z_]\w*|\d+)\}|\$(?:[A-Za-z_]\w*|\d)/g;
+
+/**
+ * Returns the words a parameter expansion in `word` may become, for the path rules: with
+ * each `${x:-word}`/`${x-word}`/`${x:=word}`/`${x:+word}` replaced by its word, and with
+ * every expansion removed, and each of those split at whitespace. A variable the hook cannot
+ * see may be unset or empty, so `cat ${x:-.env}` reads `.env` and `cat .e${x}nv` may read it too.
+ * @param {string} word - A word of the command, quotes already removed
+ * @returns {string[]} The candidates, empty when the word has no expansion
+ */
+export function parameterExpansionCandidates(word) {
+  if (!word.includes('$')) {
+    return [];
+  }
+  const expand = (useWord) => {
+    let current = word;
+    for (let previous = ''; previous !== current;) {
+      previous = current;
+      current = current.replace(PARAMETER_EXPANSION_WITH_WORD, (_, value) => (useWord ? value : ''));
+    }
+    return current.replace(PLAIN_PARAMETER_EXPANSION, '').replace(/["']/g, '');
+  };
+  // An unquoted expansion is split into words, so `${x:-"a .env"}` also names `.env`.
+  const expanded = [expand(true), expand(false)];
+  return [...new Set([...expanded, ...expanded.flatMap((candidate) => candidate.split(/\s+/))])].filter(
+    (candidate) => candidate && candidate !== word,
+  );
 }
 
 function isPathBlacklisted(target) {
@@ -2187,7 +2337,7 @@ function isPathBlacklisted(target) {
 }
 
 /** Names of the content-search tool: the built-in and the orchestrator's alias. */
-const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch']);
+const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch', 'search_file_content']);
 
 /**
  * Protected sample paths, each paired with a decoy that differs only in the protected name.
@@ -2463,7 +2613,8 @@ function evaluateRules(tool_name, tool_input) {
   }
   // no_ignore searches gitignored files (local .env files, logs); read those with the git
   // skill's read-ignored-file.js, which enforces .aiexclude. GrepSearch is the orchestrator's
-  // alias for grep_search (registered in agent-runner.js) and takes the same input.
+  // alias for grep_search (registered in agent-runner.js) and search_file_content is the
+  // tool's older Gemini CLI name; both take the same input.
   if (GREP_TOOL_NAMES.has(tool_name) && tool_input?.no_ignore === true) {
     return 'deny';
   }
@@ -2483,6 +2634,21 @@ function evaluateRules(tool_name, tool_input) {
         : '';
     const inShellDir = (word) =>
       shellDir && !word.startsWith('/') && !word.startsWith('~') ? [path.posix.join(shellDir, word)] : [];
+    // The tokenizer splits `${x:-.env}` at its braces, so parameter expansions are checked
+    // in the raw text: each word that holds one, and each `${x:-word}` on its own (its word
+    // may contain spaces).
+    const expansionWords = [
+      ...cmdStr.split(/[\s;|&<>()]+/),
+      ...[...cmdStr.matchAll(PARAMETER_EXPANSION_WITH_WORD)].map((match) => match[0]),
+    ];
+    for (const word of expansionWords) {
+      const candidates = parameterExpansionCandidates(word.replace(/["']/g, '')).map((candidate) =>
+        path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase()),
+      );
+      if (candidates.flatMap((candidate) => [candidate, ...inShellDir(candidate)]).some(isPathBlacklisted)) {
+        return 'deny';
+      }
+    }
     for (const exec of execs) {
       const canonicalExec = path.posix.normalize(exec.executable.replace(/\\/g, '/').toLowerCase());
       const execStripped = canonicalExec.replace(/^\/usr\/(?:local\/)?(?:bin|sbin)\//, '');

@@ -222,7 +222,8 @@ export async function getInProgressOperations({ git = simpleGit() } = {}) {
  */
 export async function getStatus({ git = simpleGit() } = {}) {
   // --no-optional-locks: do not take the index lock to refresh stat data, so a status call never
-  // collides with another git process (an IDE or another agent). --show-stash needs git 2.35+.
+  // collides with another git process (an IDE or another agent). --show-stash reports
+  // the stash count in porcelain v2 only from git 2.35; older git reports 0 (before 2.12 it rejects it).
   // --untracked-files=normal overrides status.showUntrackedFiles=no, which would hide untracked files
   // and report a dirty tree as clean.
   const raw = await git.raw([

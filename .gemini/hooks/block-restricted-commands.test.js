@@ -649,7 +649,15 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
     const hookMatchers = settings.hooks.BeforeTool.filter((entry) =>
       entry.hooks.some((hook) => hook.command.includes('block-restricted-commands.mjs')),
     ).map((entry) => new RegExp(entry.matcher));
-    const fileTools = ['read_file', 'read_many_files', 'list_directory', 'glob', 'grep_search', 'GrepSearch'];
+    const fileTools = [
+      'read_file',
+      'read_many_files',
+      'list_directory',
+      'glob',
+      'grep_search',
+      'GrepSearch',
+      'search_file_content',
+    ];
     for (const tool of [...fileTools, 'write_file', 'replace', 'run_shell_command', 'web_fetch']) {
       assert.ok(
         hookMatchers.some((re) => re.test(tool)),
@@ -892,5 +900,62 @@ test('heredocDelimiter applies bash quote removal', async () => {
   ];
   for (const [word, expected] of cases) {
     assert.strictEqual(heredocDelimiter(word), expected, word);
+  }
+});
+
+test('runsPackageShellCommand finds npm -c/--call only before the package name', async () => {
+  const { runsPackageShellCommand } = await import('./block-restricted-commands.mjs');
+  const yes = [
+    ['npx', ['-c', 'rm -rf x']],
+    ['npx', ['--call', 'rm -rf x']],
+    ['npx', ['--call=rm -rf x']],
+    ['npx', ['-yc', 'rm -rf x']],
+    ['npx', ['-crm -rf x']],
+    ['npx', ['-p', 'cowsay', '-c', 'cowsay hi']],
+    ['npx', ['--registry', 'https://r.example', '-c', 'x']],
+    ['npx', ['--unknown-option', 'value', '-c', 'x']],
+    ['npm', ['exec', '-c', 'x']],
+    ['npm', ['x', '--call', 'x']],
+    ['npm', ['--prefix', 'dir', 'exec', '-c', 'x']],
+    ['npm', ['-c', 'x']],
+  ];
+  const no = [
+    ['npx', ['prettier', '-c', '.']],
+    ['npx', ['--yes', 'prettier', '-c', '.']],
+    ['npx', ['-p', 'c', 'cowsay']],
+    ['npx', ['-pcowsay', 'cowsay']],
+    ['npx', ['--', '-c']],
+    ['npm', ['exec', '--', 'eslint', '-c', 'x.json']],
+    ['npm', ['exec', 'eslint', '-c', 'x.json']],
+    ['npm', ['run', 'lint', '-c']],
+    ['npm', ['test']],
+    ['node', ['-c', 'x']],
+  ];
+  for (const [baseName, args] of yes) {
+    assert.strictEqual(runsPackageShellCommand(baseName, args), true, `${baseName} ${args.join(' ')}`);
+  }
+  for (const [baseName, args] of no) {
+    assert.strictEqual(runsPackageShellCommand(baseName, args), false, `${baseName} ${args.join(' ')}`);
+  }
+});
+
+test('parameterExpansionCandidates returns the words a parameter expansion may become', async () => {
+  const { parameterExpansionCandidates } = await import('./block-restricted-commands.mjs');
+  const cases = [
+    ['${x:-.env}', ['.env']],
+    ['${x-.env}', ['.env']],
+    ['${x:+.env}', ['.env']],
+    ['${1:-.env}', ['.env']],
+    ['.e${x}nv', ['.env']],
+    ['.e$x', ['.e']],
+    ['a/${x:-b}/c', ['a/b/c', 'a//c']],
+    ['${x:-${y:-.env}}', ['.env']],
+    ['${x:-a .env}', ['a .env', 'a', '.env']],
+    ['${dir}/go.mod', ['/go.mod']],
+    ['plain.txt', []],
+    ['${HOME}', []],
+  ];
+  for (const [word, expected] of cases) {
+    assert.deepStrictEqual(parameterExpansionCandidates(word), expected, word);
   }
 });

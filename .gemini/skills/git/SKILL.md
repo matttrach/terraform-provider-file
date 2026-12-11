@@ -46,7 +46,7 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 
 ### 1. Check Workspace and Branch Status
 
-- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, `git am`, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count. It needs git 2.35 or later (it uses `git status --show-stash`); on older git it fails with an unknown-option error. It never takes the index lock, so it is safe to run while another git process is working. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
+- **Repository Status (replaces `git status`)**: One call shows the current branch, its upstream with ahead/behind counts, any rebase, `git am`, merge, cherry-pick, revert, or bisect in progress, and the conflicted, staged, unstaged, and untracked files, plus the stash count. The stash count needs git 2.35 or later, which reports it in `git status --porcelain=v2 --show-stash`; older git reports 0 stashes (and git before 2.12 rejects `--show-stash` with an unknown-option error). It never takes the index lock, so it is safe to run while another git process is working. Ahead/behind counts are as of the last fetch; run `fetch.js` first for current numbers:
 
   ```bash
   node ./scripts/status.js [--json]

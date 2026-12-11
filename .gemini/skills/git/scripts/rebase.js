@@ -9,7 +9,10 @@ import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName, getDefaultBranches, isProtectedBranch } from './push.js';
 import { getInProgressOperations, rebaseSubject } from './status.js';
 
-/** Longest a rebase step may run before it is stopped (a stalled signing prompt, hook, or LFS download). */
+/**
+ * Longest one rebase command may run before it is stopped (a stalled signing prompt, hook, or LFS
+ * download). The limit covers the whole `git rebase` invocation, so every remaining commit.
+ */
 export const REBASE_TIMEOUT_MS = 10 * 60 * 1000;
 /** How long to wait for git's output pipes to close after git exits. */
 const EXIT_GRACE_MS = 2000;
@@ -22,9 +25,10 @@ const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
  * otherwise waits for an editor to confirm the commit message, which hangs an agent.
  * simple-git refuses to set an editor, so this spawns git directly. SSH runs in batch mode
  * (as in fetch.js), so a hook or LFS download that needs a password fails instead of waiting.
- * stdin is /dev/null, so a hook that reads it gets end of input. A step that still stalls (a
- * signing prompt, a stuck hook or download) is stopped after timeoutMs without waiting for
- * any process it started; the rebase can then be inspected with --status or undone with --abort.
+ * stdin is /dev/null, so a hook that reads it gets end of input. A command that still stalls (a
+ * signing prompt, a stuck hook or download) is stopped once it has run for timeoutMs in total,
+ * across all the commits it replays, without waiting for any process it started; the rebase
+ * can then be inspected with --status or undone with --abort.
  * Once git exits, the run settles within EXIT_GRACE_MS even if a background process a hook
  * started still holds the output pipes.
  * @param {string} cwd
@@ -251,7 +255,8 @@ export function fetchedCommitFor(fetchHead, branch) {
  * @param {boolean} [params.gpgSign=true] Sign the rewritten commits, like commit.js. git remembers the
  *   choice for --continue and --skip.
  * @param {string} [params.cwd]
- * @param {number} [params.timeoutMs] How long the rebase may run before it is stopped (default 10 minutes).
+ * @param {number} [params.timeoutMs] How long the whole rebase command, with every commit it replays, may
+ *   run before it is stopped (default 10 minutes).
  * @returns {Promise<RebaseResult>}
  */
 export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = process.cwd(), timeoutMs } = {}) {
@@ -507,8 +512,9 @@ export function formatRebaseResult(result) {
       lines.push('or run rebase.js --abort and start again with --no-gpg-sign.');
     } else if (/timed out after \d+s and was stopped/.test(result.output || '')) {
       // --continue would run the same stalled step again
-      lines.push('A rebase step stalled and was stopped (see the git output below), for example a hook or a');
-      lines.push('signing prompt that waited for input. Only git was stopped: a hook or other program it');
+      lines.push('The rebase command ran longer than its time limit and was stopped (see the git output below):');
+      lines.push('a hook or signing prompt may have waited for input, or the remaining commits took that long.');
+      lines.push('Only git was stopped: a hook or other program it');
       lines.push('started may still be running, so wait for it to exit (a leftover .git/index.lock means it');
       lines.push('has not). Fix the cause, then run rebase.js --continue, or run rebase.js --abort to give up.');
     } else if (/^(?:No changes\b|nothing to commit\b)/im.test(result.output || '')) {

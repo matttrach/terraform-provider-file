@@ -13,6 +13,16 @@ export const DESTRUCTIVE_BINS = new Set([
   'script',
   'osascript',
   'parallel',
+  // Shells and script interpreters without the -c/stdin analysis that bash, sh, and the
+  // other SHELL_WRAPPERS get: any use of them is denied.
+  'csh',
+  'tcsh',
+  'mksh',
+  'yash',
+  'pwsh',
+  'expect',
+  'tclsh',
+  'wish',
 ]);
 
 /**
@@ -350,6 +360,9 @@ export const MUTATING_GH_VERBS = new Set([
   'unlink',
   'copy',
   'delete-asset',
+  // Built-in aliases: `new` is `create` (pr, issue, repo, release, gist) and `co` is `pr checkout`.
+  'new',
+  'co',
 ]);
 
 /**
@@ -382,9 +395,11 @@ export const GH_NOUN_MUTATING_VERBS = new Map([
 ]);
 
 /**
- * gh top-level commands, with their built-in aliases. Any other first command word is a user
- * alias (including gh's default `co` alias for `pr checkout`) or an extension, which can run
- * anything, so it is denied. Add a new gh command here once it is known to be safe.
+ * gh top-level commands, with their built-in aliases and help topics (`gh environment`,
+ * `gh reference`). Any other first command word is a user alias (including gh's default `co`
+ * alias for `pr checkout`) or an extension, which can run anything, so it is denied. Add a new
+ * gh command here once it is known to be safe. `discussion`, `skill`, `copilot`, and
+ * `telemetry` stay denied until their verbs are reviewed.
  */
 export const KNOWN_GH_COMMANDS = new Set([
   'accessibility',
@@ -400,20 +415,26 @@ export const KNOWN_GH_COMMANDS = new Set([
   'cs',
   'completion',
   'config',
+  'environment',
+  'exit-codes',
   'extension',
   'ext',
   'extensions',
+  'formatting',
   'gist',
   'gpg-key',
   'help',
   'issue',
   'label',
+  'licenses',
   'org',
   'pr',
   'preview',
   'project',
+  'reference',
   'release',
   'repo',
+  'rs',
   'ruleset',
   'run',
   'search',

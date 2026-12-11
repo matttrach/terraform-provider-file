@@ -1114,6 +1114,32 @@ const DECLINED_SUGGESTION_TAG =
 export const DECLINE_REASON_PLACEHOLDER = 'Why no change is needed...';
 
 /**
+ * Adds declined suggestions to a running list, skipping any already in it. A reviewer may raise
+ * the same suggestion again in a later iteration (suggestion IDs restart each iteration), and
+ * listing it once keeps the reviewer prompt and the summary short. Suggestions are the same
+ * when their severity and text match, ignoring case and whitespace.
+ * @param {Array<{severity?: string, text?: string, reason?: string}>} list - Updated in place
+ * @param {Array<{severity?: string, text?: string, reason?: string}>} incoming
+ * @returns {Array<object>} The list
+ */
+export function mergeDeclined(list, incoming) {
+  const keyOf = (entry) =>
+    `${String(entry?.severity || '').toLowerCase()}|${String(entry?.text || entry?.reason || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()}`;
+  const seen = new Set(list.map(keyOf));
+  for (const entry of incoming) {
+    const key = keyOf(entry);
+    if (!seen.has(key)) {
+      seen.add(key);
+      list.push(entry);
+    }
+  }
+  return list;
+}
+
+/**
  * Extracts the suggestions the implementer declined, each with its stated reason. A decline
  * needs a non-empty reason that is not the prompt's placeholder text and an ID that is still
  * pending; anything else is ignored.
@@ -2482,7 +2508,7 @@ export async function runReviewRalphLoop(options = {}) {
       implementerInstructions: restOptions.implementerInstructions || DEFAULT_IMPLEMENTER_INSTRUCTIONS,
     });
 
-    declinedSoFar.push(...(innerResult?.declined || []));
+    mergeDeclined(declinedSoFar, innerResult?.declined || []);
     const isSuccess = Boolean(innerResult?.success);
     const failureMsg = !isSuccess ? describeInnerLoopFailure(innerResult) : null;
 

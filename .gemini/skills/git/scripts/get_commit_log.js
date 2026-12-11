@@ -91,7 +91,7 @@ function parseLimit(flag, value) {
  * Parses full CLI options for get_commit_log.js.
  * Supports:
  * - [limit]
- * - [-n, limit] or [--limit, limit] or [-n=limit] or [--limit=limit]
+ * - [-n, limit] or [--limit, limit] or [-n=limit] or [-nlimit] or [--limit=limit]
  * - [-f, file] or [--file, file] or [--file=file]
  * - [-b, branch] or [--branch, branch] or [--branch=branch]
  * - one positional that is a file path or a branch. It is returned as `refOrPath` and resolved
@@ -132,8 +132,13 @@ export function parseCommitLogOptions(args = []) {
       break;
     }
     const eq = arg.indexOf('=');
-    const flag = arg.startsWith('-') && eq > 0 ? arg.slice(0, eq) : arg;
-    const inline = flag === arg ? undefined : arg.slice(eq + 1);
+    let flag = arg.startsWith('-') && eq > 0 ? arg.slice(0, eq) : arg;
+    let inline = flag === arg ? undefined : arg.slice(eq + 1);
+    // git-style attached count: -n5, as search_commits.js accepts.
+    if (/^-n\d+$/.test(arg)) {
+      flag = '-n';
+      inline = arg.slice(2);
+    }
     if (['-n', '--limit', '-f', '--file', '-b', '--branch'].includes(flag)) {
       let value = inline;
       if (value === undefined) {

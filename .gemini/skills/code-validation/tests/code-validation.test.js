@@ -10,7 +10,6 @@ import { parseFormatArgs, runFormat, SUPPORTED_TARGETS } from '../scripts/format
 import {
   buildNonGoMakeArgs,
   discoverFmtPrerequisites,
-  explainMissingTool,
   discoverLintPrerequisites,
   isGoTarget,
   parseRulePrerequisites,
@@ -29,6 +28,7 @@ import {
   withIsolatedGitConfig,
 } from '../scripts/test.js';
 import {
+  explainMissingTool,
   getRepoRoot,
   isMainModule,
   makeTargetExists,

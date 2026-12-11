@@ -2041,6 +2041,7 @@ test('github-ci skill - view_run', async (t) => {
     const attemptJobs = [
       { id: 11, name: 'shard 1', run_attempt: 1, conclusion: 'failure' },
       { id: 12, name: 'shard 2', run_attempt: 1, conclusion: 'success' },
+      { id: 13, name: 'shard 3', run_attempt: 1, conclusion: 'success' },
       { id: 21, name: 'shard 1', run_attempt: 2, conclusion: 'success' },
       { id: 22, name: 'shard 2', run_attempt: 2, conclusion: 'success' },
     ];
@@ -2059,7 +2060,7 @@ test('github-ci skill - view_run', async (t) => {
       [11],
       'an ID from an earlier attempt is still found',
     );
-    assert.strictEqual(old.totalJobs, 2);
+    assert.strictEqual(old.totalJobs, 3, 'a job from attempt 1 is counted among attempt 1 jobs');
     // A number matching no ID falls back to names in the latest attempt only
     const byName = await viewRun({ octokit, owner: 'o', repo: 'r', runId: 9, job: '1' });
     assert.deepStrictEqual(

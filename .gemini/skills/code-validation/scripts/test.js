@@ -2,8 +2,15 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { explainMissingTool } from './lint.js';
-import { fileExists, getRepoRoot, isMainModule, makeTargetExists, makeTargetStatus, runCommand } from './utils.js';
+import {
+  explainMissingTool,
+  fileExists,
+  getRepoRoot,
+  isMainModule,
+  makeTargetExists,
+  makeTargetStatus,
+  runCommand,
+} from './utils.js';
 
 export const SUPPORTED_MODES = [
   'unit',

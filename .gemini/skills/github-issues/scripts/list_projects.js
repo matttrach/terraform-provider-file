@@ -257,7 +257,8 @@ async function main() {
   try {
     const owner = options.owner || (await getRepoDetails(options.repo)).owner;
     const octokit = await getGhCliOctokit();
-    const result = await listProjects({ octokit, owner, ...options });
+    const { search, closed, limit } = options;
+    const result = await listProjects({ octokit, owner, search, closed, limit });
 
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));

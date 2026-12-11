@@ -1078,7 +1078,8 @@ test('git skill - rebase.js', async (t) => {
       output:
         'git rebase --continue timed out after 600s and was stopped. Run rebase.js --status to see where it stopped.',
     });
-    assert.match(out, /stalled and was stopped/);
+    assert.match(out, /ran longer than its time limit and was stopped/);
+    assert.match(out, /or the remaining commits took that long/);
     assert.match(out, /Only git was stopped: a hook or other program it\nstarted may still be running/);
     assert.match(out, /rebase\.js --abort/);
     assert.doesNotMatch(out, /No conflicted files remain/);

@@ -1709,6 +1709,8 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.strictEqual(parseCommitLogArgs(['--limit', '12']), 12);
     assert.strictEqual(parseCommitLogArgs(['-n=8']), 8);
     assert.strictEqual(parseCommitLogArgs(['--limit=15']), 15);
+    assert.strictEqual(parseCommitLogArgs(['-n3']), 3);
+    assert.throws(() => parseCommitLogArgs(['-nx']), /Unknown option: -nx/);
   });
 
   await t.test('passes the branch as a revision, not as a symmetric range', async () => {

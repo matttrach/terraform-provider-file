@@ -2,7 +2,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { TextDecoder } from 'node:util';
-import { fileExists, getRepoRoot, isMainModule, makeTargetExists, resolveNodeBin, runCommand } from './utils.js';
+import {
+  explainMissingTool,
+  fileExists,
+  getRepoRoot,
+  isMainModule,
+  makeTargetExists,
+  resolveNodeBin,
+  runCommand,
+} from './utils.js';
 
 export const SUPPORTED_MODES = [
   'all',
@@ -364,30 +372,6 @@ function failure(message, stdio, code = 1) {
     console.error(`❌ ${message}`);
   }
   return { success: false, code, stdout: '', stderr: message };
-}
-
-/**
- * Replaces the raw spawn error of an executable that is not installed (`spawn <tool> ENOENT`,
- * reported by runCommand) with an actionable message and exit code 127 (command not found).
- * Other results are returned unchanged.
- * @param {{success: boolean, code?: number, stdout?: string, stderr?: string}} result
- * @param {'inherit'|'pipe'} stdio
- * @returns {object}
- */
-export function explainMissingTool(result, stdio) {
-  // runCommand reports a spawn failure as the error message alone; anchoring keeps a tool's own
-  // output that merely mentions such an error from being relabeled.
-  const match = !result.success && /^spawn (\S+) ENOENT$/.exec((result.stderr || '').trim());
-  if (!match) {
-    return result;
-  }
-  const tool = path.basename(match[1]);
-  const explained = failure(
-    `'${tool}' is not installed or not on PATH. Enter the repository dev shell (.dev/) or install '${tool}', then retry.`,
-    stdio,
-    127,
-  );
-  return { ...explained, stdout: result.stdout || '' };
 }
 
 /**

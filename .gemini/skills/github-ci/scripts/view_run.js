@@ -416,9 +416,14 @@ export async function viewRun({
     byJobId && run?.run_attempt
       ? allJobs.filter((j) => j.run_attempt === undefined || j.run_attempt === run.run_attempt)
       : allJobs;
-  const idMatches = byJobId && allJobs.some((j) => String(j.id) === String(job).trim());
-  const jobs = selectJobs(idMatches ? allJobs : latestJobs, { job, failed });
-  const result = { run, jobs, totalJobs: latestJobs.length };
+  const idMatch = byJobId ? allJobs.find((j) => String(j.id) === String(job).trim()) : undefined;
+  const jobs = selectJobs(idMatch ? allJobs : latestJobs, { job, failed });
+  // A job from an earlier attempt is counted among that attempt's jobs ("job 1 of 3").
+  const countedJobs =
+    idMatch?.run_attempt !== undefined && run?.run_attempt && idMatch.run_attempt !== run.run_attempt
+      ? allJobs.filter((j) => j.run_attempt === idMatch.run_attempt)
+      : latestJobs;
+  const result = { run, jobs, totalJobs: countedJobs.length };
   if (attempt) {
     // download_logs.js saves only the latest attempt's jobs, so its hint has to say so
     result.requestedAttempt = attempt;

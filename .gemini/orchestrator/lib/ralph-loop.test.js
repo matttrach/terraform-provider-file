@@ -26,6 +26,7 @@ import {
   GIT_EMPTY_TREE_HASH,
   hasCodeChange,
   hashUntrackedFiles,
+  mergeDeclined,
   nestedRepoHead,
   parseIndividualSuggestions,
   parseSuggestionCounts,
@@ -1700,6 +1701,38 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
 });
 
 test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
+  await t.test('lists a suggestion declined in two iterations once', async () => {
+    const reviewerPrompts = [];
+    const result = await runReviewRalphLoop({
+      stageFn: async () => {},
+      maxIterations: 4,
+      captureState: async () => ({
+        diff: 'staged diff',
+        status: 'M main.go',
+        diffHash: 'diff-hash',
+        plan: '## Review Plan',
+        changedFiles: ['main.go'],
+        modifiedFilesContext: '',
+      }),
+      detectChange: () => ({ hasChanged: false }),
+      sessionRunner: async ({ initialPrompt }) => {
+        if (initialPrompt.includes('Review iteration')) {
+          reviewerPrompts.push(initialPrompt);
+          return reviewerPrompts.length <= 2 ? '1. [medium] Add a nil check: main.go:3 - nil input panics' : '[]';
+        }
+        if (initialPrompt.includes('strict text analysis')) {
+          return JSON.stringify({ critical: 0, medium: 1, minor: 0 });
+        }
+        return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
+      },
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(reviewerPrompts.length, 3);
+    assert.strictEqual(result.declined.length, 1);
+    assert.strictEqual(reviewerPrompts[2].match(/Add a nil check/g).length, 1);
+  });
+
   await t.test('shows suggestions declined in one iteration to the next reviewer', async () => {
     const reviewerPrompts = [];
     const result = await runReviewRalphLoop({
@@ -3048,6 +3081,20 @@ Validate nil pointer before lookup.
     assert.strictEqual(result.implementedCount, 0);
     assert.strictEqual(stageCalled, false);
     assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
+  });
+
+  await t.test('mergeDeclined skips a suggestion already in the list', () => {
+    const list = [{ id: 1, severity: 'medium', text: 'Add a nil check', reason: 'a' }];
+    mergeDeclined(list, [
+      { id: 2, severity: 'medium', text: '  add a NIL   check ', reason: 'b' },
+      { id: 1, severity: 'minor', text: 'Add a nil check', reason: 'c' },
+      { id: 3, severity: 'minor', text: 'Rename x', reason: 'd' },
+      { id: 4, severity: 'minor', text: 'Rename x', reason: 'e' },
+    ]);
+    assert.deepStrictEqual(
+      list.map((d) => d.reason),
+      ['a', 'c', 'd'],
+    );
   });
 
   await t.test('extractDeclinedSuggestions reads declines with a reason for pending IDs only', () => {

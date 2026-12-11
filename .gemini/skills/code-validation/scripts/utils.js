@@ -195,3 +195,26 @@ export function runCommand(command, args, { cwd, stdio = 'inherit', env = {} } =
     });
   });
 }
+
+/**
+ * Replaces the raw spawn error of an executable that is not installed (`spawn <tool> ENOENT`,
+ * reported by runCommand) with an actionable message and exit code 127 (command not found).
+ * Other results are returned unchanged. Shared by lint.js and test.js.
+ * @param {{success: boolean, code?: number, stdout?: string, stderr?: string}} result
+ * @param {'inherit'|'pipe'} stdio
+ * @returns {object}
+ */
+export function explainMissingTool(result, stdio) {
+  // runCommand reports a spawn failure as the error message alone; anchoring keeps a tool's own
+  // output that merely mentions such an error from being relabeled.
+  const match = !result.success && /^spawn (\S+) ENOENT$/.exec((result.stderr || '').trim());
+  if (!match) {
+    return result;
+  }
+  const tool = path.basename(match[1]);
+  const message = `'${tool}' is not installed or not on PATH. Enter the repository dev shell (.dev/) or install '${tool}', then retry.`;
+  if (stdio === 'inherit') {
+    console.error(`❌ ${message}`);
+  }
+  return { success: false, code: 127, stdout: result.stdout || '', stderr: message };
+}

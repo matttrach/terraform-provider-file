@@ -509,7 +509,11 @@
     "git p4 submit",
     "git svn dcommit",
     "git lfs push origin main",
-    "git lfs migrate import --everything"
+    "git lfs migrate import --everything",
+    "git symbolic-ref HEAD refs/heads/x",
+    "git symbolic-ref -d HEAD",
+    "git symbolic-ref -m msg HEAD refs/heads/x",
+    "git symbolic-ref $REF"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -533,7 +537,10 @@
     "git config --get user.name",
     "git refs verify",
     "git lfs ls-files",
-    "git lfs status"
+    "git lfs status",
+    "git symbolic-ref HEAD",
+    "git symbolic-ref --short HEAD",
+    "git symbolic-ref -q -- HEAD"
   ],
   "ghBlockedCommands": [
     "gh secret list",
@@ -562,7 +569,13 @@
     "gh -R owner/repo co 1",
     "gh myext run",
     "gh auth switch",
-    "gh auth switch --user other"
+    "gh auth switch --user other",
+    "gh pr new",
+    "gh issue new",
+    "gh repo new",
+    "gh release new",
+    "gh gist new",
+    "gh pr co 123"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -583,7 +596,12 @@
     "gh --version",
     "gh help pr",
     "gh search issues foo",
-    "gh -R owner/repo pr list"
+    "gh -R owner/repo pr list",
+    "gh rs ls",
+    "gh rs view 1",
+    "gh licenses",
+    "gh environment",
+    "gh help reference"
   ],
   "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
@@ -1096,6 +1114,14 @@
         "dir_path": ".",
         "include_pattern": ".env"
       }
+    },
+    {
+      "tool_name": "search_file_content",
+      "tool_input": {
+        "pattern": "KEY",
+        "dir_path": ".",
+        "no_ignore": true
+      }
     }
   ],
   "stdinInterpreterBlockedCommands": [
@@ -1156,14 +1182,28 @@
     "cat .env*",
     "head -n 1 .e[n]v",
     "f=.env; cat \"$f\"",
-    "K=~/.ssh/id_rsa cat $K"
+    "K=~/.ssh/id_rsa cat $K",
+    "cat ${x:-.env}",
+    "cat ${x-.env}",
+    "cat ${x:=.env}",
+    "cat \"${x:-.env}\"",
+    "cat ${x:-.gemini/settings.json}",
+    "echo hi > ${x:-.env}",
+    "cat .e${x}nv",
+    "cat ${x:-${y:-.env}}",
+    "cat ${x:-\"a b/.env\"}",
+    "cat ${x:-\"a .env\"}"
   ],
   "shellPathIndirectionAllowedCommands": [
     "grep -E '.*error' build.log",
     "grep '[^a-z]' notes.txt",
     "ls *.go",
     "FOO=bar make test",
-    "OUT=build/report.txt make report"
+    "OUT=build/report.txt make report",
+    "cat ${dir}/go.mod",
+    "echo \"${HOME}\"",
+    "echo $PATH",
+    "go test ${PKG:-./...}"
   ],
   "hiddenCommandBlockedCommands": [
     "/bin/r[m] -rf x",
@@ -1175,7 +1215,23 @@
     "hash -p /bin/rm ls; ls -rf x",
     "script -q /dev/null -c 'git push'",
     "osascript -e 'do shell script \"rm -rf x\"'",
-    "parallel rm ::: x"
+    "parallel rm ::: x",
+    "tcsh -c 'rm -rf build'",
+    "csh -c 'cat .env'",
+    "echo 'rm -rf build' | tcsh",
+    "mksh -c 'rm -rf build'",
+    "pwsh -c 'Remove-Item -Recurse build'",
+    "expect -c 'exec rm -rf build'",
+    "tclsh <<< 'file delete -force build'",
+    "npx -c 'rm -rf build'",
+    "npx --call 'rm -rf x'",
+    "npx --call='rm -rf x'",
+    "npx -y -c 'rm -rf x'",
+    "npx -p cowsay -c 'rm -rf x'",
+    "npm exec -c 'rm -rf build'",
+    "npm x --call 'rm -rf x'",
+    "env npx -c 'rm -rf x'",
+    "command rm -rf x"
   ],
   "hiddenCommandAllowedCommands": [
     "[ -f x ]",
@@ -1184,7 +1240,15 @@
     "trap - EXIT",
     "trap 'echo done' EXIT",
     "trap -p",
-    "hash -r"
+    "hash -r",
+    "npx prettier --check .",
+    "npx prettier -c .",
+    "npx --no-install eslint .",
+    "npm exec -- eslint .",
+    "npm exec eslint -c x.json .",
+    "npm test",
+    "command -v rm",
+    "command -V rm"
   ],
   "credentialStoreBlockedCommands": [
     "cat ~/.git-credentials",
