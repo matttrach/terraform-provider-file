@@ -2407,10 +2407,10 @@ function isStatementMutatingGit(statement) {
         ) {
           return true;
         }
-        // `gh repo clone x/y -- <git flags>` (and `gh repo fork --clone -- ...`) passes the flags
-        // after `--` to git clone, so they get the same check as `git clone`.
+        // `gh repo clone x/y -- <git flags>` (and `gh repo fork --clone -- ...`, `gh gist clone`)
+        // passes the flags after `--` to git clone, so they get the same check as `git clone`.
         const dashDash = args.indexOf('--');
-        if (noun === 'repo' && dashDash !== -1 && args.slice(dashDash + 1).some(isCloneHookOption)) {
+        if ((noun === 'repo' || noun === 'gist') && dashDash !== -1 && cloneArgsRunCommand(args.slice(dashDash + 1))) {
           return true;
         }
         // `gh auth status -t/--show-token` prints the token, like the denied `gh auth token`.
@@ -2972,6 +2972,20 @@ function isCloneHookOption(a) {
 }
 
 /**
+ * Returns true when git clone options can run a command: a hook option (isCloneHookOption), an
+ * option that names a command (GIT_EXEC_OPTION, `--upload-pack=...`), or `-u` (upload-pack) in a
+ * short-option cluster. These are the `git clone` checks, applied to the options that
+ * `gh repo clone` and `gh gist clone` pass to git after `--`.
+ * @param {string[]} args - The options passed to git clone
+ * @returns {boolean}
+ */
+export function cloneArgsRunCommand(args) {
+  return args.some(
+    (a) => isCloneHookOption(a) || GIT_EXEC_OPTION.test(a) || (/^-[a-zA-Z]*u/.test(a) && !a.startsWith('--')),
+  );
+}
+
+/**
  * Protected sample paths, each paired with a decoy that differs only in the protected name.
  * Stripping wildcards misses patterns such as `.gemini/hook?/*.mjs` or `.e*v`, so a glob is
  * also matched against these samples. A glob that matches the sample but not its decoy names
@@ -3401,8 +3415,9 @@ function evaluateRules(tool_name, rawToolInput) {
   ) {
     return 'deny';
   }
-  // no_ignore searches gitignored files (local .env files, logs); read those with the git
-  // skill's read-ignored-file.js, which enforces .aiexclude. GrepSearch is the orchestrator's
+  // no_ignore searches gitignored files (local .env files, logs). Read a gitignored file that is
+  // not protected (a log, `.gemini/tmp` output) with the git skill's read-ignored-file.js, which
+  // enforces .aiexclude; .env files stay denied on every route. GrepSearch is the orchestrator's
   // alias for grep_search (registered in agent-runner.js) and search_file_content is the
   // tool's older Gemini CLI name; both take the same input.
   if (GREP_TOOL_NAMES.has(tool_name) && tool_input?.no_ignore === true) {

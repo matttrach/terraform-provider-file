@@ -713,7 +713,13 @@
     "gh repo clone x/y -- --template=/tmp/t",
     "gh repo clone x/y -- -c core.hooksPath=/tmp/h",
     "gh repo clone x/y -- --config core.fsmonitor=x",
-    "gh repo fork x/y --clone -- --template=/tmp/t"
+    "gh repo fork x/y --clone -- --template=/tmp/t",
+    "gh repo clone o/r -- --upload-pack=x",
+    "gh repo clone o/r -- -u 'touch x'",
+    "gh repo clone o/r -- -qu 'touch x'",
+    "gh gist clone abc -- --template=x",
+    "gh gist clone abc -- -c core.fsmonitor=x",
+    "gh gist clone abc -- --upload-pack=x"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -741,7 +747,10 @@
     "gh environment",
     "gh help reference",
     "gh repo clone x/y -- --depth 1",
-    "gh repo clone x/y"
+    "gh repo clone x/y",
+    "gh gist clone abc",
+    "gh gist clone abc -- --depth 1",
+    "gh repo clone o/r -- --quiet"
   ],
   "agentsSymlinkBlockedCommands": [
     "cat .agents/orchestrator/orchestrator.js",
