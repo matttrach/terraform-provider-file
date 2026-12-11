@@ -80,10 +80,12 @@ export const EXEC_ENV_VARS = new Set([
   'GIT_CONFIG_COUNT',
   // `ext` makes git run its `ext::` URL as a command.
   'GIT_ALLOW_PROTOCOL',
-  // These point git (and gh, for XDG_CONFIG_HOME) at a config or hooks directory the agent wrote.
+  // These point git (and gh, for XDG_CONFIG_HOME and GH_CONFIG_DIR) at a config or hooks
+  // directory the agent wrote.
   'GIT_DIR',
   'GIT_COMMON_DIR',
   'XDG_CONFIG_HOME',
+  'GH_CONFIG_DIR',
   'SSH_ASKPASS',
   'GH_PAGER',
   'GH_EDITOR',

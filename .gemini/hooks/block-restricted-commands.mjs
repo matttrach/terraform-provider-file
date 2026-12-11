@@ -2247,7 +2247,13 @@ function isStatementMutatingGit(statement) {
         subCmdIdx++;
         continue;
       }
-      if (arg.startsWith('--config-env') || arg.startsWith('--exec-path=')) {
+      // `--git-dir` points git at a config the agent may have written, like GIT_DIR
+      if (
+        arg.startsWith('--config-env') ||
+        arg.startsWith('--exec-path=') ||
+        arg === '--git-dir' ||
+        arg.startsWith('--git-dir=')
+      ) {
         return true;
       }
       if (GIT_GLOBAL_OPTIONS_WITH_ARG.has(arg)) {

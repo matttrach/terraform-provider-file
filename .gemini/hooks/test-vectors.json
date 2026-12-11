@@ -499,7 +499,9 @@
     "env GIT_ALLOW_PROTOCOL=ext git fetch x",
     "GIT_DIR=/tmp/g git status",
     "GIT_COMMON_DIR=/tmp/g git log",
-    "XDG_CONFIG_HOME=/tmp/x git status"
+    "XDG_CONFIG_HOME=/tmp/x git status",
+    "GH_CONFIG_DIR=/tmp/x gh pr list",
+    "export GH_CONFIG_DIR=/tmp/x"
   ],
   "execInjectionAllowedCommands": [
     "git -c core.quotepath=false log",
@@ -589,7 +591,9 @@
     "git config remove-section user",
     "git config $KEY",
     "git branch -uorigin/x",
-    "git branch -uorigin/x feature"
+    "git branch -uorigin/x feature",
+    "git --git-dir=/tmp/g log",
+    "git --git-dir /tmp/g fetch origin"
   ],
   "newSafeGitCommands": [
     "git reflog",
