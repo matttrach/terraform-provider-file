@@ -182,7 +182,8 @@
     "ionice --cla 2 rm -rf x",
     "watch --int 1 rm -rf x",
     "chroot --users 0 / rm -rf x",
-    "env --a 1 --b 2 --c 3 --d 4 --e 5 --f 6 --g 7 --h 8 --i 9 ls"
+    "env --a 1 --b 2 --c 3 --d 4 --e 5 --f 6 --g 7 --h 8 --i 9 ls",
+    "env --o1 v --o2 v --o3 v --o4 v --o5 v --o6 v --o7 v --o8 v --o9 v --o10 v --o11 v --o12 v --o13 v --o14 v --o15 v --o16 v --o17 v --o18 v --o19 v --o20 v --o21 v --o22 v --o23 v --o24 v --o25 v --o26 v --o27 v --o28 v --o29 v --o30 v --o31 v --o32 v --o33 v --o34 v --o35 v --o36 v --o37 v --o38 v --o39 v --o40 v ls"
   ],
   "harmlessWrapperCommands": [
     "sudo -u nobody echo hello",
@@ -2394,7 +2395,9 @@
     "coproc ls",
     "f() { ls; }; f",
     "cat .e$@nv",
-    "echo {} > .gemini/sett$@ings.json"
+    "echo {} > .gemini/sett$@ings.json",
+    "git status --u",
+    "git grep -e --exec foo"
   ],
   "documentedAllowedCommands": [
     "echo '{a,b}'",

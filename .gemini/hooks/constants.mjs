@@ -183,7 +183,9 @@ export const GIT_GLOBAL_OPTIONS_WITH_ARG = new Set([
 /**
  * Long options that make git run a command they name, on any subcommand. git accepts any
  * unambiguous prefix of a long option (`--upl=...` is `--upload-pack=...`), so they are matched
- * by prefix (see isGitLongOption).
+ * by prefix (see isGitLongOption). They are checked on every subcommand and in every argument
+ * position, including external `git-<name>` commands and aliases the hook cannot see, so a
+ * harmless prefix such as `git status --u` (`--untracked-files`) is also denied.
  */
 export const GIT_EXEC_OPTION_NAMES = ['upload-pack', 'receive-pack', 'exec', 'open-files-in-pager', 'extcmd'];
 
