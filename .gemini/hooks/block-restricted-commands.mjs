@@ -2512,10 +2512,31 @@ function isPathBlacklisted(target, options = {}) {
   if (!target) {
     return false;
   }
-  // git names a file in a commit or the index as `<rev>:<path>` (`git show HEAD:.gemini/hooks/x.js`).
-  const revisionPath = target.match(/^[^:]*:(.+)$/);
-  if (revisionPath && isPathBlacklisted(revisionPath[1], options)) {
+  // git names a file in a commit or the index as `<rev>:<path>` (`git show HEAD:.gemini/hooks/x.js`),
+  // so each part after a colon is also checked. This is a loop rather than a recursion per colon,
+  // so a word with thousands of colons (inline JSON) cannot overflow the stack.
+  const colon = target.indexOf(':');
+  if (
+    colon !== -1 &&
+    target
+      .slice(colon + 1)
+      .split(':')
+      .some((part) => isLiteralPathBlacklisted(part, options))
+  ) {
     return true;
+  }
+  return isLiteralPathBlacklisted(target, options);
+}
+
+/**
+ * The checks of isPathBlacklisted for one path, without splitting it at colons.
+ * @param {string} target - A lowercased path
+ * @param {{ignoreSystemDirs?: boolean}} [options]
+ * @returns {boolean}
+ */
+function isLiteralPathBlacklisted(target, options) {
+  if (!target) {
+    return false;
   }
   // `.agents/` is a symlink farm into `.gemini/`, so check `.agents/x` as `.gemini/x`.
   const canonicalTarget = path.posix.normalize(target).replace(/(?<=^|\/)\.agents\//g, '.gemini/');
@@ -2611,7 +2632,10 @@ function isCloneHookOption(a) {
  * Stripping wildcards misses patterns such as `.gemini/hook?/*.mjs` or `.e*v`, so a glob is
  * also matched against these samples. A glob that matches the sample but not its decoy names
  * the protected path; one that matches both (`**\/*.js`) is a broad wildcard and is left to
- * the tool's default excludes and .gitignore filtering.
+ * the tool's default excludes and .gitignore filtering. Because a decoy drops the letters of the
+ * protected name, a glob is also compared with a second decoy that keeps every letter and adds
+ * a `q` at the start of each name (see letterDecoy), so a substring glob such as `**\/*test*`
+ * or `**\/*e*` counts as broad.
  */
 const PROTECTED_GLOB_SAMPLES = [
   ['.env', '.qqq'],
@@ -2642,9 +2666,20 @@ const PROTECTED_GLOB_SAMPLES = [
 ];
 
 /**
+ * Returns the decoy of a sample path that keeps its letters: each name gets a `q` after any
+ * leading dot (`.gemini/hooks/x.js` becomes `.qgemini/qhooks/qx.js`). A glob that matches the
+ * sample but not this decoy anchors a name at its start (`h*`, `test-*`, `.e*v`) or spells it.
+ * @param {string} sample
+ * @returns {string}
+ */
+export function letterDecoy(sample) {
+  return sample.replace(/(^|\/)(\.?)(?=[^/])/g, '$1$2q');
+}
+
+/**
  * Returns true when a lowercased, brace-expanded glob matches a protected sample path but
- * not its decoy (see PROTECTED_GLOB_SAMPLES). A pattern the matcher rejects is treated as
- * protected, so the hook fails closed.
+ * neither of its decoys (see PROTECTED_GLOB_SAMPLES). A pattern the matcher rejects is
+ * treated as protected, so the hook fails closed.
  * @param {string} pattern
  * @returns {boolean}
  */
@@ -2665,7 +2700,9 @@ export function globTargetsProtectedPath(pattern) {
   // lets `**/constants.mjs` and `*/hooks/*` reach the hook files.
   const undot = (p) => p.replace(/(^|\/)\.(?=[^/]*\/)/g, '$1');
   const names = (suffix, sample, decoy) =>
-    path.posix.matchesGlob(sample, suffix) && !path.posix.matchesGlob(decoy, suffix);
+    path.posix.matchesGlob(sample, suffix) &&
+    !path.posix.matchesGlob(decoy, suffix) &&
+    !path.posix.matchesGlob(letterDecoy(sample), suffix);
   try {
     return suffixes.some((suffix) =>
       PROTECTED_GLOB_SAMPLES.some(

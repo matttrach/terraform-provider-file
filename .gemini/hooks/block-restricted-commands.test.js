@@ -985,9 +985,40 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
     '**/*.mjs',
     '**/config',
     'e*',
+    // A substring glob matches the decoy that keeps the letters, so it counts as broad
+    '**/*e*',
+    '**/*s*',
+    '**/*test*',
+    '**/*_test.go',
+    'internal/**/*test*',
+    '**/*local*',
+    '**/*settings*',
+    '**/*constants*',
   ]) {
     assert.strictEqual(globTargetsProtectedPath(pattern), false, pattern);
   }
+});
+
+test('letterDecoy adds a q at the start of each name', async () => {
+  const { letterDecoy } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(letterDecoy('.gemini/hooks/x.js'), '.qgemini/qhooks/qx.js');
+  assert.strictEqual(letterDecoy('id_rsa'), 'qid_rsa');
+  assert.strictEqual(letterDecoy('x/.env'), 'qx/.qenv');
+});
+
+test('block-restricted-commands.mjs allows a word with thousands of colons', async () => {
+  // Inline JSON passes many `rev:path` splits; a protected part is still found
+  const json = `'${'{"a":"b:c"},'.repeat(5000)}'`;
+  assert.strictEqual(
+    parseJSON((await runHook({ tool_name: 'run_shell_command', tool_input: { command: `echo ${json}` } })).stdout)
+      .decision,
+    'allow',
+  );
+  const command = `echo ${'a:'.repeat(5000)}.env`;
+  assert.strictEqual(
+    parseJSON((await runHook({ tool_name: 'run_shell_command', tool_input: { command } })).stdout).decision,
+    'deny',
+  );
 });
 
 test('startsStdinShell finds wrappers that start a shell reading stdin', async () => {

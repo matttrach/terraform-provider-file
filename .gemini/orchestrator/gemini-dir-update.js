@@ -483,7 +483,9 @@ export function isLocalOrExcluded(relPath) {
   if (!relPath || relPath === '.') {
     return false;
   }
-  const parts = relPath.split(path.sep);
+  // The directory walkers pass POSIX paths and the fs.cp filter passes native ones (`a\b` on
+  // Windows), so split on both separators.
+  const parts = relPath.split(/[\\/]/);
   const topDir = parts[0];
   const base = parts[parts.length - 1];
   return (

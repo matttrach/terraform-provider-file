@@ -1112,6 +1112,45 @@
       "tool_input": {
         "pattern": ".dev/*.sh"
       }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/*e*"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/*s*"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/*test*",
+        "dir_path": "internal"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*test*"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["internal/**/*test*"]
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "func Test",
+        "dir_path": "internal",
+        "include_pattern": "**/*_test.go"
+      }
     }
   ],
   "commandRunnerBlockedCommands": [
