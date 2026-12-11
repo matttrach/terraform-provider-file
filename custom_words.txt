@@ -184,3 +184,6 @@ rulecheck
 terratest
 testlarge
 testmedium
+dedup
+kubeconfigs
+pytest

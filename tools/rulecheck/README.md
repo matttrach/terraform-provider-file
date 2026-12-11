@@ -42,7 +42,7 @@ produces a byte-identical report.
 `rulecheck.config.json` (repo root) is deep-merged over the defaults in [lib/config.js](lib/config.js):
 
 - `scopes.js` / `scopes.go`: include and exclude globs (`**/`, `*`, `?`, `{a,b}`) relative to the root.
-  The walk never descends into `.git` or `node_modules`, and never follows symlinks (`.agents/` mirrors `.gemini/`).
+  The walk never descends into `.git`, `node_modules` or `.venv`, and never follows symlinks (`.agents/` mirrors `.gemini/`).
 - `rules.<id>.scope.<lang>`: replaces the scope for one rule. Without it, a rule's exported `defaultScope`
   (if any) is used, then `scopes.<lang>`.
 - `rules.<id>.exclude`: adds excludes for one rule.

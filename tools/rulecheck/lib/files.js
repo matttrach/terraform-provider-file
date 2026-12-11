@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createMatcher } from './glob.js';
 
-/** Directory names that are never descended into, regardless of configuration. */
-export const ALWAYS_SKIPPED_DIRS = Object.freeze(['.git', 'node_modules']);
+/**
+ * Directory names that are never descended into, regardless of configuration. They hold
+ * installed dependencies (`node_modules`, Python's `.venv`), never repository code.
+ */
+export const ALWAYS_SKIPPED_DIRS = Object.freeze(['.git', 'node_modules', '.venv']);
 
 /**
  * Lists files under `root` whose forward-slash relative path matches `include` and not `exclude`.

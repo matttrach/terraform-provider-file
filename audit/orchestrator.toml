@@ -1,0 +1,16 @@
+# Settings for the local review orchestrator (make local-review), merged over its built-in defaults
+# and audit/review.json. Every field is documented in
+# .gemini/tools/antigravity_orchestrator/README.md. This file is repository-local: the .gemini sync
+# never overwrites it.
+
+# Cheap checks that must pass before any model call is made, and again after fixes are kept.
+gate = ["make test", "make lint-go", "make rulecheck"]
+
+# Medium Go tests (//go:build medium) run terraform against the built provider.
+[test_before]
+medium = ["make build"]
+
+[limits]
+wall_minutes = 45
+max_rounds = 15
+max_tokens = 10_000_000

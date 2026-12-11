@@ -15,6 +15,7 @@ import {
   ensureRootWrapper,
   formatGeminiFiles,
   gitCheckIgnore,
+  isLocalOrExcluded,
   listInstalledPaths,
   parseArgs,
   parseProductRootsLiteral,
@@ -44,6 +45,31 @@ test('gemini-dir-update unit tests', async (t) => {
 
   t.after(async () => {
     await fs.rm(tmpBase, { recursive: true, force: true }).catch(() => {});
+  });
+
+  await t.test('isLocalOrExcluded: skips Python environments and caches at any depth', () => {
+    const local = [
+      path.join('tools', 'antigravity_orchestrator', '.venv'),
+      path.join('tools', 'antigravity_orchestrator', '.venv', 'bin', 'python'),
+      path.join('tools', 'antigravity_orchestrator', 'src', 'pkg', '__pycache__', 'cli.cpython-313.pyc'),
+      path.join('tools', 'antigravity_orchestrator', '.pytest_cache', 'README.md'),
+      path.join('tools', 'antigravity_orchestrator', '.ruff_cache', 'CACHEDIR.TAG'),
+      path.join('tools', 'antigravity_orchestrator', 'htmlcov', 'index.html'),
+      path.join('tools', 'antigravity_orchestrator', '.coverage'),
+    ];
+    for (const relPath of local) {
+      assert.strictEqual(isLocalOrExcluded(relPath), true, relPath);
+    }
+    const synced = [
+      path.join('tools', 'antigravity_orchestrator', 'pyproject.toml'),
+      path.join('tools', 'antigravity_orchestrator', 'uv.lock'),
+      path.join('tools', 'antigravity_orchestrator', '.python-version'),
+      path.join('tools', 'antigravity_orchestrator', 'src', 'pkg', 'cli.py'),
+      path.join('tools', 'venv-notes.md'),
+    ];
+    for (const relPath of synced) {
+      assert.strictEqual(isLocalOrExcluded(relPath), false, relPath);
+    }
   });
 
   await t.test('parseArgs: parses help flag', () => {

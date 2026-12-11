@@ -64,13 +64,14 @@ describe('glob', () => {
 });
 
 describe('files', () => {
-  test('lists sorted matches, skips node_modules, .git and symlinks', () => {
+  test('lists sorted matches, skips node_modules, .venv, .git and symlinks', () => {
     const dir = tempDir({
       'b.js': '',
       'a.js': '',
       'sub/c.js': '',
       'sub/c.test.js': '',
       'node_modules/x.js': '',
+      'tool/.venv/lib/w.js': '',
       '.git/y.js': '',
       'z.txt': '',
     });

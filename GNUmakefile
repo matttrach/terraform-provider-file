@@ -10,13 +10,19 @@ fmt-go:
 fmt-prettier:
 	npx --no-install --prefix .gemini prettier --write .
 
-lint: lint-go lint-scripts lint-format lint-commit
+lint: lint-go lint-scripts lint-format lint-commit lint-python
 
 lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
 	npx eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/skills/ tools/
+
+# Python tools under .gemini/tools (each is a uv project): ruff lint and format check, pyright.
+ORCHESTRATOR_DIR := .gemini/tools/antigravity_orchestrator
+
+lint-python:
+	cd $(ORCHESTRATOR_DIR) && uv run ruff check src tests && uv run ruff format --check src tests && uv run pyright
 
 export COMMIT_MSG
 export COMMIT_RANGE
@@ -86,7 +92,10 @@ acc: testacc
 test-scripts:
 	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
 
-test-all: test test-scripts
+test-python:
+	cd $(ORCHESTRATOR_DIR) && uv run pytest -q
+
+test-all: test test-scripts test-python
 
 # Static rule checks (tools/rulecheck): fails on findings that are not in rulecheck.baseline.json
 # and on baseline entries that no longer occur.
@@ -141,4 +150,14 @@ copilot-audit-check:
 verify-summary:
 	node tools/verify-summary/cli.js $(if $(BASE),--base $(BASE))
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary
+# Bounded local review (.gemini/tools/antigravity_orchestrator/README.md): reviewers on Vertex AI
+# find defects, a verifier confirms them, and three blind raters apply the risk policy. Stops at
+# 45 minutes. Exit 1 means an unresolved blocker. BASE=ref sets the branch base; ARGS adds flags.
+local-review:
+	uv run --project $(ORCHESTRATOR_DIR) antigravity-orchestrator $(if $(BASE),--branch $(BASE)) $(ARGS)
+
+# The same, then a test writer (red) and a fixer (green) work the findings the policy allows.
+local-review-fix:
+	uv run --project $(ORCHESTRATOR_DIR) antigravity-orchestrator --fix $(if $(BASE),--branch $(BASE)) $(ARGS)
+
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix

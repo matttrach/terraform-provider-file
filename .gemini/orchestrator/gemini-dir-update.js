@@ -410,6 +410,12 @@ export async function cleanObsoleteFiles(targetRoot, { dryRun = false, log = con
 export const PLATFORM_MANIFEST = '.platform-manifest.json';
 
 /**
+ * Python environment and cache directory names that are local at any depth
+ * (for example .gemini/tools/<tool>/.venv). They are machine-specific and never synced.
+ */
+export const LOCAL_DIR_NAMES = new Set(['.venv', '__pycache__', '.pytest_cache', '.ruff_cache', 'htmlcov']);
+
+/**
  * Determines if a relative path inside .gemini is local or transient.
  * @param {string} relPath
  * @returns {boolean}
@@ -428,6 +434,8 @@ export function isLocalOrExcluded(relPath) {
     topDir === '.gemini' ||
     topDir.startsWith('.tmp-') ||
     relPath === PLATFORM_MANIFEST ||
+    parts.some((part) => LOCAL_DIR_NAMES.has(part)) ||
+    base === '.coverage' ||
     base.endsWith('.log') ||
     base === '.env' ||
     relPath === '.env'

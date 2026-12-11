@@ -1,0 +1,112 @@
+"""agy backend: agent sessions that edit the working tree under the repository's agent hooks."""
+
+import json
+import subprocess
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from antigravity_orchestrator.backends.base import AgentResult, Usage
+
+GRACE_S = 60
+"""Extra seconds before the process is killed, so agy can end its own time box cleanly."""
+
+type ProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def parse_envelope(stdout: str) -> dict[str, Any] | None:
+    """The JSON envelope agy prints with --output-format json (the last JSON object in stdout)."""
+    for raw in reversed(stdout.strip().splitlines()):
+        line = raw.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value  # pyright: ignore[reportUnknownVariableType]
+    try:
+        value = json.loads(stdout)
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None  # pyright: ignore[reportUnknownVariableType]
+
+
+def _int(data: dict[str, Any], key: str) -> int:
+    value = data.get(key)
+    return value if isinstance(value, int) else 0
+
+
+def envelope_usage(envelope: dict[str, Any], seconds: float) -> Usage:
+    """Token usage from an agy envelope."""
+    raw = envelope.get("usage")
+    usage: dict[str, Any] = raw if isinstance(raw, dict) else {}  # pyright: ignore[reportUnknownVariableType]
+    return Usage(
+        input_tokens=_int(usage, "input_tokens"),
+        output_tokens=_int(usage, "output_tokens"),
+        thinking_tokens=_int(usage, "thinking_tokens"),
+        cached_tokens=_int(usage, "cache_read_tokens"),
+        total_tokens=_int(usage, "total_tokens"),
+        seconds=seconds,
+    )
+
+
+class AgyBackend:
+    """Runs `agy -p` sessions in print mode with a time box."""
+
+    def __init__(
+        self,
+        binary: str = "agy",
+        extra_args: Sequence[str] = (),
+        run: ProcessRunner = subprocess.run,
+    ) -> None:
+        self._binary = binary
+        self._extra_args = list(extra_args)
+        self._run = run
+
+    def command(self, model: str, prompt: str, timeout_s: float) -> list[str]:
+        """The agy command line for one session."""
+        return [
+            self._binary,
+            "-p",
+            prompt,
+            "--model",
+            model,
+            "--output-format",
+            "json",
+            "--print-timeout",
+            f"{int(timeout_s)}s",
+            *self._extra_args,
+        ]
+
+    def run(self, *, model: str, prompt: str, timeout_s: float, cwd: Path) -> AgentResult:
+        """Runs one session. Never raises: failures come back as ok=False."""
+        started = time.monotonic()
+        try:
+            proc = self._run(
+                self.command(model, prompt, timeout_s),
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s + GRACE_S,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return AgentResult(False, "", Usage(seconds=time.monotonic() - started), "timed out")
+        except OSError as err:
+            return AgentResult(False, "", Usage(seconds=time.monotonic() - started), str(err))
+        seconds = time.monotonic() - started
+        envelope = parse_envelope(proc.stdout)
+        if envelope is None:
+            error = (proc.stderr or proc.stdout).strip()[-500:] or f"exit {proc.returncode}"
+            return AgentResult(False, "", Usage(seconds=seconds), error)
+        text = envelope.get("response")
+        status = envelope.get("status")
+        ok = proc.returncode == 0 and status in (None, "success", "completed", "ok")
+        return AgentResult(
+            ok,
+            text if isinstance(text, str) else "",
+            envelope_usage(envelope, seconds),
+            "" if ok else f"status {status}, exit {proc.returncode}",
+        )

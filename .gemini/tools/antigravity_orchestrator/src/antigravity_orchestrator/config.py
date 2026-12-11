@@ -1,0 +1,153 @@
+"""Configuration: built-in defaults, then the repository's audit files, then command-line overrides.
+
+Repository-local files (outside .gemini, so a sync never overwrites them):
+
+- audit/review.json: the rubric, the paths reviewers must not read (`exclude`) or must not review
+  (`context`), and the default base ref. Shared with tools/review.
+- audit/orchestrator.toml (optional): overrides for any field below, for example the gate commands.
+- audit/RISK_PROFILE.md (optional): resource importance and usage estimates for the impact agent.
+"""
+
+import json
+import tomllib
+from pathlib import Path
+from typing import Any, cast
+
+from pydantic import BaseModel, Field
+
+DEFAULT_PROJECT = "vertex-ai-206179"
+
+
+class Models(BaseModel):
+    """Model per role. Vertex roles take Vertex model IDs; agent roles take agy model names."""
+
+    review: str = "gemini-3.8-flash"
+    deep_review: list[str] = Field(
+        default_factory=lambda: ["gemini-3.1-pro-preview", "gemini-4-hydrogen"]
+    )
+    dedup: str = "gemini-3.1-flash-lite"
+    verify: str = "gemini-3.1-pro-preview"
+    rating: str = "gemini-3.8-flash"
+    red_check: str = "gemini-3.8-flash"
+    test_writer: str = "claude-sonnet-5-5-high"
+    fixer: str = "claude-opus-5-5-high"
+
+
+class Limits(BaseModel):
+    """Budgets and time boxes. Wall clock is the primary limit; rounds are a backstop."""
+
+    wall_minutes: float = 45
+    max_rounds: int = 15
+    max_tokens: int = 10_000_000
+    attempts_per_phase: int = 2
+    call_timeout_s: float = 120
+    test_writer_timeout_s: float = 300
+    fixer_timeout_s: float = 480
+    test_timeout_s: float = 900
+    gate_timeout_s: float = 1200
+    final_gate_reserve_s: float = 300
+    workers: int = 4
+    max_unit_lines: int = 400
+    max_consecutive_errors: int = 5
+
+
+class Config(BaseModel):
+    """Everything a run needs to know."""
+
+    repo: Path
+    project: str = DEFAULT_PROJECT
+    location: str = "global"
+    base: str = "origin/main"
+    models: Models = Field(default_factory=Models)
+    limits: Limits = Field(default_factory=Limits)
+    gate: list[str] = Field(default_factory=lambda: ["make test"])
+    rubric: Path | None = None
+    exclude: list[str] = Field(default_factory=list[str])
+    context: list[str] = Field(default_factory=list[str])
+    skip_review: list[str] = Field(
+        default_factory=lambda: [
+            "*.lock",
+            "*.sum",
+            "package-lock.json",
+            "rulecheck.baseline.json",
+            "product-map/surface.json",
+            "product-map/MATRIX.md",
+            "docs/**",
+        ]
+    )
+    high_risk: list[str] = Field(
+        default_factory=lambda: ["internal/**/*.go", "*.sh", "**/*.sh", ".github/workflows/**"]
+    )
+    risk_profile: Path = Path("audit/RISK_PROFILE.md")
+    product_map: Path = Path("product-map/map.json")
+    product_paths: list[str] = Field(default_factory=lambda: ["internal/", "main.go"])
+    impact_floor: int = 10
+    catastrophic_examples: str = (
+        "For a Terraform provider or module that includes destroying, overwriting or corrupting "
+        "something the user did not ask to change, corrupting Terraform state, and exposing a "
+        "secret."
+    )
+    test_env: dict[str, str] = Field(default_factory=dict[str, str])
+    test_before: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
+    agent_binary: str = "agy"
+    agent_args: list[str] = Field(default_factory=lambda: ["--mode", "accept-edits"])
+    run_root: Path = Path(".gemini/tmp/antigravity_orchestrator")
+
+    def resolve(self, path: Path) -> Path:
+        """A config path made absolute against the repository root."""
+        return path if path.is_absolute() else self.repo / path
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = _deep_merge(current, value)  # pyright: ignore[reportUnknownArgumentType]
+        else:
+            merged[key] = value
+    return merged
+
+
+def _review_json(repo: Path) -> dict[str, Any]:
+    path = repo / "audit" / "review.json"
+    if not path.is_file():
+        return {}
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    values: dict[str, Any] = {}
+    if isinstance(data.get("rubric"), str):
+        values["rubric"] = str(Path("audit") / data["rubric"])
+    for key in ("exclude", "context"):
+        if isinstance(data.get(key), list):
+            values[key] = data[key]
+    if isinstance(data.get("base"), str):
+        values["base"] = data["base"]
+    return values
+
+
+def _settings_json(repo: Path) -> dict[str, Any]:
+    """Product paths from .gemini/settings.json (project.productPaths), as the git skill uses."""
+    path = repo / ".gemini" / "settings.json"
+    if not path.is_file():
+        return {}
+    data: Any = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return {}
+    project: Any = cast(dict[str, Any], data).get("project")
+    if not isinstance(project, dict):
+        return {}
+    paths: Any = cast(dict[str, Any], project).get("productPaths")
+    return {"product_paths": paths} if isinstance(paths, list) and paths else {}
+
+
+def load_config(repo: Path, overrides: dict[str, Any] | None = None) -> Config:
+    """Builds the configuration for a run in `repo`."""
+    values: dict[str, Any] = {"repo": repo}
+    values = _deep_merge(values, _settings_json(repo))
+    values = _deep_merge(values, _review_json(repo))
+    toml_path = repo / "audit" / "orchestrator.toml"
+    if toml_path.is_file():
+        values = _deep_merge(values, tomllib.loads(toml_path.read_text(encoding="utf-8")))
+    if overrides:
+        values = _deep_merge(values, overrides)
+    return Config.model_validate(values)

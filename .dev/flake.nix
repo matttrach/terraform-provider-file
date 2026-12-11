@@ -155,8 +155,10 @@
           openssh
           openssl
           prettier
+          python313
           ripgrep
           ripgrep-all
+          ruff
           shellcheck
           shfmt
           tflint
@@ -165,6 +167,7 @@
           tree
           trivy
           updatecli
+          uv
           vim
           which
           xz
