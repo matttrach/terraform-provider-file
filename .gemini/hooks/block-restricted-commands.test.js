@@ -1001,9 +1001,53 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
 
 test('letterDecoy adds a q at the start of each name', async () => {
   const { letterDecoy } = await import('./block-restricted-commands.mjs');
-  assert.strictEqual(letterDecoy('.gemini/hooks/x.js'), '.qgemini/qhooks/qx.js');
+  assert.strictEqual(letterDecoy('.gemini/hooks/x.js'), 'q.gemini/qhooks/qx.js');
   assert.strictEqual(letterDecoy('id_rsa'), 'qid_rsa');
-  assert.strictEqual(letterDecoy('x/.env'), 'qx/.qenv');
+  assert.strictEqual(letterDecoy('x/.env'), 'qx/q.env');
+});
+
+test('suffixLetterDecoy adds a q at the end of each name', async () => {
+  const { suffixLetterDecoy } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(suffixLetterDecoy('.gemini/hooks/x.js'), '.geminiq/hooksq/x.jsq');
+  assert.strictEqual(suffixLetterDecoy('id_rsa'), 'id_rsaq');
+  assert.strictEqual(suffixLetterDecoy('x/.env'), 'xq/.envq');
+});
+
+test('globTargetsProtectedPath denies a glob that anchors a protected name at its end or dot', async () => {
+  const { globTargetsProtectedPath } = await import('./block-restricted-commands.mjs');
+  for (const pattern of [
+    '.*nv',
+    '**/.*nv',
+    '**/.*nv*',
+    '**/*ettings.json',
+    '**/*ooks/*.mjs',
+    '**/*_creds.json',
+    '**/*sa',
+    '**/.*h/*',
+    '**/*.local.sh',
+    '**/*c.local.sh',
+  ]) {
+    assert.strictEqual(globTargetsProtectedPath(pattern), true, pattern);
+  }
+  for (const pattern of ['**/*.json', '**/*.sh', '**/*.go', '**/*.md', '**/*rc*']) {
+    assert.strictEqual(globTargetsProtectedPath(pattern), false, pattern);
+  }
+});
+
+test('shortOptionValueIndex reads a short-option cluster like getopt', async () => {
+  const { shortOptionValueIndex } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(shortOptionValueIndex('sudo', '-Eu'), 2);
+  assert.strictEqual(shortOptionValueIndex('sudo', '-u'), 1);
+  assert.strictEqual(shortOptionValueIndex('sudo', '-uroot'), 1);
+  assert.strictEqual(shortOptionValueIndex('sudo', '-E'), -1);
+  assert.strictEqual(shortOptionValueIndex('sudo', '--user'), -1);
+  assert.strictEqual(shortOptionValueIndex('xargs', '-rn'), 2);
+  assert.strictEqual(shortOptionValueIndex('timeout', '-vk'), 2);
+  // env -S splits its value into a command unless a letter before it takes the rest
+  assert.strictEqual(shortOptionValueIndex('env', '-iS', 'S'), 2);
+  assert.strictEqual(shortOptionValueIndex('env', '-0S', 'S'), 2);
+  assert.strictEqual(shortOptionValueIndex('env', '-uS', 'S'), -1);
+  assert.strictEqual(shortOptionValueIndex('env', '-i', 'S'), -1);
 });
 
 test('block-restricted-commands.mjs allows a word with thousands of colons', async () => {

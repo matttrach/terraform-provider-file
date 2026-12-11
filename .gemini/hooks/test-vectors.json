@@ -215,7 +215,21 @@
     "nix shell nixpkgs#hello -c rm x",
     "direnv exec . git push",
     "nix-shell -p hello --run \"rm -rf x\"",
-    "nix develop -c cat .env"
+    "nix develop -c cat .env",
+    "sudo -Eu root rm -rf x",
+    "sudo -nu root git push",
+    "sudo -iu root rm x",
+    "doas -nu root rm x",
+    "env -iu HOME rm x",
+    "env -iC /tmp rm x",
+    "timeout -vk 5 10 rm x",
+    "watch -tn 1 rm x",
+    "time -po out rm x",
+    "unshare -rR / rm x",
+    "env -iS'rm -rf /tmp/x'",
+    "env -0S'git push origin main'",
+    "env -iS'cat .env'",
+    "/usr/bin/env -viS'gh pr merge 1'"
   ],
   "wrappedAllowedCommands": [
     "watch ls -la",
@@ -230,7 +244,12 @@
     "nix develop -c go test ./...",
     "direnv exec . go build ./...",
     "nix-shell -p go --run \"go test ./...\"",
-    "nix flake check"
+    "nix flake check",
+    "sudo -Eu root ls",
+    "env -iu HOME ls",
+    "timeout -vk 5 10 ls",
+    "env -uS ls",
+    "env -S'ls -la'"
   ],
   "xargsBlockedCommands": [
     "xargs -I {} rm -rf {}",
@@ -245,9 +264,18 @@
     "xargs --replace={} rm -rf {}",
     "xargs -d \"\\n\" -I {} rm -rf {}",
     "xargs -I {} git push origin main",
-    "xargs -I {} sh -c \"rm -rf {}\""
+    "xargs -I {} sh -c \"rm -rf {}\"",
+    "xargs -rn 1 rm",
+    "xargs -tI {} rm {}",
+    "echo rm | xargs -tI {} {} x"
   ],
-  "xargsAllowedCommands": ["xargs -I {} echo {}", "cat list.txt | xargs ls -l", "xargs -n 1 cat"],
+  "xargsAllowedCommands": [
+    "xargs -I {} echo {}",
+    "cat list.txt | xargs ls -l",
+    "xargs -n 1 cat",
+    "xargs -rn 1 echo",
+    "xargs -tI {} echo {}"
+  ],
   "safeReadGitCommands": [
     "/usr/bin/git status",
     "command git diff HEAD",
@@ -973,6 +1001,76 @@
       "tool_input": {
         "include": ["**/oauth_creds.json"]
       }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".*nv"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/.*nv"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "KEY",
+        "dir_path": ".",
+        "include_pattern": ".*nv"
+      }
+    },
+    {
+      "tool_name": "grep_search",
+      "tool_input": {
+        "pattern": "KEY",
+        "dir_path": ".",
+        "include": "**/.*nv*"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*ettings.json"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*ooks/*.mjs"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*_creds.json"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*sa"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/.*h/*"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.local.sh"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*c.local.sh"]
+      }
     }
   ],
   "allowedFileToolPayloads": [
@@ -1150,6 +1248,42 @@
         "pattern": "func Test",
         "dir_path": "internal",
         "include_pattern": "**/*_test.go"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*settings*"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*local*"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.json"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.mjs"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/*.sh"]
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/config"]
       }
     }
   ],

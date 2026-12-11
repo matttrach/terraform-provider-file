@@ -243,6 +243,31 @@ function isFlagConsumingArg(wrapper, flag) {
 }
 
 /**
+ * Finds the letter of a short-option word that takes a value, reading the letters in order
+ * like getopt: in `sudo -Eu root` it is `u`, whose value is the next word, and in `-Oid_rsa`
+ * it is `O`, whose value is `id_rsa`.
+ * @param {string} wrapper - Wrapper name
+ * @param {string} flag - The word, e.g. `-Eu`
+ * @param {string} [letter] - Report only this letter (`S` for `env -iS'cmd'`): -1 when a letter
+ *   that takes a value comes first, since the rest of the word is then that letter's value
+ * @returns {number} Index of the letter in `flag`, or -1
+ */
+export function shortOptionValueIndex(wrapper, flag, letter) {
+  if (!/^-[^-]/.test(flag)) {
+    return -1;
+  }
+  for (let c = 1; c < flag.length; c++) {
+    if (letter !== undefined && flag[c] === letter) {
+      return c;
+    }
+    if (isFlagConsumingArg(wrapper, `-${flag[c]}`)) {
+      return letter === undefined ? c : -1;
+    }
+  }
+  return -1;
+}
+
+/**
  * Stands in for words that xargs reads from stdin or that find substitutes for `{}`. As a
  * command name it holds `$`, so it is denied like any built name; inside a `sh -c` payload it
  * is a command substitution, so the payload is denied; as a git or gh verb it is unknown.
@@ -259,15 +284,28 @@ const RUNTIME_WORDS = '$(xargs)';
 function xargsReplaceString(flags) {
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
-    if (flag === '-I' || flag === '-J') {
-      return flags[i + 1] || '{}';
-    }
-    if (flag === '-i' || flag === '--replace') {
+    if (flag === '--replace') {
       return '{}';
     }
-    const attached = flag.match(/^-[IJi](.+)$/) || flag.match(/^--replace=(.+)$/);
-    if (attached) {
-      return attached[1];
+    const long = flag.match(/^--replace=(.+)$/);
+    if (long) {
+      return long[1];
+    }
+    if (!/^-[^-]/.test(flag)) {
+      continue;
+    }
+    // Read a cluster like getopt (`-tI {}`, `-rI%`): a letter that takes a value ends it.
+    for (let c = 1; c < flag.length; c++) {
+      const rest = flag.slice(c + 1);
+      if (flag[c] === 'I' || flag[c] === 'J') {
+        return rest || flags[i + 1] || '{}';
+      }
+      if (flag[c] === 'i') {
+        return rest || '{}';
+      }
+      if (isFlagConsumingArg('xargs', `-${flag[c]}`)) {
+        break;
+      }
     }
   }
   return '';
@@ -1572,7 +1610,9 @@ function extractExecutables(rawTokens, depth = 0) {
             flag.startsWith('-p') ||
             // Short-option clusters that contain the eval option: `perl -ne`, `perl -E`, `python3 -Bc`.
             clusterHasEvalOption(baseName, flag));
-        const isEnvSplit = baseName === 'env' && (flag.startsWith('-S') || flag.startsWith('--split-string'));
+        // `env -S`, also inside a cluster (`env -iS'cmd'`), splits its value into the command.
+        const envSplitAt = baseName === 'env' ? shortOptionValueIndex('env', flag, 'S') : -1;
+        const isEnvSplit = envSplitAt !== -1 || (baseName === 'env' && flag.startsWith('--split-string'));
         // su and fish take the command as the value of -c; the other shells read it after all the options.
         if (shellClusterMatch && baseName !== 'su' && baseName !== 'fish') {
           const commandIdx = shellCommandStringIndex(tokens, idx);
@@ -1590,7 +1630,9 @@ function extractExecutables(rawTokens, depth = 0) {
           const isAttached = shellClusterMatch
             ? shellClusterMatch[1].length > 0
             : isEnvSplit
-              ? flag !== '-S' && flag !== '--split-string'
+              ? envSplitAt !== -1
+                ? flag.length > envSplitAt + 1
+                : flag !== '--split-string'
               : isSuCommand
                 ? flag.startsWith('--command=')
                 : flag !== '-c' && flag !== '-e' && flag !== '--eval' && flag !== '-p';
@@ -1606,8 +1648,8 @@ function extractExecutables(rawTokens, depth = 0) {
                   payloadText = shellClusterMatch[1];
                 } else if (flag.startsWith('--split-string=')) {
                   payloadText = flag.slice(15);
-                } else if (flag.startsWith('-S')) {
-                  payloadText = flag.slice(2);
+                } else if (envSplitAt !== -1) {
+                  payloadText = flag.slice(envSplitAt + 1);
                 } else if (flag.startsWith('--command=')) {
                   payloadText = flag.slice(10);
                 } else {
@@ -1690,14 +1732,15 @@ function extractExecutables(rawTokens, depth = 0) {
             continue;
           }
 
-          // 2. Handle cases like -Oid_rsa where O is the flag and id_rsa is the argument
-          // Check if it's a single-letter flag followed by an argument without space
-          if (/^-[a-zA-Z](.+)$/.test(flag)) {
-            const flagName = flag.slice(0, 2);
-            const arg = flag.slice(2).replace(/^["']|["']$/g, '');
-
-            // If the flag is one that consumes an argument, check the argument
-            if (isFlagConsumingArg(baseName, flagName)) {
+          // 2. Short options, alone or in a cluster (`-u root`, `-Oid_rsa`, `-Eu root`, `-rn 1`).
+          // Like getopt, read the letters until one takes a value: the value is the rest of the
+          // word, or else the next word.
+          const valueAt = shortOptionValueIndex(baseName, flag);
+          if (valueAt !== -1) {
+            const attached = flag.slice(valueAt + 1);
+            const value = attached.length > 0 ? attached : tokens[idx + 1];
+            if (value !== undefined) {
+              const arg = value.replace(/^["']|["']$/g, '');
               const canonicalToken = path.posix.normalize(arg.replace(/\\/g, '/').toLowerCase());
               if (isPathBlacklisted(canonicalToken)) {
                 executables.push({
@@ -1708,9 +1751,9 @@ function extractExecutables(rawTokens, depth = 0) {
                 payloadFoundInWrapper = true;
                 break;
               }
-              idx++;
-              continue;
             }
+            idx += attached.length > 0 ? 1 : 2;
+            continue;
           }
 
           // 3. Handle standard consuming flags with space (idx += 2)
@@ -2633,9 +2676,9 @@ function isCloneHookOption(a) {
  * also matched against these samples. A glob that matches the sample but not its decoy names
  * the protected path; one that matches both (`**\/*.js`) is a broad wildcard and is left to
  * the tool's default excludes and .gitignore filtering. Because a decoy drops the letters of the
- * protected name, a glob is also compared with a second decoy that keeps every letter and adds
- * a `q` at the start of each name (see letterDecoy), so a substring glob such as `**\/*test*`
- * or `**\/*e*` counts as broad.
+ * protected name, a glob is also compared with two decoys that keep every letter and add a `q`
+ * at the start or at the end of each name (see letterDecoy and suffixLetterDecoy). A glob that
+ * matches both, such as `**\/*test*` or `**\/*e*`, counts as broad.
  */
 const PROTECTED_GLOB_SAMPLES = [
   ['.env', '.qqq'],
@@ -2666,14 +2709,26 @@ const PROTECTED_GLOB_SAMPLES = [
 ];
 
 /**
- * Returns the decoy of a sample path that keeps its letters: each name gets a `q` after any
- * leading dot (`.gemini/hooks/x.js` becomes `.qgemini/qhooks/qx.js`). A glob that matches the
- * sample but not this decoy anchors a name at its start (`h*`, `test-*`, `.e*v`) or spells it.
+ * Returns the decoy of a sample path that keeps its letters: each name gets a `q` at its start,
+ * before any leading dot (`.gemini/hooks/x.js` becomes `q.gemini/qhooks/qx.js`). A glob that
+ * matches the sample but not this decoy anchors a name at its start (`h*`, `test-*`), and a
+ * glob that spells a leading dot (`.e*v`, `.*nv*`) anchors it too.
  * @param {string} sample
  * @returns {string}
  */
 export function letterDecoy(sample) {
-  return sample.replace(/(^|\/)(\.?)(?=[^/])/g, '$1$2q');
+  return sample.replace(/(^|\/)(?=[^/])/g, '$1q');
+}
+
+/**
+ * Returns the decoy of a sample path that keeps its letters and adds a `q` at the end of each
+ * name (`.gemini/hooks/x.js` becomes `.geminiq/hooksq/x.jsq`). A glob that matches the sample
+ * but not this decoy anchors a name at its end (`*nv`, `*ettings.json`, `*sa`).
+ * @param {string} sample
+ * @returns {string}
+ */
+export function suffixLetterDecoy(sample) {
+  return sample.replace(/(?<=[^/])(?=\/|$)/g, 'q');
 }
 
 /**
@@ -2699,10 +2754,12 @@ export function globTargetsProtectedPath(pattern) {
   // removed from its directory segments (not the last one, so `e*` still misses `.env`), which
   // lets `**/constants.mjs` and `*/hooks/*` reach the hook files.
   const undot = (p) => p.replace(/(^|\/)\.(?=[^/]*\/)/g, '$1');
+  // A glob that matches both letter decoys finds the letters anywhere in a name (`**/*test*`),
+  // so it is broad; one that misses either anchors a name at its start or end (`.e*v`, `*nv`)
   const names = (suffix, sample, decoy) =>
     path.posix.matchesGlob(sample, suffix) &&
     !path.posix.matchesGlob(decoy, suffix) &&
-    !path.posix.matchesGlob(letterDecoy(sample), suffix);
+    !(path.posix.matchesGlob(letterDecoy(sample), suffix) && path.posix.matchesGlob(suffixLetterDecoy(sample), suffix));
   try {
     return suffixes.some((suffix) =>
       PROTECTED_GLOB_SAMPLES.some(
