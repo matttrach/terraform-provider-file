@@ -2583,7 +2583,6 @@ function isStatementMutatingGit(statement) {
           '--no-merged',
           '--contains',
           '--no-contains',
-          '--abbrev',
         ]);
         let hasPositional = false;
         for (let i = 0; i < subArgs.length; i++) {
@@ -2823,8 +2822,11 @@ export function isGitConfigKeyRead(subArgs) {
 /** Absolute system directories in BLACKLIST_PATHS, which an assignment value may name freely. */
 const SYSTEM_DIR_BLACKLIST = new Set(['/etc/', '/private/', '/var/', '/usr/']);
 
-/** Env template files that hold no secrets and are meant to be read and committed. */
-const ENV_TEMPLATE_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
+/**
+ * Env template files that hold no secrets and are meant to be read and committed
+ * (`.env.example`, `.env-sample`, `.env_template`).
+ */
+const ENV_TEMPLATE_NAME = /^\.env[._-](?:example|sample|template)$/;
 
 /**
  * @param {string} target - A lowercased path
@@ -2937,13 +2939,14 @@ function isLiteralPathBlacklisted(target, options) {
   ) {
     return true;
   }
-  // Check for ".env" as an exact filename or path segment (e.g. .env, dir/.env, .env/file, .env.local).
-  // `.envrc` does not match, because `rc` follows `.env` directly. Templates such as
-  // `.env.example` hold no secrets, so they are allowed.
+  // Check for ".env" as an exact filename or path segment (e.g. .env, dir/.env, .env/file, .env.local,
+  // .env-prod, .env_local). `.envrc` does not match, because `rc` follows `.env` directly. Templates
+  // such as `.env.example` hold no secrets, so they are allowed. A `prod.env` name is not matched,
+  // because a shell word such as `process.env` would then be denied.
   if (
     canonicalTarget
       .split('/')
-      .some((segment) => /^\.env(?:\.[^/]*|-[^/]*)*$/.test(segment) && !ENV_TEMPLATE_NAMES.has(segment))
+      .some((segment) => /^\.env(?:[._-][^/]*)?$/.test(segment) && !ENV_TEMPLATE_NAME.test(segment))
   ) {
     return true;
   }

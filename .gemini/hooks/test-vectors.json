@@ -56,7 +56,8 @@
     "git remote remove origin",
     "git remote rm origin",
     "git remote rename origin upstream",
-    "git remote prune origin"
+    "git remote prune origin",
+    "git branch --abbrev newbranch"
   ],
   "safeGitCommands": [
     "git status",
@@ -81,7 +82,9 @@
     "gh pr status",
     "gh pr diff 123",
     "gh issue list",
-    "gh run list"
+    "gh run list",
+    "git branch --abbrev",
+    "git branch --abbrev=7 -v"
   ],
   "commandSubstitutionBypasses": [
     "echo $(rm -rf /)",
@@ -298,7 +301,10 @@
     "config/.env.test",
     "/path/to/.env.production",
     ".env.example.local",
-    "config/.env.production.sample"
+    "config/.env.production.sample",
+    ".env_local",
+    "config/.env_production",
+    ".env-prod"
   ],
   "allowedEnvPaths": [
     ".envrc",
@@ -307,7 +313,10 @@
     "/path/to/.envrc",
     ".env.example",
     "config/.env.sample",
-    "/path/to/.env.template"
+    "/path/to/.env.template",
+    ".env-example",
+    "config/.env_sample",
+    ".env_template"
   ],
   "findBlockedCommands": [
     "find . -delete",
