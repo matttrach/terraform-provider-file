@@ -51,6 +51,10 @@ const MAX_ECHOED_INPUT = 2000;
 export const DENY_HINT =
   'Do not retry a reworded variant. Use the git and github skill scripts for git and gh, the file tools for reads and searches, or ask the developer to run the command. See "What the block-restricted-commands hook covers" in .gemini/README.md.';
 
+/** Added to the deny reason for a replace path the edit tool would search for (editPathIsSearched). */
+export const EDIT_PATH_HINT =
+  'The replace file_path does not exist, so Gemini CLI would search the workspace for it. Give the full path from the repository root, or create a new file with write_file.';
+
 // Loaded dynamically so that a broken constants.mjs still produces a deny decision: the CLI
 // treats a hook that exits with an error as non-blocking and would run the tool.
 let constants;
@@ -1246,9 +1250,12 @@ function parseStatement(statement, depth = 0) {
  * Letters whose Unicode case folding is ASCII. macOS APFS and other case-insensitive file
  * systems fold names this way, so `.gemini/ſettings.json` and `ﬅ` open `settings.json` and
  * `st`. JS toLowerCase leaves most of them as they are. None is shell syntax, so replacing them
- * keeps word boundaries.
+ * keeps word boundaries. NUL is removed too: Gemini CLI strips it from file-tool paths before it
+ * opens them (`.ge\0mini/settings.json` is `.gemini/settings.json`), and bash ends a word at it,
+ * so removing it only shows the checks more of a command.
  */
 const FILESYSTEM_CASE_FOLDS = {
+  '\u0000': '',
   '\u00DF': 'ss',
   '\u017F': 's',
   '\u1E9E': 'ss',
@@ -3481,11 +3488,102 @@ export function expandGlobCandidates(pattern) {
   return done;
 }
 
+/** Gemini CLI's edit tool, which finds a relative path that does not exist (see editPathIsSearched). */
+const EDIT_TOOL_NAMES = new Set(['replace']);
+
+/**
+ * Returns a path with Gemini CLI's `@file` prefix removed, the way its file tools read a path
+ * that does not exist as written (`@.env` opens `.env`), or null when it has no such prefix.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function stripAtPrefix(value) {
+  if (typeof value !== 'string' || !value.startsWith('@') || value.length < 2) {
+    return null;
+  }
+  return value.slice(1).replace(/^[\\/]+/, '');
+}
+
+/**
+ * Returns a copy of a file-tool input with the `@` prefix removed from each path and glob
+ * (stripAtPrefix), or null when none has one. Only the fields the file tools read as paths are
+ * changed; the grep tool's `pattern` is a regular expression.
+ * @param {string} tool_name
+ * @param {unknown} toolInput
+ * @returns {object|null}
+ */
+function withoutAtPrefixes(tool_name, toolInput) {
+  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) {
+    return null;
+  }
+  const fields = ['file_path', 'path', 'dir_path', 'include_pattern', 'include', 'paths'];
+  if (tool_name === 'glob') {
+    fields.push('pattern');
+  }
+  let changed = false;
+  const strip = (v) => {
+    const stripped = stripAtPrefix(v);
+    if (stripped === null) {
+      return v;
+    }
+    changed = true;
+    return stripped;
+  };
+  const copy = { ...toolInput };
+  for (const field of fields) {
+    copy[field] = Array.isArray(copy[field]) ? copy[field].map(strip) : strip(copy[field]);
+  }
+  return changed ? copy : null;
+}
+
+/**
+ * Returns true when Gemini CLI's edit tool would search the workspace for `filePath` instead of
+ * opening it: a relative path that does not exist under the working directory, as written or
+ * without an `@` prefix. The CLI then edits the one file whose path ends with it
+ * (`settings.json` can be `.gemini/settings.json`), which the path rules cannot see.
+ * @param {unknown} filePath - The edit tool's file_path, as sent
+ * @param {string} cwd - The session's working directory
+ * @returns {boolean}
+ */
+export function editPathIsSearched(filePath, cwd) {
+  if (typeof filePath !== 'string') {
+    return false;
+  }
+  const clean = filePath.replace(/\0/g, '');
+  if (!clean || path.isAbsolute(clean)) {
+    return false;
+  }
+  const stripped = stripAtPrefix(clean);
+  return ![clean, stripped].some((p) => p !== null && p !== '' && fs.existsSync(path.resolve(cwd, p)));
+}
+
 /**
  * Checks whether a tool call is safe or should be blocked.
  * Fast, 100% deterministic, zero-network evaluation.
+ * @param {string} tool_name
+ * @param {unknown} rawToolInput
+ * @param {string} [cwd] - The session's working directory (the hook input's `cwd`)
+ * @returns {'allow'|'deny'}
  */
-function evaluateRules(tool_name, rawToolInput) {
+function evaluateRules(tool_name, rawToolInput, cwd = process.cwd()) {
+  if (EDIT_TOOL_NAMES.has(tool_name) && editPathIsSearched(rawToolInput?.file_path, cwd)) {
+    return 'deny';
+  }
+  if (evaluateInput(tool_name, rawToolInput) === 'deny') {
+    return 'deny';
+  }
+  // The file tools read `@.env` as `.env` when no `@.env` exists, so check that reading too.
+  const stripped = withoutAtPrefixes(tool_name, rawToolInput);
+  return stripped === null ? 'allow' : evaluateInput(tool_name, stripped);
+}
+
+/**
+ * The checks of evaluateRules for one reading of the tool input.
+ * @param {string} tool_name
+ * @param {unknown} rawToolInput
+ * @returns {'allow'|'deny'}
+ */
+function evaluateInput(tool_name, rawToolInput) {
   // Check the names a case-insensitive file system opens, not the spelling (`ſ` is `s`)
   const tool_input = foldFilesystemCase(rawToolInput);
   let cmdStr = '';
@@ -3764,14 +3862,15 @@ const EVALUATION_BUDGET_MS = 3500;
  * @param {string} tool_name
  * @param {object} tool_input
  * @param {number} [budgetMs]
+ * @param {string} [cwd] - The session's working directory, where relative paths are resolved
  * @returns {Promise<'allow'|'deny'>}
  */
-export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION_BUDGET_MS) {
+export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION_BUDGET_MS, cwd = process.cwd()) {
   return new Promise((resolve) => {
     // stdout: true keeps anything the worker prints out of the hook's JSON answer
     // execArgv is cleared so a parent's flags (`--input-type=module -e`) cannot break the worker.
     const worker = new Worker(fileURLToPath(import.meta.url), {
-      workerData: { tool_name, tool_input },
+      workerData: { tool_name, tool_input, cwd },
       stdout: true,
       execArgv: [],
     });
@@ -3808,21 +3907,25 @@ async function main() {
     });
   }
 
-  const { tool_name, tool_input } = inputData;
+  const { tool_name, tool_input, cwd } = inputData;
+  const sessionCwd = typeof cwd === 'string' && cwd ? cwd : process.cwd();
   // Gemini CLI's timeout runs from the spawn, so node startup and reading stdin come out of the budget
   const decision = await evaluateWithTimeout(
     tool_name,
     tool_input,
     Math.max(0, EVALUATION_BUDGET_MS - performance.now()),
+    sessionCwd,
   );
 
   if (decision === 'deny') {
     // A write_file payload can be megabytes; the reason only needs to identify the call
     const input = JSON.stringify(tool_input || {});
+    const searched = EDIT_TOOL_NAMES.has(tool_name) && editPathIsSearched(tool_input?.file_path, sessionCwd);
+    const hint = searched ? `${EDIT_PATH_HINT} ${DENY_HINT}` : DENY_HINT;
     const shownInput = input.length > MAX_ECHOED_INPUT ? `${input.slice(0, MAX_ECHOED_INPUT)}…(truncated)` : input;
     await respondAndExit({
       decision: 'deny',
-      reason: `tool call ${tool_name}(${shownInput}) was detected as potentially destructive. ${DENY_HINT}`,
+      reason: `tool call ${tool_name}(${shownInput}) was detected as potentially destructive. ${hint}`,
     });
   }
 
@@ -3853,5 +3956,5 @@ if (isMainModule()) {
   });
 } else if (!isMainThread && workerData && typeof workerData.tool_name !== 'undefined') {
   // The evaluateWithTimeout worker: answer and let the parent decide what a crash means.
-  parentPort.postMessage(evaluateRules(workerData.tool_name, workerData.tool_input));
+  parentPort.postMessage(evaluateRules(workerData.tool_name, workerData.tool_input, workerData.cwd));
 }

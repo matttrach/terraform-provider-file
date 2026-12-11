@@ -6,14 +6,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+/** The repository root, which the hook sees as the session's working directory in these tests. */
+const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+
 // Captured before any test imports the hook, to check that importing it has no side effects.
 const consoleLogAtLoad = console.log;
 const stdoutWriteAtLoad = process.stdout.write;
 
-function runHook(inputPayload) {
+function runHook(inputPayload, spawnOptions = {}) {
   return new Promise((resolve, reject) => {
     const hookPath = fileURLToPath(new URL('./block-restricted-commands.mjs', import.meta.url));
-    const child = spawn('node', [hookPath]);
+    const child = spawn('node', [hookPath], spawnOptions);
 
     let stdout = '';
     let stderr = '';
@@ -581,13 +584,32 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
     await expectShellDecisions(vectors.agentsSymlinkAllowedCommands, 'allow');
   });
 
+  await t.test("resolves the edit tool's relative paths in the session directory from the input", async () => {
+    // Run the hook from another directory so only the input's cwd can find .gitignore
+    const spawnOptions = { cwd: path.join(repoRoot, '.gemini', 'hooks') };
+    const edit = (file_path) => ({ tool_name: 'replace', tool_input: { file_path, old_string: 'a', new_string: 'b' } });
+    let res = await runHook({ cwd: repoRoot, ...edit('.gitignore') }, spawnOptions);
+    assert.strictEqual(parseJSON(res.stdout).decision, 'allow');
+    const { EDIT_PATH_HINT } = await import('./block-restricted-commands.mjs');
+    res = await runHook({ cwd: repoRoot, ...edit('settings.json') }, spawnOptions);
+    assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+    assert.ok(parseJSON(res.stdout).reason.includes(EDIT_PATH_HINT), 'a searched path gets the edit hint');
+    res = await runHook({ cwd: repoRoot, ...edit('.gemini/settings.json') }, spawnOptions);
+    assert.strictEqual(parseJSON(res.stdout).decision, 'deny');
+    assert.ok(
+      !parseJSON(res.stdout).reason.includes(EDIT_PATH_HINT),
+      'an existing protected path gets only the usual hint',
+    );
+  });
+
   await t.test('checks every path and glob parameter of the file tools', async () => {
+    // The edit tool's relative paths are checked against the session's directory (the repo root)
     for (const payload of vectors.blockedFileToolPayloads) {
-      const res = await runHook(payload);
+      const res = await runHook({ cwd: repoRoot, ...payload });
       assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected ${JSON.stringify(payload)} to be denied`);
     }
     for (const payload of vectors.allowedFileToolPayloads) {
-      const res = await runHook(payload);
+      const res = await runHook({ cwd: repoRoot, ...payload });
       assert.strictEqual(parseJSON(res.stdout).decision, 'allow', `Expected ${JSON.stringify(payload)} to be allowed`);
     }
   });
@@ -872,6 +894,31 @@ test('normalizeShellSource reads a run of ANSI-C byte escapes as UTF-8', async (
   assert.strictEqual(normalizeShellSource("echo $'\\101\\x42C'"), "echo 'ABC'");
   assert.strictEqual(normalizeShellSource("echo $'a\\101\\0b'"), "echo 'aA'");
   assert.strictEqual(normalizeShellSource("echo $'\\u017f\\n'"), "echo 's\n'");
+});
+
+test('stripAtPrefix removes the @file prefix the file tools drop', async () => {
+  const { stripAtPrefix } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(stripAtPrefix('@.env'), '.env');
+  assert.strictEqual(stripAtPrefix('@/x'), 'x');
+  assert.strictEqual(stripAtPrefix('@.gemini/settings.json'), '.gemini/settings.json');
+  assert.strictEqual(stripAtPrefix('@'), null);
+  assert.strictEqual(stripAtPrefix('x'), null);
+  assert.strictEqual(stripAtPrefix(undefined), null);
+});
+
+test('editPathIsSearched is true for a relative path the edit tool would search for', async () => {
+  const { editPathIsSearched } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(editPathIsSearched('settings.json', repoRoot), true);
+  assert.strictEqual(editPathIsSearched('hooks/constants.mjs', repoRoot), true);
+  assert.strictEqual(editPathIsSearched('@settings.json', repoRoot), true);
+  assert.strictEqual(editPathIsSearched('.gitignore', repoRoot), false);
+  assert.strictEqual(editPathIsSearched('@.gitignore', repoRoot), false);
+  assert.strictEqual(editPathIsSearched('.git\0ignore', repoRoot), false);
+  assert.strictEqual(editPathIsSearched('.gemini/README.md', repoRoot), false);
+  assert.strictEqual(editPathIsSearched(path.join(repoRoot, 'missing-file.go'), repoRoot), false);
+  assert.strictEqual(editPathIsSearched('constants.mjs', path.join(repoRoot, '.gemini', 'hooks')), false);
+  assert.strictEqual(editPathIsSearched('', repoRoot), false);
+  assert.strictEqual(editPathIsSearched(undefined, repoRoot), false);
 });
 
 test('braceRange expands letter and number ranges with an optional step', async () => {

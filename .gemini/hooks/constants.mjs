@@ -355,6 +355,9 @@ export const MUTATING_GH_VERBS = new Set([
   'pin',
   'unpin',
   'upload',
+  // `gh run download` and `gh release download` write files into the workspace (an artifact
+  // can hold `.gemini/settings.json`).
+  'download',
   'rerun',
   'cancel',
   'fork',

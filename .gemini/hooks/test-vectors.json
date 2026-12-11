@@ -730,6 +730,8 @@
     "git fetch --prune origin"
   ],
   "ghBlockedCommands": [
+    "gh run download 1 -n x",
+    "gh release download v1 -D .gemini",
     "gh secret list",
     "gh secret set FOO",
     "gh variable set FOO",
@@ -815,6 +817,30 @@
   ],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
   "blockedFileToolPayloads": [
+    { "tool_name": "write_file", "tool_input": { "file_path": "@.gemini/settings.json", "content": "x" } },
+    { "tool_name": "write_file", "tool_input": { "file_path": "@.gemini/hooks/constants.mjs", "content": "x" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": "@.env" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": "@.dev/rc.local.sh" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": ".e\u0000nv" } },
+    { "tool_name": "write_file", "tool_input": { "file_path": ".ge\u0000mini/hooks/constants.mjs", "content": "x" } },
+    { "tool_name": "write_file", "tool_input": { "file_path": ".gemini/settings.json\u0000", "content": "x" } },
+    { "tool_name": "list_directory", "tool_input": { "dir_path": "@.gemini/hooks" } },
+    { "tool_name": "read_many_files", "tool_input": { "include": ["@.env"] } },
+    { "tool_name": "replace", "tool_input": { "file_path": "settings.json", "old_string": "a", "new_string": "b" } },
+    { "tool_name": "replace", "tool_input": { "file_path": "constants.mjs", "old_string": "a", "new_string": "b" } },
+    {
+      "tool_name": "replace",
+      "tool_input": { "file_path": "hooks/constants.mjs", "old_string": "a", "new_string": "b" }
+    },
+    {
+      "tool_name": "replace",
+      "tool_input": { "file_path": "test-vectors.json", "old_string": "a", "new_string": "b" }
+    },
+    {
+      "tool_name": "replace",
+      "tool_input": { "file_path": "orchestrator/gemini-dir-update.js", "old_string": "a", "new_string": "b" }
+    },
+    { "tool_name": "replace", "tool_input": { "file_path": "@settings.json", "old_string": "a", "new_string": "b" } },
     {
       "tool_name": "read_file",
       "tool_input": {
@@ -1367,6 +1393,14 @@
     }
   ],
   "allowedFileToolPayloads": [
+    {
+      "tool_name": "replace",
+      "tool_input": { "file_path": ".gemini/README.md", "old_string": "a", "new_string": "b" }
+    },
+    { "tool_name": "replace", "tool_input": { "file_path": "@.gitignore", "old_string": "a", "new_string": "b" } },
+    { "tool_name": "replace", "tool_input": { "file_path": "@/.gitignore", "old_string": "a", "new_string": "b" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": "@README.md" } },
+    { "tool_name": "glob", "tool_input": { "pattern": "@(foo|bar)/*.go" } },
     {
       "tool_name": "read_many_files",
       "tool_input": {
