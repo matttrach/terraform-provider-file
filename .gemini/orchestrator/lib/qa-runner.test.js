@@ -18,6 +18,7 @@ import {
   MAX_COMMIT_PROMPT_DIFF_BYTES,
   parseOrchestratorArgs,
   restageAndHashReviewedDiff,
+  restagedMismatchMessage,
   stageAndCommit,
   stageReviewedFiles,
   untrackedFingerprint,
@@ -350,6 +351,15 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  await t.test('restagedMismatchMessage says the reviewed paths were staged again and lists them', () => {
+    const msg = restagedMismatchMessage(['src/a.js', '-A']);
+    assert.match(msg, /Active diff hash changed before auto-commit/);
+    assert.match(msg, /staged again/);
+    assert.match(msg, /^ {2}- src\/a\.js$/m);
+    assert.match(msg, /^ {2}- -A$/m);
+    assert.match(msg, /git diff --cached/);
   });
 
   await t.test('stageAndCommit refuses an empty reviewed path list', async () => {

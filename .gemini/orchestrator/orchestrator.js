@@ -366,6 +366,23 @@ export async function restageAndHashReviewedDiff(root, reviewedPaths, scopeFiles
 }
 
 /**
+ * Builds the error shown when the diff hash changes after the reviewed paths were staged again.
+ * Staging again changes the index, so the message says so and names the paths, letting the
+ * user inspect the staged changes before committing by hand.
+ * @param {Array<string>} reviewedPaths - The paths that were staged again
+ * @returns {string} The error message
+ */
+export function restagedMismatchMessage(reviewedPaths) {
+  const list = reviewedPaths.map((p) => `  - ${p}`).join('\n');
+  return (
+    '❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!\n' +
+    'The reviewed paths were staged again for this check, so the index now holds their current content:\n' +
+    `${list}\n` +
+    'Review the staged changes (git diff --cached) before committing them by hand.'
+  );
+}
+
+/**
  * Checks whether a given path is within the captured review scope.
  * Supports exact path matches as well as directory-prefix tokens.
  * @param {string} filePath
@@ -1419,7 +1436,7 @@ ${activePlanContent}
           Array.from(reviewScopeFiles),
         );
         if (preCommitDiffHash !== initialDiffHash) {
-          console.error('❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!');
+          console.error(restagedMismatchMessage(reviewedPaths));
           process.exitCode = 1;
           return;
         }
