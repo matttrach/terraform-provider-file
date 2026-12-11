@@ -115,7 +115,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 - Inline code (`-e`, `-p`, python `-c`) for `node`, `python`, `ruby`, and `perl`, including versioned names such as `python3.12`, `perl5.34`, and `nodejs`.
 - An `awk` or `sed` program that names a protected file: an awk string literal (`print > ".gemini/settings.json"`, `getline < ".env"`) or the file of a sed `w`, `r`, or `s///w` command.
 - Command substitution inside an array subscript, which bash runs when it reads the subscript (`test -v 'a[$(cmd)]'`, `[[ -v … ]]`, `printf -v`, `unset`, `declare`, `let`, or an assigned value used in `[[ x -eq 0 ]]`), and the callbacks of `compgen -C`, `complete -C`, `mapfile -C`, and `readarray -C`, and `compgen -W '$(cmd)'`.
-- Any tool call the rules have not finished checking within 3.5 seconds. The rules run in a worker thread that the hook stops at that point, because Gemini CLI runs the tool when a hook passes its 5 second timeout.
+- Any tool call the rules have not finished checking within 3.5 seconds of the hook process starting. The rules run in a worker thread that the hook stops at that point, because Gemini CLI runs the tool when a hook passes its 5 second timeout.
 
 #### Not detected (known gaps)
 
@@ -130,6 +130,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 - Other runners' inline code (`deno eval`, `bun -e`, `php -r`, `lua -e`) and editor commands (`vim -c`, `vim +cmd`, `nvim -c`, `ex -c`, `emacs --eval`).
 - A script or Makefile the agent writes and then runs (`bash x.sh`, `node x.js`, `make target`), and edits to repository files that later run or instruct agents (`.envrc`, `.gemini/system.md`). These edits show in the diff for review.
 - Writes to the user-level Gemini CLI configuration outside the protected files: extensions (`~/.gemini/extensions/`, which can define MCP server commands and hooks that load at the next start) and policies (`~/.gemini/policies/`).
+- Edits to `GEMINI.md` context files (`~/.gemini/GEMINI.md` and any in the repository). Gemini CLI saves memories by editing these files, and they load into every later session.
 - A `HOME=` override that points a tool at a config the agent wrote outside the protected paths, and a git command run inside a repository the agent wrote outside `.git/` (a bare repository whose `config` sets `core.sshCommand` or `core.pager`, reached through `cd` or `git -C`).
 - Other CLIs that print a stored secret (`kubectl config view --raw`, `aws configure export-credentials`, `gcloud auth print-access-token`, `gpg --export-secret-keys`, `docker-credential-*`), and environment variables (`printenv`, `echo $GITHUB_TOKEN`).
 

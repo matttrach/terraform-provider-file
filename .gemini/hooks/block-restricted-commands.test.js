@@ -1189,6 +1189,21 @@ test('evaluateWithTimeout denies when the rules have not answered within the bud
   assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }, 0), 'deny');
 });
 
+test('block-restricted-commands.mjs counts the time before its input arrives against the budget', async () => {
+  const hookPath = fileURLToPath(new URL('./block-restricted-commands.mjs', import.meta.url));
+  const child = spawn('node', [hookPath]);
+  let stdout = '';
+  child.stdout.on('data', (data) => {
+    stdout += data.toString();
+  });
+  const closed = new Promise((resolve) => child.on('close', resolve));
+  // Past the 3500 ms budget but inside Gemini CLI's 5000 ms timeout
+  await new Promise((resolve) => setTimeout(resolve, 3700));
+  child.stdin.end(JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'ls' } }));
+  await closed;
+  assert.strictEqual(parseJSON(stdout).decision, 'deny');
+});
+
 test('bracket scans stay linear on many unclosed brackets', async () => {
   const { expandGlobCandidates, rewriteExtendedGlob } = await import('./block-restricted-commands.mjs');
   const pad = '[a'.repeat(60000);

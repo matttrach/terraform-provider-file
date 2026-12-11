@@ -3,6 +3,7 @@
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
@@ -3354,8 +3355,9 @@ function evaluateRules(tool_name, tool_input) {
 }
 
 /**
- * Time the rules may take before the hook denies. The hook's timeout in settings.json is
- * 5000 ms, and Gemini CLI runs the tool when a hook times out, so the hook must answer first.
+ * Time the rules may take before the hook denies, counted from the process start. The hook's
+ * timeout in settings.json is 5000 ms from the spawn, and Gemini CLI runs the tool when a hook
+ * times out, so the hook must answer first.
  */
 const EVALUATION_BUDGET_MS = 3500;
 
@@ -3406,7 +3408,12 @@ async function main() {
   }
 
   const { tool_name, tool_input } = inputData;
-  const decision = await evaluateWithTimeout(tool_name, tool_input);
+  // Gemini CLI's timeout runs from the spawn, so node startup and reading stdin come out of the budget
+  const decision = await evaluateWithTimeout(
+    tool_name,
+    tool_input,
+    Math.max(0, EVALUATION_BUDGET_MS - performance.now()),
+  );
 
   if (decision === 'deny') {
     // A write_file payload can be megabytes; the reason only needs to identify the call
