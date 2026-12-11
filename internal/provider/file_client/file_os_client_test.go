@@ -60,6 +60,19 @@ func TestOsFileClientCreate(t *testing.T) {
 			t.Errorf("contents = %q, want %q", got, "short")
 		}
 	})
+	t.Run("applies permissions the umask would filter", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := c.Create(dir, "a.txt", "x", "0666"); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		mode, _, err := c.Read(dir, "a.txt")
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if mode != "0666" {
+			t.Errorf("mode = %q, want %q", mode, "0666")
+		}
+	})
 	t.Run("rejects a non-octal permission string", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := c.Create(dir, "a.txt", "x", "rwx"); err == nil {
@@ -135,10 +148,22 @@ func TestOsFileClientUpdate(t *testing.T) {
 		if contents != "new" {
 			t.Errorf("contents = %q, want %q", contents, "new")
 		}
-		// KNOWN DEFECT: OpenFile does not change the mode of an existing file, so an in-place
-		// permissions change is not applied. Flip this assertion to "0640" once Update applies the mode.
-		if mode != "0600" {
-			t.Errorf("mode = %q, want %q", mode, "0600")
+		if mode != "0640" {
+			t.Errorf("mode = %q, want %q", mode, "0640")
+		}
+	})
+	t.Run("applies the permissions when moving the file", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFixture(t, dir, "a.txt", "old")
+		if err := c.Update(dir, "a.txt", dir, "b.txt", "new", "0644"); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		mode, _, err := c.Read(dir, "b.txt")
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if mode != "0644" {
+			t.Errorf("mode = %q, want %q", mode, "0644")
 		}
 	})
 	t.Run("renames and moves the file", func(t *testing.T) {
@@ -172,6 +197,19 @@ func TestOsFileClientUpdate(t *testing.T) {
 		}
 		if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "old" {
 			t.Errorf("contents changed to %q after a failed update", got)
+		}
+	})
+	t.Run("does not move the file when the permission string is invalid", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFixture(t, dir, "a.txt", "old")
+		if err := c.Update(dir, "a.txt", dir, "b.txt", "new", "9"); err == nil {
+			t.Fatal("expected an error for permissions \"9\"")
+		}
+		if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "old" {
+			t.Errorf("contents changed to %q after a failed update", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "b.txt")); !os.IsNotExist(err) {
+			t.Errorf("new path should not exist after a failed update, stat err = %v", err)
 		}
 	})
 	t.Run("fails when the directory does not exist", func(t *testing.T) {

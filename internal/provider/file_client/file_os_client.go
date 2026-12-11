@@ -35,8 +35,12 @@ func (c *OsFileClient) Create(directory string, name string, data string, permis
 		return err
 	}
 	defer f.Close()
-	_, err = io.WriteString(f, data)
-	return err
+	if _, err = io.WriteString(f, data); err != nil {
+		return err
+	}
+	// OpenFile filters the mode through the umask and ignores it for an existing file,
+	// so set it explicitly to get exactly the configured permissions.
+	return f.Chmod(os.FileMode(modeInt))
 }
 
 func (c *OsFileClient) Read(directory string, name string) (rMode string, rContents string, err error) {
@@ -75,6 +79,13 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 		}
 	}()
 
+	// Parse the mode before touching the filesystem so a bad value changes nothing.
+	modeInt, err := strconv.ParseUint(permissions, 8, 32)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(modeInt)
+
 	currentPath := filepath.Join(currentDirectory, currentName)
 	newPath := filepath.Join(newDirectory, newName)
 	if currentPath != newPath {
@@ -83,18 +94,18 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 			return err
 		}
 	}
-	modeInt, err := strconv.ParseUint(permissions, 8, 32)
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(newPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, os.FileMode(modeInt))
+	f, err := os.OpenFile(newPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	_, err = io.WriteString(f, data)
-	return err
+	if _, err = io.WriteString(f, data); err != nil {
+		return err
+	}
+	// OpenFile only applies the mode when it creates the file, so set it explicitly
+	// to apply a permissions change to an existing file.
+	return f.Chmod(mode)
 }
 
 func (c *OsFileClient) Delete(directory string, name string) (err error) {
