@@ -19,6 +19,11 @@ Run it locally with the Gemini CLI or any agent CLI that reads a prompt on stdin
 review; Copilot's standard pull request review is the independent check in CI
 ([tools/copilot-audit](../copilot-audit/README.md)).
 
+This is a single pass with one agent. For a bounded review that verifies and rates each finding,
+and can write tests and fixes, use `make local-review`
+([antigravity_orchestrator](../../.gemini/tools/antigravity_orchestrator/README.md)). It reads the
+same `audit/review.json`. Do not run either one in a loop until it passes.
+
 ```sh
 REVIEW_AGENT_CMD="gemini -p" make review          # review the current change and gate on the verdict
 make review BASE=main                            # compare against another base (default: origin/main)

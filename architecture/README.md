@@ -91,6 +91,12 @@ environment variables, and commands that have a repository skill alternative.
 
 ### 3. Independent review
 
+- The [local review orchestrator](../.gemini/tools/antigravity_orchestrator/README.md)
+  (`make local-review`) reviews a change in small Vertex AI calls, verifies each finding, and rates
+  confirmed ones on degree, risk and impact using [audit/RISK_PROFILE.md](../audit/RISK_PROFILE.md).
+  Unresolved blockers fail it; mixed ratings are reported as needing human review. With
+  `make local-review-fix` it also writes a failing test and then a fix for worked findings. It is
+  bounded by a 45 minute wall clock ([ADR 0008](adr/0008-bounded-local-review.md)).
 - [tools/review](../tools/review/README.md) builds a review prompt from the repository's review
   method, the diff and [audit/REVIEW_RUBRIC.md](../audit/REVIEW_RUBRIC.md). The reviewing agent gets
   no plan or conversation, so it judges only what the repository contains (`make review`).

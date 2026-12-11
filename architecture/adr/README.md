@@ -13,6 +13,7 @@ numbered and never deleted. When a decision changes, add a new record and mark t
 | [0005](0005-agent-guard-hooks.md)                 | Guard agent tool calls with one hook engine                    | Accepted |
 | [0006](0006-independent-review.md)                | Contextless review and audited Copilot findings                | Accepted |
 | [0007](0007-enforced-architecture-docs.md)        | Enforce architecture docs with a rule                          | Accepted |
+| [0008](0008-bounded-local-review.md)              | Bounded local review orchestrator and risk-based triage        | Accepted |
 
 ## Template
 
