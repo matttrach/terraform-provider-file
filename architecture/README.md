@@ -91,9 +91,9 @@ environment variables, and commands that have a repository skill alternative.
 
 ### 3. Independent review
 
-- [tools/review](../tools/review/README.md) builds a review prompt from the diff and
-  [audit/REVIEW_RUBRIC.md](../audit/REVIEW_RUBRIC.md). The reviewing agent gets no plan or conversation, so
-  it judges only what the repository contains (`make review`).
+- [tools/review](../tools/review/README.md) builds a review prompt from the repository's review
+  method, the diff and [audit/REVIEW_RUBRIC.md](../audit/REVIEW_RUBRIC.md). The reviewing agent gets
+  no plan or conversation, so it judges only what the repository contains (`make review`).
 - GitHub Copilot reviews each pull request as a third party, with its standard setup so that it stays
   independent of the local review. Authors mark every Copilot thread
   `audit: accepted`, `audit: rejected` or `audit: duplicate`, and

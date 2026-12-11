@@ -1,17 +1,26 @@
 # review
 
 Contextless agent review: layer 3 of the trust pyramid. A fresh agent process reviews the repository
-with only two things as its briefing:
+with only three things as its briefing:
 
-1. the fixed rubric, [audit/REVIEW_RUBRIC.md](../../audit/REVIEW_RUBRIC.md);
-2. the scope: the current change (diff, changed files and untracked files) or the whole repository.
+1. the review method: the repository's review prompts, `.gemini/prompts/review-diff.md` for a change
+   and `.gemini/prompts/review-directory.md` for the whole repository, so `make review` reviews the
+   way you would ask an agent to by hand;
+2. the fixed rubric, [audit/REVIEW_RUBRIC.md](../../audit/REVIEW_RUBRIC.md);
+3. the scope: the current change (diff, changed files and untracked files) or the whole repository.
 
 It gets no plan, task description or conversation with the author, and the prompt tells it not to
-read the paths that hold them (`plans/`, the agent directories). The point is independence: an agent
-that shares the author's context tends to share the author's blind spots.
+read the paths that hold them (`plans/`, agent scratch space). It may read the agent rules
+(`.gemini/system.md` and skills) to know the rules the code must follow, but does not review them.
+The point is independence: an agent that shares the author's context tends to share the author's
+blind spots.
+
+Run it locally with the Gemini CLI or any agent CLI that reads a prompt on stdin. CI runs no agent
+review; Copilot's standard pull request review is the independent check in CI
+([tools/copilot-audit](../copilot-audit/README.md)).
 
 ```sh
-REVIEW_AGENT_CMD="claude -p" make review          # review the current change and gate on the verdict
+REVIEW_AGENT_CMD="gemini -p" make review          # review the current change and gate on the verdict
 make review BASE=main                            # compare against another base (default: origin/main)
 make review-prompt                               # print the prompt without running an agent
 REVIEW_AGENT_CMD="gemini -p" make review-codebase # periodic whole-repository audit
@@ -37,16 +46,22 @@ node tools/review/cli.js --help
 
 [audit/review.json](../../audit/review.json):
 
-| Field     | Meaning                                                                                 |
-| --------- | --------------------------------------------------------------------------------------- |
-| `rubric`  | Rubric file, relative to the config file                                                |
-| `base`    | Default base ref for `--changes` (default `origin/main`)                                |
-| `exclude` | Path prefixes the reviewer must not read, also left out of the file lists in the prompt |
+| Field     | Meaning                                                                                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rubric`  | Rubric file, relative to the config file                                                                                                                     |
+| `method`  | Review method file per scope (`changes`, `codebase`), relative to the config file; a missing file falls back to the built-in method with a warning on stderr |
+| `base`    | Default base ref for `--changes` (default `origin/main`)                                                                                                     |
+| `exclude` | Path prefixes the reviewer must not read, also left out of the file lists in the prompt                                                                      |
+| `context` | Path prefixes the reviewer may read to learn the rules the code must follow, but must not review; left out of the file lists in the prompt                   |
 
-Change the rubric in its own pull request, never in the change it would judge.
+Change the rubric and the review method in their own pull requests, never in the change they would
+judge.
+
+The method's verdict maps to the exit code: `Needs changes`, or any Critical or Major finding, is
+`VERDICT: FAIL`; `Ready` and `Ready after minor fixes` are `VERDICT: PASS`.
 
 ## What to do with findings
 
-Fix blocker and major findings before you open the pull request. Copilot then audits the pull request
+Fix Critical and Major findings before you open the pull request. Copilot then audits the pull request
 independently ([tools/copilot-audit](../copilot-audit/README.md)); every finding it makes that this
 review missed counts as an escape.

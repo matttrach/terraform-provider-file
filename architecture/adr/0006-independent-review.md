@@ -12,10 +12,12 @@ whether they show that earlier checks are failing.
 
 ## Decision
 
-- `tools/review` builds a review prompt from the diff and `audit/REVIEW_RUBRIC.md` only, excludes
-  the author's working context (plans and agent configuration), and can pipe it to any agent
-  command. The reviewer reports `VERDICT: PASS` or `VERDICT: FAIL`. It runs locally only; CI runs
-  no agent review.
+- `tools/review` builds a review prompt from the repository's review method
+  (`.gemini/prompts/review-diff.md` or `review-directory.md`), `audit/REVIEW_RUBRIC.md` and the
+  diff only. It excludes the author's working context (plans and agent scratch space); the agent
+  rules are readable as context but are not reviewed. It can pipe the prompt to any agent command.
+  The reviewer reports `VERDICT: PASS` or `VERDICT: FAIL`. It runs locally only; CI runs no agent
+  review.
 - Copilot keeps its standard review setup. Its instructions and settings are not tuned to this
   process, so its findings stay an independent measure of the local review rather than a copy of it.
 - Authors answer every Copilot review thread with `audit: accepted`, `audit: rejected` or

@@ -106,6 +106,52 @@ describe('cli prompt', () => {
     assert.match(result.stdout, /```diff\ndiff \n```/);
   });
 
+  test('uses the configured review methods and lists context paths as rules only', async () => {
+    const config = JSON.stringify({
+      rubric: 'RUBRIC.md',
+      base: 'origin/dev',
+      method: { changes: 'DIFF.md', codebase: 'DIR.md' },
+      context: ['.gemini/'],
+    });
+    const dir = tempDir({
+      'audit/review.json': config,
+      'audit/RUBRIC.md': '- the rubric\n',
+      'audit/DIFF.md': '# Review a Code Change\n',
+      'audit/DIR.md': '# Review a Directory\n',
+    });
+    const git = {
+      ...GIT,
+      'ls-files --others --exclude-standard': '.gemini/x.md\nnew.go\n',
+      'ls-files': 'a.go\n.gemini/system.md\n',
+    };
+    const changes = await cli(['prompt', '--changes'], { cwd: dir, run: runner({ git }).run });
+    assert.equal(changes.code, 0, changes.stderr);
+    assert.equal(changes.stderr, '');
+    assert.match(changes.stdout, /## Review method\n\n# Review a Code Change\n/);
+    assert.doesNotMatch(changes.stdout, /The bar:/);
+    assert.match(changes.stdout, /Read these paths only for the rules[^\n]*\n\n- \.gemini\/\n/);
+    assert.match(changes.stdout, /read them in full:\n\n- new\.go\n/);
+    assert.doesNotMatch(changes.stdout, /- \.gemini\/x\.md/);
+
+    const codebase = await cli(['prompt', '--codebase'], { cwd: dir, run: runner({ git }).run });
+    assert.match(codebase.stdout, /## Review method\n\n# Review a Directory\n/);
+    assert.match(codebase.stdout, /These are the 1 tracked files in scope:\n\n- a\.go\n/);
+  });
+
+  test('falls back to the built-in method with a warning when a method file is missing', async () => {
+    const dir = repo(JSON.stringify({ rubric: 'RUBRIC.md', base: 'origin/dev', method: { changes: 'NEW.md' } }));
+    const result = await cli(['prompt', '--changes'], { cwd: dir, run: runner().run });
+    assert.equal(result.code, 0);
+    assert.match(
+      result.stderr,
+      /^review: the changes review method .*NEW\.md does not exist; using the built-in method\n$/,
+    );
+    assert.match(result.stdout, /## Review method\n\nThe bar:/);
+
+    const codebase = await cli(['prompt', '--codebase'], { cwd: dir, run: runner().run });
+    assert.equal(codebase.stderr, '', 'only the method for the chosen scope is reported');
+  });
+
   test('--base overrides the config', async () => {
     const dir = repo();
     const git = { ...GIT, 'merge-base main HEAD': 'abc\n' };
@@ -144,6 +190,15 @@ describe('cli prompt', () => {
       [repo('{"rubric":"RUBRIC.md","base":1}'), /base in the review config .* must be a string/],
       [repo('{"rubric":"RUBRIC.md","exclude":"plans/"}'), /must be a list of path prefixes/],
       [repo('{"rubric":"RUBRIC.md","exclude":[""]}'), /must be a list of path prefixes/],
+      [
+        repo('{"rubric":"RUBRIC.md","context":"x/"}'),
+        /context in the review config .* must be a list of path prefixes/,
+      ],
+      [repo('{"rubric":"RUBRIC.md","method":"m.md"}'), /method in the review config .* must map changes and codebase/],
+      [repo('{"rubric":"RUBRIC.md","method":["m.md"]}'), /must map changes and codebase/],
+      [repo('{"rubric":"RUBRIC.md","method":{"other":"m.md"}}'), /must map changes and codebase/],
+      [repo('{"rubric":"RUBRIC.md","method":{"changes":""}}'), /must map changes and codebase/],
+      [repo('{"rubric":"RUBRIC.md","method":{"changes":"."}}'), /cannot read the changes review method/],
       [repo('{"rubric":"MISSING.md"}'), /cannot read the rubric/],
       [repo(), /git merge-base origin\/dev HEAD failed/],
     ];
@@ -207,8 +262,11 @@ describe('loadConfig', () => {
     const dir = repo('{"rubric":"RUBRIC.md"}');
     assert.deepEqual(loadConfig(dir, 'audit/review.json'), {
       rubric: '- the rubric\n',
+      method: { changes: null, codebase: null },
+      missingMethod: { changes: null, codebase: null },
       base: DEFAULT_BASE,
       exclude: [],
+      context: [],
     });
   });
 
@@ -216,6 +274,7 @@ describe('loadConfig', () => {
     const config = loadConfig(fileURLToPath(new URL('../../..', import.meta.url)), 'audit/review.json');
     assert.match(config.rubric, /^# Review rubric/);
     assert.ok(config.exclude.includes('plans/'));
+    assert.ok(config.context.includes('.gemini/'));
   });
 });
 

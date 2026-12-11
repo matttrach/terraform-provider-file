@@ -111,8 +111,9 @@ productmap-check: build
 	node tools/productmap/cli.js surface --check
 	node tools/productmap/cli.js check
 
-# Contextless review (tools/review/README.md): a fresh agent ($$REVIEW_AGENT_CMD, e.g. "claude -p")
-# reviews against audit/REVIEW_RUBRIC.md with no plan or author context. Gates on its verdict.
+# Contextless review (tools/review/README.md): a fresh agent ($$REVIEW_AGENT_CMD, e.g. "gemini -p")
+# follows the repository review prompt and audit/REVIEW_RUBRIC.md with no plan or author context.
+# Gates on its verdict.
 review:
 	node tools/review/cli.js run --changes $(if $(BASE),--base $(BASE))
 

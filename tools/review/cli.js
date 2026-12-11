@@ -12,8 +12,8 @@ export const DEFAULT_BASE = 'origin/main';
 
 export const USAGE = `Usage: node tools/review/cli.js <prompt|run> (--changes | --codebase) [options]
 
-Contextless review: a fresh agent process reviews the repository with only a fixed rubric and the
-scope as its briefing. It gets no plan, task description or author conversation.
+Contextless review: a fresh agent process reviews the repository with only the review method, a
+fixed rubric and the scope as its briefing. It gets no plan, task description or author conversation.
 
 Commands:
   prompt                 Print the review prompt
@@ -89,18 +89,32 @@ export async function main(argv, io, deps = {}) {
   try {
     const root = path.resolve(io.cwd, values.root ?? '.');
     const config = loadConfig(root, values.config ?? DEFAULT_CONFIG);
+    const mode = values.changes ? 'changes' : 'codebase';
+    if (config.missingMethod[mode] !== null) {
+      io.stderr.write(
+        `review: the ${mode} review method ${config.missingMethod[mode]} does not exist; using the built-in method\n`,
+      );
+    }
     const run = deps.run;
+    // Context paths may be read for rules, but are never reviewed, so they stay out of the file lists.
+    const unlisted = [...config.exclude, ...config.context];
+    const shared = {
+      rubric: config.rubric,
+      method: config.method[mode],
+      exclude: config.exclude,
+      context: config.context,
+    };
     let prompt;
     if (values.changes) {
-      const changes = await collectChanges({ root, base: values.base ?? config.base, exclude: config.exclude, run });
+      const changes = await collectChanges({ root, base: values.base ?? config.base, exclude: unlisted, run });
       if (changes.diff === '' && changes.untracked.length === 0) {
         io.stdout.write(`review: nothing to review against ${changes.base}\n`);
         return 0;
       }
-      prompt = buildPrompt({ mode: 'changes', rubric: config.rubric, exclude: config.exclude, changes, maxDiffBytes });
+      prompt = buildPrompt({ mode, ...shared, changes, maxDiffBytes });
     } else {
-      const files = await listTrackedFiles({ root, exclude: config.exclude, run });
-      prompt = buildPrompt({ mode: 'codebase', rubric: config.rubric, exclude: config.exclude, files });
+      const files = await listTrackedFiles({ root, exclude: unlisted, run });
+      prompt = buildPrompt({ mode, ...shared, files });
     }
     if (command === 'prompt') {
       io.stdout.write(prompt);
@@ -144,10 +158,12 @@ function usageError(io, message) {
 }
 
 /**
- * Loads the review config: `{ rubric, base?, exclude? }`, with `rubric` relative to the config file.
+ * Loads the review config: `{ rubric, method?, base?, exclude?, context? }`, with `rubric` and the
+ * `method` files relative to the config file. A method file that does not exist yet falls back to the
+ * built-in method with a warning, so the config can name a prompt that is still being added.
  * @param {string} root
  * @param {string} configRel
- * @returns {{ rubric: string, base: string, exclude: string[] }}
+ * @returns {{ rubric: string, method: { changes: string | null, codebase: string | null }, missingMethod: { changes: string | null, codebase: string | null }, base: string, exclude: string[], context: string[] }}
  */
 export function loadConfig(root, configRel) {
   const file = path.resolve(root, configRel);
@@ -161,15 +177,44 @@ export function loadConfig(root, configRel) {
   if (config.base !== undefined && typeof config.base !== 'string') {
     throw new Error(`base in the review config ${file} must be a string`);
   }
-  const exclude = config.exclude ?? [];
-  if (!Array.isArray(exclude) || !exclude.every((p) => typeof p === 'string' && p !== '')) {
-    throw new Error(`exclude in the review config ${file} must be a list of path prefixes`);
+  const exclude = prefixList(config, 'exclude', file);
+  const context = prefixList(config, 'context', file);
+  const methodFiles = config.method ?? {};
+  if (
+    typeof methodFiles !== 'object' ||
+    Array.isArray(methodFiles) ||
+    !Object.entries(methodFiles).every(
+      ([k, v]) => ['changes', 'codebase'].includes(k) && typeof v === 'string' && v !== '',
+    )
+  ) {
+    throw new Error(`method in the review config ${file} must map changes and codebase to files`);
+  }
+  const missingMethod = { changes: null, codebase: null };
+  const method = { changes: null, codebase: null };
+  for (const [mode, rel] of Object.entries(methodFiles)) {
+    const methodFile = path.resolve(path.dirname(file), rel);
+    if (fs.existsSync(methodFile)) {
+      method[mode] = readText(methodFile, `${mode} review method`);
+    } else {
+      missingMethod[mode] = methodFile;
+    }
   }
   return {
     rubric: readText(path.resolve(path.dirname(file), config.rubric), 'rubric'),
+    method,
+    missingMethod,
     base: config.base ?? DEFAULT_BASE,
     exclude,
+    context,
   };
+}
+
+function prefixList(config, field, file) {
+  const list = config[field] ?? [];
+  if (!Array.isArray(list) || !list.every((p) => typeof p === 'string' && p !== '')) {
+    throw new Error(`${field} in the review config ${file} must be a list of path prefixes`);
+  }
+  return list;
 }
 
 function readText(file, what) {
