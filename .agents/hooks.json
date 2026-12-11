@@ -1,0 +1,16 @@
+{
+  "agent-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../tools/agent-guard/hook.js agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
