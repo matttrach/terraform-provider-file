@@ -1,6 +1,8 @@
 // verify-pr-requirements.mjs - Read-only validation script for a single Pull Request.
 // Conforms to github-script.instructions.md guidelines.
 
+import { tallyThreads } from '../../../tools/copilot-audit/lib/tally.js';
+
 async function withRetry(core, fn, retries = 3, delay = 2000) {
   for (let i = 0; i < retries; i++) {
     try {
@@ -266,9 +268,12 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
           reviewThreads(first: 100) {
             nodes {
               isResolved
-              comments(first: 1) {
+              path
+              line
+              comments(first: 100) {
                 nodes {
                   body
+                  url
                   author {
                     login
                   }
@@ -305,6 +310,15 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
             return `  - Thread by ${author}: "${body}"`;
           })
           .join('\n'),
+    );
+  }
+
+  // 5. Verify Copilot Audit Verdicts (ADR 0006): every Copilot thread needs an `audit: <verdict>` reply.
+  const { unmarked } = tallyThreads(threads);
+  if (unmarked.length > 0) {
+    reasons.push(
+      `- **Copilot Audit**: Every Copilot review thread needs a reply with \`audit: accepted\`, \`audit: rejected\` or \`audit: duplicate\`. There are currently ${unmarked.length} thread(s) without a verdict:\n` +
+        unmarked.map((u) => `  - ${u.path}${u.line === null ? '' : `:${u.line}`} ${u.url} "${u.excerpt}"`).join('\n'),
     );
   }
 

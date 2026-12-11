@@ -33,7 +33,9 @@ The marker may follow quoting or emphasis (`> **audit: accepted**`). The last ma
 Copilot did not write wins. A verdict is a claim that the human reviewer checks: rejecting a real
 defect to keep the numbers down defeats the audit.
 
-`record` fails while any Copilot thread has no verdict, so the stats never undercount. Recording the
+`record` fails while any Copilot thread has no verdict, so the stats never undercount, and the merge
+gate (`.github/workflows/scripts/verify-pr-requirements.mjs`) uses the same parsing to block the
+merge until every Copilot thread has one. Recording the
 same pull request again replaces its entry. Record each pull request after its last Copilot review,
 and commit the stats and report with the pull request.
 

@@ -96,8 +96,9 @@ environment variables, and commands that have a repository skill alternative.
   no plan or conversation, so it judges only what the repository contains (`make review`).
 - GitHub Copilot reviews each pull request as a third party, with its standard setup so that it stays
   independent of the local review. Authors mark every Copilot thread
-  `audit: accepted`, `audit: rejected` or `audit: duplicate`, and
-  [tools/copilot-audit](../tools/copilot-audit/README.md) records the counts in
+  `audit: accepted`, `audit: rejected` or `audit: duplicate`; the merge gate
+  (`.github/workflows/scripts/verify-pr-requirements.mjs`) fails while any Copilot thread has no
+  verdict. [tools/copilot-audit](../tools/copilot-audit/README.md) records the counts in
   `audit/copilot-stats.json`. A rise in accepted findings means the lower layers are letting defects
   through, and the check stays red until a remediation is recorded.
 

@@ -31,5 +31,7 @@ whether they show that earlier checks are failing.
 
 - Review quality becomes measurable, and a spike leads to a fix in the deterministic layers rather
   than more manual review.
-- Authors must mark Copilot threads before recording stats.
-- The merge gate does not yet require the markers; that is an open decision.
+- Authors must mark Copilot threads before recording stats, and the merge gate
+  (`.github/workflows/scripts/verify-pr-requirements.mjs`) fails while any Copilot review thread
+  has no verdict reply from someone other than Copilot. It reuses the marker parsing of
+  `tools/copilot-audit`, so the gate and the stats can't disagree about a thread.
