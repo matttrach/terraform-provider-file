@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { assertPlainBranchName } from './push.js';
 
 export const PREFERRED_DEFAULT_BRANCHES = ['main', 'master', 'trunk', 'dev'];
 
@@ -19,6 +20,12 @@ export async function createBranch({ git = simpleGit(), branchName, baseBranch }
 
   if (branchName.startsWith('-')) {
     throw new Error('Branch name cannot start with a hyphen.');
+  }
+  assertPlainBranchName(branchName);
+  // The base reaches `git fetch <remote> <base>`, where `x:main` is a refspec that would
+  // update local `main`, so it must be a plain branch name too.
+  if (baseBranch) {
+    assertPlainBranchName(baseBranch);
   }
 
   // Determine base branch if not provided

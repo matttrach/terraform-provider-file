@@ -14,11 +14,13 @@ The `github-ci` skill provides tools to investigate and resolve failed GitHub Ac
 | Instead of                                                      | Use                                                           |
 | --------------------------------------------------------------- | ------------------------------------------------------------- |
 | `gh run list --workflow "<name>" --repo <owner/repo> --limit 3` | `list_runs.js -w "<name>" -R <owner/repo> -n 3`               |
-| `gh run list --status failure`                                  | `find_failed_runs.js` (or `list_runs.js -s failure`)          |
+| `gh run list --status failure`                                  | `find_failed_runs.js all` (or `list_runs.js all -s failure`)  |
 | `gh run view <id>`                                              | `view_run.js <id\|url>`                                       |
 | `gh run view <id> --log \| grep -i "text" -C 5`                 | `view_run.js <id\|url> --grep "text" -i -C 5`                 |
 | `gh run view <id> --log-failed`                                 | `view_run.js <id> --failed --log` or `get_failed_log.js <id>` |
-| `gh run download <id>`                                          | `download_logs.js <id>`                                       |
+| `gh run view <id> --log` saved to files                         | `download_logs.js <id>`                                       |
+
+Without a branch argument, `list_runs.js` and `find_failed_runs.js` show only runs of the current local branch; pass `all` (or `-b <branch>`) to match `gh run list`, which covers every branch. `download_logs.js` saves job logs only; no script downloads run artifacts (`gh run download`).
 
 `list_runs.js`, `find_failed_runs.js`, and `view_run.js` accept `-R owner/repo` for another repository and `--json` for structured output. `download_logs.js` also accepts `-R owner/repo`; without a run ID it then downloads the latest failed run on any branch of that repository. For the other scripts, set `GH_REPO=owner/repo`. Unlike `-R`, `GH_REPO` does not change the default branch: with no branch argument the scripts still filter by the local branch name, which usually finds no runs in another repository, so pass a branch (`-b main`) or `all`.
 

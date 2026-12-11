@@ -811,6 +811,29 @@ test('git skill - unstageFiles unit tests', async (t) => {
     assert.deepStrictEqual(capturedReset, ['HEAD', '--']);
   });
 
+  await t.test('unstages from the repository root when reset fails on an unborn branch', async () => {
+    // Older git cannot reset to an unborn HEAD; the fallback must cover the whole repository
+    // (`:/`), not just the directory the script runs from.
+    const calls = [];
+    const mockGit = {
+      raw: async (args) => {
+        calls.push(args);
+        if (args[0] === 'rev-parse' || args.includes('diff')) {
+          throw new Error("fatal: ambiguous argument 'HEAD'");
+        }
+        if (args.includes('ls-files')) {
+          return '100644 abc 0\ta.txt\n';
+        }
+        return '';
+      },
+      reset: async () => {
+        throw new Error("fatal: ambiguous argument 'HEAD'");
+      },
+    };
+    assert.deepStrictEqual(await unstageFiles({ git: mockGit, all: true }), ['a.txt']);
+    assert.deepStrictEqual(calls.at(-1), ['rm', '--cached', '-r', '-q', '--', ':/']);
+  });
+
   await t.test('reports a failed reset instead of git rm --cached when HEAD exists', async () => {
     const calls = [];
     const mockGit = {
@@ -849,6 +872,16 @@ test('git skill - unstageFiles unit tests', async (t) => {
       await unstageFiles({ git: simpleGit(dir), files: ['a.txt'] });
       assert.strictEqual(run('diff', '--cached', '--name-only').trim(), 'b.txt');
       await unstageFiles({ git: simpleGit(dir), all: true });
+      assert.strictEqual(run('ls-files').trim(), '');
+
+      // Run from a subdirectory, --all still unstages files outside it
+      await fs.mkdir(path.join(dir, 'sub'));
+      await fs.writeFile(path.join(dir, 'sub', 'c.txt'), 'c\n');
+      run('add', 'a.txt', 'sub/c.txt');
+      assert.deepStrictEqual(await unstageFiles({ git: simpleGit(path.join(dir, 'sub')), all: true }), [
+        'a.txt',
+        'sub/c.txt',
+      ]);
       assert.strictEqual(run('ls-files').trim(), '');
 
       run('add', 'a.txt');
@@ -1140,6 +1173,16 @@ test('git skill - createBranch unit tests', async (t) => {
     await assert.rejects(async () => {
       await createBranch({ branchName: '-b' });
     }, /Branch name cannot start with a hyphen/);
+  });
+
+  await t.test('rejects a refspec or invalid name as the branch or base before running git', async () => {
+    const calls = [];
+    const mockGit = new Proxy({}, { get: (_, name) => async () => calls.push(name) });
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: 'x:main' }), /refspecs/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: '+main' }), /refspecs/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: 'a..b' }), /Invalid branch name/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat:main' }), /refspecs/);
+    assert.deepStrictEqual(calls, []);
   });
 
   await t.test('throws when branch already exists', async () => {

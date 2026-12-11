@@ -63,7 +63,8 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
       if (await headExists(git)) {
         throw err;
       }
-      await git.raw(['rm', '--cached', '-r', '.']);
+      // `:/` is the repository root, so a run from a subdirectory still unstages every file
+      await git.raw(['rm', '--cached', '-r', '-q', '--', ':/']);
     }
     return stagedFiles;
   }

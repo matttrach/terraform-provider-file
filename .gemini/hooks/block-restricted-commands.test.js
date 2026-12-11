@@ -630,6 +630,38 @@ test('block-restricted-commands.mjs deterministic guardrail rules', async (t) =>
 
   await t.test('blocks reads of git, gh, AWS, and netrc credential stores', async () => {
     await expectShellDecisions(vectors.credentialStoreBlockedCommands, 'deny');
+    await expectShellDecisions(vectors.credentialStoreAllowedCommands, 'allow');
+  });
+
+  await t.test('isKeychainSecretRead flags only the security commands that print or export secrets', async () => {
+    const { isKeychainSecretRead } = await import('./block-restricted-commands.mjs');
+    assert.strictEqual(isKeychainSecretRead(['find-generic-password', '-s', 'gh:github.com', '-w']), true);
+    assert.strictEqual(isKeychainSecretRead(['-q', 'find-internet-password', '-gs', 'github.com']), true);
+    assert.strictEqual(isKeychainSecretRead(['dump-keychain', '-d']), true);
+    assert.strictEqual(isKeychainSecretRead(['export', '-k', 'login.keychain']), true);
+    assert.strictEqual(isKeychainSecretRead(['$SUB', '-w']), true);
+    assert.strictEqual(isKeychainSecretRead(['find-generic-password', '-s', 'gh:github.com']), false);
+    assert.strictEqual(isKeychainSecretRead(['dump-keychain']), false);
+    assert.strictEqual(isKeychainSecretRead(['list-keychains']), false);
+    assert.strictEqual(isKeychainSecretRead([]), false);
+  });
+
+  await t.test('isGitConfigKeyRead accepts only the one-key read form of git config', async () => {
+    const { isGitConfigKeyRead } = await import('./block-restricted-commands.mjs');
+    assert.strictEqual(isGitConfigKeyRead(['user.name']), true);
+    assert.strictEqual(isGitConfigKeyRead(['--global', 'user.email']), true);
+    assert.strictEqual(isGitConfigKeyRead(['-f', '.gitmodules', 'submodule.x.url']), true);
+    assert.strictEqual(isGitConfigKeyRead(['--type=bool', 'core.bare']), true);
+    assert.strictEqual(isGitConfigKeyRead(['--default', 'main', 'init.defaultBranch']), true);
+    assert.strictEqual(isGitConfigKeyRead(['user.name', 'x']), false);
+    assert.strictEqual(isGitConfigKeyRead(['--unset', 'user.name']), false);
+    assert.strictEqual(isGitConfigKeyRead(['-e']), false);
+    assert.strictEqual(isGitConfigKeyRead(['edit']), false);
+    assert.strictEqual(isGitConfigKeyRead(['$KEY']), false);
+    assert.strictEqual(isGitConfigKeyRead(['user.$X']), false);
+    // An unquoted variable can split into a key and a value
+    assert.strictEqual(isGitConfigKeyRead(['remote.$R.url']), false);
+    assert.strictEqual(isGitConfigKeyRead([]), false);
   });
 
   await t.test('blocks protected paths named through shell globs and variables', async () => {

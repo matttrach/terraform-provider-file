@@ -196,6 +196,8 @@ node ./scripts/commit.js -m "fix: your commit message"
 
 Commits are signed by default (`-S`, using your git signing configuration). Pass `--no-gpg-sign` to opt out explicitly, for example in a sandbox without a signing key.
 
+`commit.js` needs git 2.28 or later: it lists the staged paths with `git diff --no-relative`, which older git rejects with an unknown-option error.
+
 Message validation runs the repository's `make lint-commit` target when one exists, so the local check matches CI:
 
 - The message is passed in the `COMMIT_MSG` environment variable.
@@ -304,7 +306,7 @@ Use `search_commits.js` to find commits by message, by code they added or remove
 node ./scripts/search_commits.js [pattern...] [options] [-- path...]
 ```
 
-At least one search criterion is required; a path counts, so `search_commits.js -- docs/` lists the commits that touched `docs/`. Criteria combine with AND. Multiple message patterns match if any one of them matches, unless you pass `--all-match`.
+At least one search criterion is required; a path counts, so `search_commits.js -- docs/` lists the commits that touched `docs/`. Criteria combine with AND. Multiple message patterns match if any one of them matches, unless you pass `--all-match`. The script needs git 2.28 or later (it passes `--no-relative` to `git log`).
 
 | Goal                                             | Option                                                      |
 | ------------------------------------------------ | ----------------------------------------------------------- |

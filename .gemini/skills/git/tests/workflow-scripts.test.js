@@ -132,6 +132,16 @@ test('git skill - status.js', async (t) => {
     assert.match(text, /Stashes: 3/);
   });
 
+  await t.test('formatStatus shows the old name of a rename only in the staged section', () => {
+    const raw = ['# branch.head feature', '2 RM N... 100644 100644 100644 aaa bbb R100 new.txt', 'old.txt', ''].join(
+      '\0',
+    );
+    const text = formatStatus({ ...parsePorcelainV2(raw), inProgress: [] });
+    assert.match(text, /R {2}renamed\s+old\.txt -> new\.txt/);
+    assert.match(text, /M {2}modified\s+new\.txt$/m);
+    assert.doesNotMatch(text, /modified\s+old\.txt/);
+  });
+
   await t.test('parsePorcelainV2 handles a detached HEAD and an unborn branch', () => {
     const detached = parsePorcelainV2('# branch.oid abc\0# branch.head (detached)\0');
     assert.strictEqual(detached.branch, null);

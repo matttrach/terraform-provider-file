@@ -694,6 +694,32 @@ export function runsPackageShellCommand(baseName, args) {
 }
 
 /**
+ * Returns true when macOS `security` arguments print or export keychain secrets:
+ * `find-generic-password`/`find-internet-password` with `-w` or `-g`, `dump-keychain -d`,
+ * and `export`. Without those options the commands print only item attributes.
+ * @param {string[]} args - The arguments after `security`
+ * @returns {boolean}
+ */
+export function isKeychainSecretRead(args) {
+  const subIdx = args.findIndex((arg) => !arg.startsWith('-'));
+  const sub = args[subIdx];
+  if (sub === undefined) {
+    return false;
+  }
+  const options = args.slice(subIdx + 1).filter((arg) => /^-[A-Za-z]+$/.test(arg));
+  if (sub.includes('$') || sub === 'export') {
+    return true;
+  }
+  if (/^find-(?:generic|internet)-password$/.test(sub)) {
+    return options.some((arg) => /[wg]/.test(arg));
+  }
+  if (sub === 'dump-keychain') {
+    return options.some((arg) => arg.includes('d'));
+  }
+  return false;
+}
+
+/**
  * Returns true when rsync arguments delete files or name a command to run
  * (`--delete`, `--remove-source-files`, `-e`/`--rsh`, `--rsync-path`).
  */
@@ -1744,6 +1770,12 @@ function extractExecutables(rawTokens, depth = 0) {
       executables.push(...extractFlockExecutables(args, depth));
       return executables;
     }
+    // macOS `security` prints keychain secrets (the gh token among them) with
+    // `find-*-password -w/-g` and `dump-keychain -d`, and `export` writes keys out.
+    if (baseName === 'security' && isKeychainSecretRead(args)) {
+      executables.push(denyMarker());
+      return executables;
+    }
     // `hash -p /bin/rm ls` makes a later `ls` run rm.
     if (baseName === 'hash' && args.some((arg) => /^-[A-Za-z]*p/.test(arg))) {
       executables.push(denyMarker());
@@ -2093,7 +2125,8 @@ function isStatementMutatingGit(statement) {
           subArgs[0] === 'list' ||
           subArgs.some(
             (a) => a === '-l' || a === '--list' || a === '--get' || a === '--get-all' || a === '--get-regexp',
-          );
+          ) ||
+          isGitConfigKeyRead(subArgs);
         if (!isQuery) {
           return true;
         }
@@ -2347,6 +2380,52 @@ export function parameterExpansionCandidates(word) {
   );
 }
 
+/** `git config` options that only choose where or how a value is read. */
+const GIT_CONFIG_READ_FLAGS = new Set([
+  '--global',
+  '--system',
+  '--local',
+  '--worktree',
+  '--includes',
+  '--no-includes',
+  '--show-origin',
+  '--show-scope',
+  '-z',
+  '--null',
+  '--bool',
+  '--int',
+  '--bool-or-int',
+  '--path',
+  '--expiry-date',
+]);
+/** `git config` read options that take a value (`--file x` or `--file=x`). */
+const GIT_CONFIG_READ_VALUE_FLAGS = new Set(['-f', '--file', '--blob', '--type', '--default']);
+
+/**
+ * Reports whether `git config` arguments are the read form `git config [options] <key>`:
+ * exactly one `section.name` key, no value, and only options that do not write.
+ * `git config user.name` prints the value; `git config user.name x` sets it.
+ * @param {string[]} subArgs - The arguments after `config`
+ * @returns {boolean}
+ */
+export function isGitConfigKeyRead(subArgs) {
+  const keys = [];
+  for (let i = 0; i < subArgs.length; i++) {
+    const arg = subArgs[i];
+    if (arg.startsWith('-')) {
+      const name = arg.split('=')[0];
+      if (GIT_CONFIG_READ_VALUE_FLAGS.has(name)) {
+        i += arg.includes('=') ? 0 : 1;
+      } else if (!GIT_CONFIG_READ_FLAGS.has(arg)) {
+        return false;
+      }
+    } else {
+      keys.push(arg);
+    }
+  }
+  return keys.length === 1 && /^[A-Za-z0-9][\w-]*(?:\.[^\s$]+)?\.[A-Za-z][\w-]*$/.test(keys[0]);
+}
+
 function isPathBlacklisted(target) {
   if (!target) {
     return false;
@@ -2382,10 +2461,15 @@ function isPathBlacklisted(target) {
     return true;
   }
 
-  // Credential stores of git, curl, the AWS CLI, and gh, and the Gemini auth files the README
-  // names (`~/.config/gemini/`, `.dev/rc.local.sh`, and the CLI's OAuth tokens).
+  // Credential stores of git, curl, the AWS CLI, gh, Terraform, Docker, kubectl, gcloud, npm,
+  // pip and GnuPG, and the Gemini auth files the README names (`~/.config/gemini/`,
+  // `.dev/rc.local.sh`, and the CLI's OAuth tokens).
   if (
     /(?:^|\/)(?:\.git-credentials|\.netrc)(?:$|\/)/.test(canonicalTarget) ||
+    /(?:^|\/)(?:\.terraform\.d\/credentials\.tfrc\.json|\.docker\/config\.json|\.kube\/config)(?:$|\/)/.test(
+      canonicalTarget,
+    ) ||
+    /(?:^|\/)(?:\.config\/gcloud|\.gnupg|\.npmrc|\.pypirc)(?:$|\/)/.test(canonicalTarget) ||
     /(?:^|\/)(?:\.aws|\.config\/gh|\.config\/gemini)(?:$|\/)/.test(canonicalTarget) ||
     /(?:^|\/)(?:\.gemini\/oauth_creds\.json|\.dev\/rc\.local\.sh)(?:$|\/)/.test(canonicalTarget)
   ) {

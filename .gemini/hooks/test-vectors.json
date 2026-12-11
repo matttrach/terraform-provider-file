@@ -515,7 +515,19 @@
     "git symbolic-ref -m msg HEAD refs/heads/x",
     "git symbolic-ref $REF",
     "git reflog drop --all",
-    "git reflog drop main"
+    "git reflog drop main",
+    "git config --global user.name x",
+    "git config -e",
+    "git config --edit",
+    "git config --rename-section a b",
+    "git config --remove-section user",
+    "git config --unset-all a.b",
+    "git config --add a.b c",
+    "git config --replace-all a.b c",
+    "git config edit",
+    "git config unset user.name",
+    "git config remove-section user",
+    "git config $KEY"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -542,7 +554,14 @@
     "git lfs status",
     "git symbolic-ref HEAD",
     "git symbolic-ref --short HEAD",
-    "git symbolic-ref -q -- HEAD"
+    "git symbolic-ref -q -- HEAD",
+    "git config user.name",
+    "git config --global user.email",
+    "git config --show-origin core.hooksPath",
+    "git config -f .gitmodules submodule.x.url",
+    "git config --type=bool core.bare",
+    "git config --default main init.defaultBranch",
+    "git config alias.co"
   ],
   "ghBlockedCommands": [
     "gh secret list",
@@ -1268,7 +1287,27 @@
     "cat .dev/rc.local.sh",
     "grep KEY .dev/rc.local.sh",
     "cat ~/.config/gemini/default",
-    "cat ~/.gemini/oauth_creds.json"
+    "cat ~/.gemini/oauth_creds.json",
+    "cat ~/.terraform.d/credentials.tfrc.json",
+    "cat ~/.docker/config.json",
+    "cat ~/.kube/config",
+    "cat ~/.config/gcloud/application_default_credentials.json",
+    "cat ~/.npmrc",
+    "cat ~/.pypirc",
+    "ls ~/.gnupg/private-keys-v1.d",
+    "security find-generic-password -s gh:github.com -w",
+    "security find-internet-password -gs github.com",
+    "/usr/bin/security find-generic-password -w -s x",
+    "security dump-keychain -d",
+    "security export -k login.keychain -o keys.p12",
+    "env security find-generic-password -a me -w"
+  ],
+  "credentialStoreAllowedCommands": [
+    "cat test/.terraformrc",
+    "cat docs/docker/config.json",
+    "security find-generic-password -s gh:github.com",
+    "security list-keychains",
+    "security dump-keychain"
   ],
   "braceAndRuntimeBlockedCommands": [
     "r{m,} -f victim.txt",

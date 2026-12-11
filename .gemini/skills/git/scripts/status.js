@@ -243,7 +243,8 @@ export async function getStatus({ git = simpleGit() } = {}) {
 function describeEntry(entry, side) {
   const letter = side === 'conflict' ? entry.code : entry.code[side === 'staged' ? 0 : 1];
   const name = side === 'conflict' ? 'conflict' : STATUS_NAMES[letter] || letter;
-  const target = entry.from ? `${entry.from} -> ${entry.path}` : entry.path;
+  // A worktree change applies to the new name only; the old name no longer exists there.
+  const target = entry.from && side === 'staged' ? `${entry.from} -> ${entry.path}` : entry.path;
   return `  ${letter.padEnd(2)} ${name.padEnd(12)} ${target}`;
 }
 
