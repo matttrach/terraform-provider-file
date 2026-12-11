@@ -383,6 +383,9 @@ test('git skill - fetch.js', async (t) => {
       process.env.GIT_CONFIG_NOSYSTEM = '1';
       runGit(dir, 'remote', 'add', 'origin', `http://127.0.0.1:${server.address().port}/repo.git`);
       await assert.rejects(fetchRemote({ git: simpleGit(dir) }), /terminal prompts disabled[\s\S]*never prompts/);
+      // --all does not know which remote failed, so the advice must not name only origin
+      runGit(dir, 'remote', 'add', 'upstream', `http://127.0.0.1:${server.address().port}/other.git`);
+      await assert.rejects(fetchRemote({ git: simpleGit(dir), all: true }), /'origin, upstream' needs credentials/);
     } finally {
       for (const [key, value] of [
         ['GIT_CONFIG_GLOBAL', saved.global],
@@ -1294,6 +1297,23 @@ test('git skill - rebase.js', async (t) => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('git skill - getDefaultBranches tolerates an empty for-each-ref result', async () => {
+  assert.deepStrictEqual(await getDefaultBranches({ raw: async () => undefined }), []);
+  assert.deepStrictEqual(await getDefaultBranches({ raw: async () => '' }), []);
+});
+
+test('git skill - SKILL.md rebase section lists every guard rebase.js enforces', async () => {
+  const skillDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const skill = await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+  const start = skill.indexOf('**Rebase (');
+  const section = skill.slice(start, skill.indexOf('\n- **', start + 1));
+  // rebase.js refuses to start during any operation status.js reports
+  for (const op of ['rebase', '`git am`', 'merge', 'cherry-pick', 'revert', 'bisect']) {
+    assert.ok(section.includes(op), `rebase section should name ${op}`);
+  }
+  assert.match(section, /`--skip` refuses[^\n]*unstaged changes/);
 });
 
 test('git skill - protected-branch wording', async () => {

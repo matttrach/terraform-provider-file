@@ -281,6 +281,27 @@ test('codebase-search skill - utils.js', async (t) => {
     }
   });
 
+  await t.test('isExcludedByAIExclude treats a symlink to the repository root like the root', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aiexclude-rootlink-'));
+    try {
+      await runCommand('git', ['init'], { cwd: tmpDir });
+      await fs.writeFile(path.join(tmpDir, '.aiexclude'), 'secret_dir/\n', 'utf8');
+      await fs.mkdir(path.join(tmpDir, 'secret_dir'), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, 'secret_dir', 'hidden.txt'), 'secret', 'utf8');
+      await fs.symlink('.', path.join(tmpDir, 'self'));
+
+      // Resolves to an empty relative path; git would reject that pathspec and the check would throw
+      assert.strictEqual(await isExcludedByAIExclude(path.join(tmpDir, 'self'), tmpDir), false);
+      // Excluded files reached through the link are still blocked
+      assert.strictEqual(
+        await isExcludedByAIExclude(path.join(tmpDir, 'self', 'secret_dir', 'hidden.txt'), tmpDir),
+        true,
+      );
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('filterExcludedByAIExclude handles large path arrays without OS argument limit errors', async () => {
     const root = await getRepoRoot();
     const largePaths = Array.from({ length: 5000 }, (_, i) => `src/file_${i}.js`);

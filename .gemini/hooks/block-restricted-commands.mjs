@@ -42,11 +42,11 @@ function respondAndExit(obj) {
 /** Longest tool input echoed back in a deny reason. */
 const MAX_ECHOED_INPUT = 2000;
 
-// Loaded dynamically so that a broken constants.js still produces a deny decision: the CLI
+// Loaded dynamically so that a broken constants.mjs still produces a deny decision: the CLI
 // treats a hook that exits with an error as non-blocking and would run the tool.
 let constants;
 try {
-  constants = await import('./constants.js');
+  constants = await import('./constants.mjs');
 } catch (error) {
   if (isMainModule()) {
     await respondAndExit({ decision: 'deny', reason: 'Hook constants failed to load; denying for safety.' });
@@ -2014,7 +2014,7 @@ function isPathBlacklisted(target) {
 
   if (
     /(?:^|\/)\.gemini\/settings\.json(?:$|\/)/.test(canonicalTarget) ||
-    /(?:^|\/)block-restricted-commands\.js(?:$|\/)/.test(canonicalTarget)
+    /(?:^|\/)block-restricted-commands\.m?js(?:$|\/)/.test(canonicalTarget)
   ) {
     return true;
   }

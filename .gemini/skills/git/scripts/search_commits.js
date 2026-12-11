@@ -210,7 +210,8 @@ export function buildSearchArgs(options) {
     }
   }
   if (options.showMatches) {
-    // Without --pickaxe-all, git prints only the files whose diff matched -S/-G.
+    // Deliberately no --pickaxe-all: only the files whose diff matched -S/-G are printed, which is
+    // what --show-matches wants.
     // Fixed a/ and b/ prefixes keep the header parseable under diff.noprefix or diff.mnemonicPrefix,
     // and --no-textconv shows the committed text rather than a conversion driver's output.
     args.push(

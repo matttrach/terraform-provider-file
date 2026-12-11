@@ -52,18 +52,23 @@ export async function getAuthToken() {
  * @returns {Promise<string>} Stored gh token
  */
 export async function getGhCliToken() {
+  return (await readGhCliToken()).token;
+}
+
+/**
+ * Reads the stored GitHub CLI token and, when there is none, whether gh is missing entirely.
+ * @returns {Promise<{token: string, ghMissing: boolean}>} `ghMissing` is true when the gh executable was not found
+ */
+export async function readGhCliToken() {
   try {
     const { stdout } = await sys.execFileAsync('gh', ['auth', 'token'], {
       env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '' },
     });
-    if (stdout && stdout.trim()) {
-      return stdout.trim();
-    }
-  } catch {
-    // gh CLI might not be installed or logged in
+    return { token: stdout?.trim() || '', ghMissing: false };
+  } catch (err) {
+    // gh exits non-zero when it is not logged in; spawn fails with ENOENT when it is not installed.
+    return { token: '', ghMissing: err?.code === 'ENOENT' };
   }
-
-  return '';
 }
 
 /**
@@ -161,7 +166,12 @@ export async function getOctokit(tokenOverride) {
  * @returns {Promise<Octokit>}
  */
 export async function getGhCliOctokit() {
-  const token = await getGhCliToken();
+  const { token, ghMissing } = await readGhCliToken();
+  if (ghMissing) {
+    throw new Error(
+      "The GitHub CLI (gh) is not installed or not on PATH. This script uses the gh login (GITHUB_TOKEN and GH_TOKEN are ignored); install gh, run 'gh auth login', and retry.",
+    );
+  }
   if (!token) {
     throw new Error(
       "No GitHub CLI login found. This script uses the gh login (GITHUB_TOKEN and GH_TOKEN are ignored); run 'gh auth login' and retry.",

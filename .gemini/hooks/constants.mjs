@@ -243,6 +243,18 @@ export const MUTATING_GIT_SUBCOMMANDS = new Set([
   'update-index',
   'read-tree',
   'checkout-index',
+  // Rewrite history or refs (git 2.45+ replay, 2.51+ history)
+  'history',
+  'replay',
+  // Run an arbitrary program or git subcommand the hook never sees
+  'merge-index',
+  'for-each-repo',
+  'hook',
+  // Import patches or commit to another VCS
+  'quiltimport',
+  'citool',
+  'p4',
+  'svn',
   'merge-file',
   'maintenance',
   'fast-import',
@@ -275,6 +287,8 @@ export const GIT_MUTATING_SUBVERBS = new Map([
   // contrib, but shipped with most git packages; push and pull reach the remote
   ['subtree', new Set(['add', 'merge', 'pull', 'push', 'split'])],
   ['rerere', new Set(['forget', 'clear', 'gc'])],
+  ['refs', new Set(['migrate'])],
+  ['lfs', new Set(['push', 'pull', 'checkout', 'migrate', 'prune', 'install', 'uninstall'])],
 ]);
 
 export const MUTATING_REMOTE_SUBCOMMANDS = new Set([

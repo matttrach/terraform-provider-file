@@ -2191,6 +2191,9 @@ export async function runImplementationRalphLoop(options = {}) {
         logger(
           `⚠️ [Inner Loop] Implementer emitted no completion ID and made no code changes. Suggestion #${currentSuggestion.id} remains unaddressed.`,
         );
+      } else {
+        // A decline-only attempt is settled; its changes must not count as evidence for a later claim.
+        acceptedBaseline = stateAfter;
       }
     } else {
       logger(

@@ -222,6 +222,24 @@ Environment Variables:
 `);
 }
 
+/**
+ * Resolves the repository and, when no run ID was given, the branch to search for the latest failed run.
+ * Another repository (-R) has no relationship to the local branch, so all of its branches are searched,
+ * as find_failed_runs.js does.
+ * @param {{runId?: number|null, repo?: string}} parsedArgs - Output of parseDownloadArgs
+ * @param {{getRepoDetails?: Function, getCurrentBranch?: Function}} [deps] - Injected for tests
+ * @returns {Promise<{owner: string, repo: string, branch?: string|null}>} branch is set only when runId is missing
+ */
+export async function resolveDownloadTarget(parsedArgs, deps = {}) {
+  const repoDetails = deps.getRepoDetails || getRepoDetails;
+  const currentBranch = deps.getCurrentBranch || getCurrentBranch;
+  const { owner, repo } = await repoDetails(parsedArgs.repo);
+  if (parsedArgs.runId) {
+    return { owner, repo };
+  }
+  return { owner, repo, branch: parsedArgs.repo ? null : await currentBranch() };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) {
@@ -238,11 +256,10 @@ async function main() {
   const { runId: parsedRunId, outputDir, failedOnly } = parsedArgs;
   let runId = parsedRunId;
 
-  const { owner, repo } = await getRepoDetails(parsedArgs.repo);
+  const { owner, repo, branch } = await resolveDownloadTarget(parsedArgs);
   const octokit = await getOctokit();
 
   if (!runId) {
-    const branch = await getCurrentBranch();
     console.log(`Finding latest failed run for branch '${branch || 'all'}'...`);
     const failedRuns = await findFailedRuns({ octokit, owner, repo, branch, limit: 1 });
     if (failedRuns.length === 0) {

@@ -9,6 +9,7 @@ import {
   parseScopeMessage,
   projectAccessHint,
   getGhCliOctokit,
+  getGhCliToken,
   getOctokit,
   getRepoDetails,
   isGraphqlAuthError,
@@ -171,6 +172,18 @@ test('github-issues skill - auth helpers', async (t) => {
     await withEnv({ GITHUB_TOKEN: 'env-token' }, async () => {
       await assert.rejects(() => getGhCliOctokit(), /No GitHub CLI login found/);
     });
+  });
+
+  await t.test('getGhCliOctokit says gh is not installed instead of asking for a login', async (tt) => {
+    mockMethod(tt, sys, 'execFileAsync', async () => {
+      throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    });
+    await assert.rejects(
+      () => getGhCliOctokit(),
+      (err) => /GitHub CLI \(gh\) is not installed/.test(err.message) && !/No GitHub CLI login found/.test(err.message),
+    );
+    // getGhCliToken keeps returning '' so callers with an environment token still work without gh
+    assert.strictEqual(await getGhCliToken(), '');
   });
 
   await t.test('parseIssueRef handles numbers, cross-repo refs, and URLs', () => {

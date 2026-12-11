@@ -209,7 +209,9 @@ export async function fetchRemote({
       killSignal: 'SIGTERM',
     });
   } catch (err) {
-    throw explainFetchError(err, { source: all ? remotes.join(', ') : target, target, timeoutMs });
+    // With --all the failing remote is not known, so name every remote rather than the default one
+    const named = all ? remotes.join(', ') : target;
+    throw explainFetchError(err, { source: named, target: named, timeoutMs });
   }
   const after = await listRemoteRefs(git, remotes);
   const requested = branches.map((b) => `${target}/${b}`);

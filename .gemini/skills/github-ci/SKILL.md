@@ -20,7 +20,7 @@ The `github-ci` skill provides tools to investigate and resolve failed GitHub Ac
 | `gh run view <id> --log-failed`                                 | `view_run.js <id> --failed --log` or `get_failed_log.js <id>` |
 | `gh run download <id>`                                          | `download_logs.js <id>`                                       |
 
-`list_runs.js`, `find_failed_runs.js`, and `view_run.js` accept `-R owner/repo` for another repository and `--json` for structured output; for the other scripts, set `GH_REPO=owner/repo`.
+`list_runs.js`, `find_failed_runs.js`, and `view_run.js` accept `-R owner/repo` for another repository and `--json` for structured output. `download_logs.js` also accepts `-R owner/repo`; without a run ID it then downloads the latest failed run on any branch of that repository. For the other scripts, set `GH_REPO=owner/repo`.
 
 ## Universal Options & Environment Variables
 

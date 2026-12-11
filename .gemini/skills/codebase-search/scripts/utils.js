@@ -191,6 +191,11 @@ export async function isExcludedByAIExclude(fullPath, repoRoot) {
   if (escapesRoot(realRel)) {
     return true;
   }
+  if (realRel === '') {
+    // A link to the repository root gets the root's rule: not blocked as a whole (callers filter
+    // the entries beneath it), and git rejects an empty pathspec anyway.
+    return false;
+  }
   if (realRel === path.relative(repoRoot, fullPath).replace(/\/+$/, '')) {
     return false;
   }

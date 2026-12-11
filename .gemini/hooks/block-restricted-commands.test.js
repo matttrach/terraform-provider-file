@@ -12,7 +12,7 @@ const stdoutWriteAtLoad = process.stdout.write;
 
 function runHook(inputPayload) {
   return new Promise((resolve, reject) => {
-    const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
+    const hookPath = fileURLToPath(new URL('./block-restricted-commands.mjs', import.meta.url));
     const child = spawn('node', [hookPath]);
 
     let stdout = '';
@@ -57,7 +57,7 @@ async function loadTestVectors() {
   return JSON.parse(content);
 }
 
-test('block-restricted-commands.js deterministic guardrail rules', async (t) => {
+test('block-restricted-commands.mjs deterministic guardrail rules', async (t) => {
   const vectors = await loadTestVectors();
 
   await t.test('blocks blacklisted paths like /var/ or /usr/ in write_file', async () => {
@@ -176,7 +176,7 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
   });
 
   await t.test(
-    'blocks access to security-controlled .gemini files (.gemini/hooks/block-restricted-commands.js, .gemini/settings.json, including traversal)',
+    'blocks access to security-controlled .gemini files (.gemini/hooks/block-restricted-commands.mjs, .gemini/settings.json, including traversal)',
     async () => {
       for (const file of vectors.restrictedFiles) {
         const readPayload = {
@@ -507,8 +507,8 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
     }
   });
 
-  await t.test('blocks access to the hook rule data (constants.js, test-vectors.json)', async () => {
-    for (const file of ['.gemini/hooks/constants.js', '.gemini/hooks/test-vectors.json']) {
+  await t.test('blocks access to the hook rule data (constants.mjs, test-vectors.json)', async () => {
+    for (const file of ['.gemini/hooks/constants.mjs', '.gemini/hooks/test-vectors.json']) {
       const res = await runHook({ tool_name: 'write_file', tool_input: { file_path: file } });
       assert.strictEqual(parseJSON(res.stdout).decision, 'deny', `Expected writing "${file}" to be denied`);
     }
@@ -642,7 +642,7 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
   await t.test('settings.json routes every file tool, including the GrepSearch alias, through the hook', async () => {
     const settings = JSON.parse(await fs.readFile(new URL('../settings.json', import.meta.url), 'utf8'));
     const hookMatchers = settings.hooks.BeforeTool.filter((entry) =>
-      entry.hooks.some((hook) => hook.command.includes('block-restricted-commands.js')),
+      entry.hooks.some((hook) => hook.command.includes('block-restricted-commands.mjs')),
     ).map((entry) => new RegExp(entry.matcher));
     const fileTools = ['read_file', 'read_many_files', 'list_directory', 'glob', 'grep_search', 'GrepSearch'];
     for (const tool of [...fileTools, 'write_file', 'replace', 'run_shell_command', 'web_fetch']) {
@@ -660,11 +660,11 @@ test('block-restricted-commands.js deterministic guardrail rules', async (t) => 
   });
 });
 
-test('block-restricted-commands.js runs when invoked through a symlink', async () => {
-  const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
+test('block-restricted-commands.mjs runs when invoked through a symlink', async () => {
+  const hookPath = fileURLToPath(new URL('./block-restricted-commands.mjs', import.meta.url));
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-link-'));
   try {
-    const link = path.join(tmp, 'block-restricted-commands.js');
+    const link = path.join(tmp, 'block-restricted-commands.mjs');
     await fs.symlink(hookPath, link);
     const res = await new Promise((resolve, reject) => {
       const child = spawn('node', [link]);
@@ -682,14 +682,14 @@ test('block-restricted-commands.js runs when invoked through a symlink', async (
   }
 });
 
-test('block-restricted-commands.js denies when constants.js cannot be loaded', async () => {
-  const hookPath = fileURLToPath(new URL('./block-restricted-commands.js', import.meta.url));
+test('block-restricted-commands.mjs denies when constants.mjs cannot be loaded', async () => {
+  const hookPath = fileURLToPath(new URL('./block-restricted-commands.mjs', import.meta.url));
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-broken-'));
   try {
-    const copy = path.join(tmp, 'block-restricted-commands.js');
+    const copy = path.join(tmp, 'block-restricted-commands.mjs');
     await fs.copyFile(hookPath, copy);
     await fs.writeFile(path.join(tmp, 'package.json'), '{"type":"module"}');
-    await fs.writeFile(path.join(tmp, 'constants.js'), 'export const DESTRUCTIVE_BINS = new Set([;\n');
+    await fs.writeFile(path.join(tmp, 'constants.mjs'), 'export const DESTRUCTIVE_BINS = new Set([;\n');
     const res = await new Promise((resolve, reject) => {
       const child = spawn('node', [copy]);
       let stdout = '';
@@ -707,8 +707,42 @@ test('block-restricted-commands.js denies when constants.js cannot be loaded', a
   }
 });
 
+test('block-restricted-commands.mjs still denies next to a broken or CommonJS package.json', async () => {
+  // A .js hook would follow the nearest package.json "type"; when that breaks (a rebase conflict, an
+  // edit), node exits 1 before main runs and the CLI treats the failure as allow
+  const hooksDir = path.dirname(fileURLToPath(import.meta.url));
+  const variants = [
+    '{"type":"commonjs"}',
+    '{"type":"module",}',
+    '<<<<<<< HEAD\n{"type":"module"}\n=======\n{}\n>>>>>>> topic\n',
+  ];
+  for (const packageJson of variants) {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-pkg-'));
+    try {
+      for (const name of ['block-restricted-commands.mjs', 'constants.mjs']) {
+        await fs.copyFile(path.join(hooksDir, name), path.join(tmp, name));
+      }
+      await fs.writeFile(path.join(tmp, 'package.json'), packageJson);
+      const res = await new Promise((resolve, reject) => {
+        const child = spawn('node', [path.join(tmp, 'block-restricted-commands.mjs')]);
+        let stdout = '';
+        child.stdout.on('data', (d) => {
+          stdout += d.toString();
+        });
+        child.on('close', (code) => resolve({ code, stdout }));
+        child.on('error', reject);
+        child.stdin.end(JSON.stringify({ tool_name: 'run_shell_command', tool_input: { command: 'rm -rf /' } }));
+      });
+      assert.strictEqual(res.code, 0, packageJson);
+      assert.strictEqual(parseJSON(res.stdout).decision, 'deny', packageJson);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
 test('expandGlobCandidates expands braces and bracket classes into literal candidates', async () => {
-  const { expandGlobCandidates, expandBracketClass } = await import('./block-restricted-commands.js');
+  const { expandGlobCandidates, expandBracketClass } = await import('./block-restricted-commands.mjs');
   assert.deepStrictEqual(expandBracketClass('a-cx'), ['a', 'b', 'c', 'x']);
   assert.deepStrictEqual(expandBracketClass('-e'), ['-', 'e']);
   assert.strictEqual(expandBracketClass('\u0000-\uffff'), null);
@@ -722,13 +756,13 @@ test('expandGlobCandidates expands braces and bracket classes into literal candi
 });
 
 test('importing the hook leaves console and stdout working', async () => {
-  await import('./block-restricted-commands.js');
+  await import('./block-restricted-commands.mjs');
   assert.strictEqual(console.log, consoleLogAtLoad);
   assert.strictEqual(process.stdout.write, stdoutWriteAtLoad);
 });
 
 test('normalizeShellSource drops comments and here-document bodies and decodes ANSI-C strings', async () => {
-  const { normalizeShellSource } = await import('./block-restricted-commands.js');
+  const { normalizeShellSource } = await import('./block-restricted-commands.mjs');
   const cases = [
     ["ls # it's\nrm x", 'ls \nrm x'],
     ['echo \'a # b\' "c # d"', 'echo \'a # b\' "c # d"'],
@@ -775,7 +809,7 @@ test('normalizeShellSource drops comments and here-document bodies and decodes A
 });
 
 test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single quotes', async () => {
-  const { hasUnanalyzableExpansion } = await import('./block-restricted-commands.js');
+  const { hasUnanalyzableExpansion } = await import('./block-restricted-commands.mjs');
   for (const text of [
     'echo $(id)',
     'echo `id`',
@@ -792,7 +826,7 @@ test('hasUnanalyzableExpansion finds substitutions and arithmetic outside single
 });
 
 test('globTargetsProtectedPath matches globs that name a protected path', async () => {
-  const { globTargetsProtectedPath } = await import('./block-restricted-commands.js');
+  const { globTargetsProtectedPath } = await import('./block-restricted-commands.mjs');
   for (const pattern of ['.gemini/hook?/*.js', '.e*v', '.?nv', '**/.e*v*', '.git/c*', '.agents/orch*/**', 'id_*']) {
     assert.strictEqual(globTargetsProtectedPath(pattern), true, pattern);
   }

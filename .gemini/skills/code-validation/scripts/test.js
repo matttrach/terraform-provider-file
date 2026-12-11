@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { explainMissingTool } from './lint.js';
 import { fileExists, getRepoRoot, isMainModule, makeTargetExists, makeTargetStatus, runCommand } from './utils.js';
 
 export const SUPPORTED_MODES = [
@@ -244,8 +245,9 @@ async function runMakeMode(mode, { cwd, stdio, commandRunner }) {
       return commandRunner('make', [target], { cwd, stdio });
     }
   }
-  // Nothing matched: run the primary target so make reports the missing rule.
-  return commandRunner('make', [primary], { cwd, stdio });
+  // Nothing matched: run the primary target so make reports the missing rule (or, when make is
+  // not installed, the same actionable message the lint fallbacks give).
+  return explainMissingTool(await commandRunner('make', [primary], { cwd, stdio }), stdio);
 }
 
 /**

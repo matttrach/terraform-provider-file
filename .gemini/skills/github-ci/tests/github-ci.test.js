@@ -14,7 +14,7 @@ import {
   sys,
   wrapGraphqlWithFallback,
 } from '../scripts/auth.js';
-import { downloadLogs, parseDownloadArgs, safeJobFileName } from '../scripts/download_logs.js';
+import { downloadLogs, parseDownloadArgs, resolveDownloadTarget, safeJobFileName } from '../scripts/download_logs.js';
 import { findFailedRuns, parseRunArgs } from '../scripts/find_failed_runs.js';
 import { getFailedLog, parseFailedLogArgs } from '../scripts/get_failed_log.js';
 import { listRuns } from '../scripts/list_runs.js';
@@ -2386,12 +2386,27 @@ test('parseDownloadArgs takes -R/--repo for runs in another repository', () => {
   assert.throws(() => parseDownloadArgs(['5', '-R']), /Missing value for -R/);
 });
 
-test('download_logs.js main resolves the repository from -R', async () => {
-  // main needs a token and the network, so check that it hands the parsed -R value to getRepoDetails
-  const fsp = await import('node:fs/promises');
-  const src = await fsp.readFile(new URL('../scripts/download_logs.js', import.meta.url), 'utf8');
-  assert.match(src, /await getRepoDetails\(parsedArgs\.repo\)/);
-  assert.doesNotMatch(src, /getRepoDetails\(\)/);
+test('resolveDownloadTarget uses -R and searches every branch of another repository', async () => {
+  const seen = [];
+  const deps = {
+    getRepoDetails: async (spec) => {
+      seen.push(spec);
+      return spec ? { owner: spec.split('/')[0], repo: spec.split('/')[1] } : { owner: 'local', repo: 'repo' };
+    },
+    getCurrentBranch: async () => 'feature/x',
+  };
+  assert.deepStrictEqual(await resolveDownloadTarget({ runId: null, repo: 'o/r' }, deps), {
+    owner: 'o',
+    repo: 'r',
+    branch: null,
+  });
+  assert.deepStrictEqual(await resolveDownloadTarget({ runId: null }, deps), {
+    owner: 'local',
+    repo: 'repo',
+    branch: 'feature/x',
+  });
+  assert.deepStrictEqual(await resolveDownloadTarget({ runId: 5, repo: 'o/r' }, deps), { owner: 'o', repo: 'r' });
+  assert.deepStrictEqual(seen, ['o/r', undefined, 'o/r']);
 });
 
 test('earlier tests leave no mocks installed', () => {

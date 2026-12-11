@@ -1584,6 +1584,15 @@ test('code-validation skill - downstream layout support', async (t) => {
     );
   });
 
+  await t.test('unit reports a missing make with an actionable message', async () => {
+    const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    const res = await runTest({ mode: 'unit', cwd: os.tmpdir(), stdio: 'pipe', commandRunner: missingMake });
+    assert.strictEqual(res.success, false);
+    assert.strictEqual(res.code, 127);
+    assert.match(res.stderr, /'make' is not installed or not on PATH/);
+    assert.doesNotMatch(res.stderr, /ENOENT/);
+  });
+
   await t.test('acc falls back to make testacc when the acc target is missing', async () => {
     const { runner, runs } = makeTargetRunner(['testacc']);
     await runTest({ mode: 'acc', cwd: '/x', commandRunner: runner });

@@ -471,7 +471,20 @@
     "git tag -m msg v2",
     "git config user.name x",
     "git config set user.name x",
-    "git config --unset user.name"
+    "git config --unset user.name",
+    "git history drop HEAD",
+    "git history fixup HEAD~2",
+    "git replay --advance main topic~2..topic",
+    "git refs migrate --ref-format=reftable",
+    "git merge-index sh -a",
+    "git for-each-repo --config=maintenance.repo push",
+    "git hook run pre-commit",
+    "git quiltimport --patches p",
+    "git citool",
+    "git p4 submit",
+    "git svn dcommit",
+    "git lfs push origin main",
+    "git lfs migrate import --everything"
   ],
   "newSafeGitCommands": [
     "git reflog",
@@ -492,7 +505,10 @@
     "git tag --no-contains HEAD",
     "git config get user.name",
     "git config list",
-    "git config --get user.name"
+    "git config --get user.name",
+    "git refs verify",
+    "git lfs ls-files",
+    "git lfs status"
   ],
   "ghBlockedCommands": [
     "gh secret list",

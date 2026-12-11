@@ -3241,6 +3241,37 @@ Validate nil pointer before lookup.
     assert.ok(loggedMessages.some((m) => m.includes('claimed suggestion ID(s) 2 but made no repository changes')));
   });
 
+  await t.test('runImplementationRalphLoop does not reuse a declined attempt change for a later claim', async () => {
+    // Attempt 1 edits the repository and declines suggestion 1; attempt 2 changes nothing and
+    // claims suggestion 2. The declined attempt's edit is not evidence for suggestion 2.
+    const hashes = ['h0', 'h1', 'h1', 'h1'];
+    let captures = 0;
+    let call = 0;
+    const loggedMessages = [];
+    const result = await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Fix leak' },
+        { id: 2, severity: 'medium', text: 'Add check' },
+      ],
+      maxIterations: 1,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      sessionRunner: async () =>
+        ++call === 1
+          ? '<declined_suggestion id="1">Not applicable</declined_suggestion>'
+          : '<completed_suggestion id="2">Done</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(call, 2);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(result.success, false);
+    assert.ok(loggedMessages.some((m) => m.includes('claimed suggestion ID(s) 2 but made no repository changes')));
+  });
+
   await t.test('runImplementationRalphLoop fails when staging the implemented changes fails', async () => {
     const result = await runImplementationRalphLoop({
       suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],

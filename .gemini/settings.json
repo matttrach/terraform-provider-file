@@ -30,7 +30,7 @@
           {
             "name": "block-restricted-commands",
             "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
             "description": "Blocks destructive commands, mutating git/gh commands, command substitution, exec-injecting env/config, and protected paths."
           }
@@ -42,7 +42,7 @@
           {
             "name": "block-restricted-commands",
             "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
             "description": "Blocks writes to protected paths (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code)."
           }
@@ -54,7 +54,7 @@
           {
             "name": "block-restricted-commands",
             "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
             "description": "Blocks reads that name a protected path or glob (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code). A broad glob or search over the repository is not filtered."
           }
@@ -66,7 +66,7 @@
           {
             "name": "block-restricted-commands",
             "type": "command",
-            "command": "node .gemini/hooks/block-restricted-commands.js",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
             "description": "Blocks fetching GitHub pull request and issue pages; use the github-pr and github-issues skills instead."
           }

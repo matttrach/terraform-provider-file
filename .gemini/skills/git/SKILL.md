@@ -130,7 +130,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   ```
 
 - **Rebase (replaces `git rebase`)**:
-  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on a detached HEAD or a protected branch (`main`, `master`, any branch whose last segment is `main` or `master` such as `fix/main`, and the default branch of any remote), with uncommitted changes to tracked files, or while another rebase, merge, cherry-pick, or revert is in progress. `-i` is not supported:
+  Rebases the current branch non-interactively and never opens an editor. `--fetch` fetches `<remote>/<branch>` first. It refuses to start on a detached HEAD or a protected branch (`main`, `master`, any branch whose last segment is `main` or `master` such as `fix/main`, and the default branch of any remote), with uncommitted changes to tracked files, or while another rebase, `git am`, merge, cherry-pick, revert, or bisect is in progress. `-i` is not supported:
 
   ```bash
   node ./scripts/rebase.js origin/main --fetch
@@ -139,7 +139,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
 
   When it stops on conflicts it exits 1 and lists the conflicted files. Resolve them, then:
   1. Stage the resolved files: `node ./scripts/stage-files.js <file...>`
-  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch). `--skip` refuses when staged changes touch files the stopped commit does not, because skipping would discard them.
+  2. Continue: `node ./scripts/rebase.js --continue` (or `--skip` to drop the commit, `--abort` to restore the branch). `--skip` refuses when staged changes touch files the stopped commit does not, or when other tracked files have unstaged changes, because skipping would discard them.
   3. Publish the rewritten branch: `node ./scripts/push.js -f` (force-with-lease)
 
   Rewritten commits are signed by default, like `commit.js`. Pass `--no-gpg-sign` when starting the rebase to opt out; `--continue` and `--skip` keep the choice made at the start.

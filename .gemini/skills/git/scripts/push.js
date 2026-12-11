@@ -23,7 +23,7 @@ export async function getDefaultBranches(git) {
     return [];
   }
   const branches = new Set();
-  for (const line of output.split('\n')) {
+  for (const line of String(output ?? '').split('\n')) {
     const [refname, symref] = line.split('\0');
     if (!refname?.endsWith('/HEAD') || !symref) {
       continue;
