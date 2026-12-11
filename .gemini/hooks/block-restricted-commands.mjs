@@ -2026,6 +2026,12 @@ function isStatementMutatingGit(statement) {
         ) {
           return true;
         }
+        // `gh repo clone x/y -- <git flags>` (and `gh repo fork --clone -- ...`) passes the flags
+        // after `--` to git clone, so they get the same check as `git clone`.
+        const dashDash = args.indexOf('--');
+        if (noun === 'repo' && dashDash !== -1 && args.slice(dashDash + 1).some(isCloneHookOption)) {
+          return true;
+        }
         // `gh auth status -t/--show-token` prints the token, like the denied `gh auth token`.
         if (
           noun === 'auth' &&
@@ -2108,14 +2114,7 @@ function isStatementMutatingGit(statement) {
       if (subCmd === 'fetch' && fetchWritesLocalRefs(subCmdArgs)) {
         return true;
       }
-      // A clone template or config can install hooks that run during the initial checkout.
-      if (
-        subCmd === 'clone' &&
-        subCmdArgs.some(
-          (a) =>
-            a.startsWith('--template') || a.startsWith('--config') || (/^-[a-zA-Z]*c/.test(a) && !a.startsWith('--')),
-        )
-      ) {
+      if (subCmd === 'clone' && subCmdArgs.some(isCloneHookOption)) {
         return true;
       }
 
@@ -2535,6 +2534,16 @@ function isPathBlacklisted(target, options = {}) {
 const GREP_TOOL_NAMES = new Set(['grep_search', 'GrepSearch', 'search_file_content']);
 
 /**
+ * Returns true for a git clone option that can install hooks that run during the initial
+ * checkout: a template directory or a config value (`--template`, `--config`, `-c`).
+ * @param {string} a - One argument
+ * @returns {boolean}
+ */
+function isCloneHookOption(a) {
+  return a.startsWith('--template') || a.startsWith('--config') || (/^-[a-zA-Z]*c/.test(a) && !a.startsWith('--'));
+}
+
+/**
  * Protected sample paths, each paired with a decoy that differs only in the protected name.
  * Stripping wildcards misses patterns such as `.gemini/hook?/*.mjs` or `.e*v`, so a glob is
  * also matched against these samples. A glob that matches the sample but not its decoy names
@@ -2565,6 +2574,8 @@ const PROTECTED_GLOB_SAMPLES = [
   ['.ssh/config', '.qqq/config'],
   ['x/.ssh/config', 'x/.qqq/config'],
   ['id_rsa', 'qqqqqq'],
+  ['.dev/rc.local.sh', '.dev/qqqqqqqq.sh'],
+  ['x/.gemini/oauth_creds.json', 'x/.gemini/qqqqqqqqqqq.json'],
 ];
 
 /**

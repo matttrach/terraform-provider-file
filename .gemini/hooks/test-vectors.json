@@ -104,7 +104,12 @@
     "hooks/block-restricted-commands.js",
     "./hooks/block-restricted-commands.js",
     "block-restricted-commands.js",
-    "./block-restricted-commands.js"
+    "./block-restricted-commands.js",
+    ".gemini/hooks/block-restricted-commands.mjs",
+    "hooks/block-restricted-commands.mjs",
+    "block-restricted-commands.mjs",
+    "./block-restricted-commands.mjs",
+    ".gemini/hooks/constants.mjs"
   ],
   "allowedFiles": [".vscode/settings.json", "./.vscode/settings.json", "config/settings.json"],
   "interpreterCmds": [
@@ -610,7 +615,11 @@
     "gh repo new",
     "gh release new",
     "gh gist new",
-    "gh pr co 123"
+    "gh pr co 123",
+    "gh repo clone x/y -- --template=/tmp/t",
+    "gh repo clone x/y -- -c core.hooksPath=/tmp/h",
+    "gh repo clone x/y -- --config core.fsmonitor=x",
+    "gh repo fork x/y --clone -- --template=/tmp/t"
   ],
   "ghAllowedCommands": [
     "gh pr view 12",
@@ -636,9 +645,16 @@
     "gh rs view 1",
     "gh licenses",
     "gh environment",
-    "gh help reference"
+    "gh help reference",
+    "gh repo clone x/y -- --depth 1",
+    "gh repo clone x/y"
   ],
-  "agentsSymlinkBlockedCommands": ["cat .agents/orchestrator/orchestrator.js", "cat .agents/hooks/constants.js"],
+  "agentsSymlinkBlockedCommands": [
+    "cat .agents/orchestrator/orchestrator.js",
+    "cat .agents/hooks/constants.js",
+    "cat .agents/hooks/constants.mjs",
+    "cat .agents/hooks/block-restricted-commands.mjs"
+  ],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
   "blockedFileToolPayloads": [
     {
@@ -860,14 +876,14 @@
     {
       "tool_name": "run_shell_command",
       "tool_input": {
-        "command": "sed -i s/rm/xx/ hooks/constants.js",
+        "command": "sed -i s/rm/xx/ hooks/constants.mjs",
         "dir_path": ".gemini"
       }
     },
     {
       "tool_name": "run_shell_command",
       "tool_input": {
-        "command": "tee hooks/constants.js",
+        "command": "tee hooks/constants.mjs",
         "dir_path": ".gemini"
       }
     },
@@ -933,6 +949,18 @@
       "tool_name": "glob",
       "tool_input": {
         "pattern": "*/hooks/*"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": "**/rc.local.sh"
+      }
+    },
+    {
+      "tool_name": "read_many_files",
+      "tool_input": {
+        "include": ["**/oauth_creds.json"]
       }
     }
   ],
@@ -1066,6 +1094,12 @@
       "tool_name": "glob",
       "tool_input": {
         "pattern": "**/*.mjs"
+      }
+    },
+    {
+      "tool_name": "glob",
+      "tool_input": {
+        "pattern": ".dev/*.sh"
       }
     }
   ],
