@@ -817,6 +817,19 @@
   ],
   "agentsSymlinkAllowedCommands": ["cat .agents/skills/git/SKILL.md"],
   "blockedFileToolPayloads": [
+    { "tool_name": "write_file", "tool_input": { "file_path": ".gemini/settings%2Ejson", "content": "x" } },
+    { "tool_name": "write_file", "tool_input": { "file_path": "%2Egemini/hooks/constants.mjs", "content": "x" } },
+    { "tool_name": "write_file", "tool_input": { "file_path": "%2egit/config", "content": "x" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": "%2Eenv" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": ".gemini%2Fsettings.json" } },
+    { "tool_name": "read_file", "tool_input": { "file_path": "@%2Eenv" } },
+    {
+      "tool_name": "replace",
+      "tool_input": { "file_path": "/home/u/repo/.gemini/settings%2Ejson", "old_string": "a", "new_string": "b" }
+    },
+    { "tool_name": "list_directory", "tool_input": { "dir_path": "%2Egemini/hooks" } },
+    { "tool_name": "grep_search", "tool_input": { "pattern": "x", "dir_path": "%2Egemini/hooks" } },
+    { "tool_name": "read_many_files", "tool_input": { "include": ["%2Eenv"] } },
     { "tool_name": "write_file", "tool_input": { "file_path": "@.gemini/settings.json", "content": "x" } },
     { "tool_name": "write_file", "tool_input": { "file_path": "@.gemini/hooks/constants.mjs", "content": "x" } },
     { "tool_name": "read_file", "tool_input": { "file_path": "@.env" } },
@@ -1393,6 +1406,9 @@
     }
   ],
   "allowedFileToolPayloads": [
+    { "tool_name": "read_file", "tool_input": { "file_path": "README%2Emd" } },
+    { "tool_name": "glob", "tool_input": { "pattern": "**/100%.go" } },
+    { "tool_name": "grep_search", "tool_input": { "pattern": "%2Eenv", "dir_path": "internal" } },
     {
       "tool_name": "replace",
       "tool_input": { "file_path": ".gemini/README.md", "old_string": "a", "new_string": "b" }

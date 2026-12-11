@@ -3505,14 +3505,36 @@ export function stripAtPrefix(value) {
 }
 
 /**
- * Returns a copy of a file-tool input with the `@` prefix removed from each path and glob
- * (stripAtPrefix), or null when none has one. Only the fields the file tools read as paths are
- * changed; the grep tool's `pattern` is a regular expression.
+ * Returns a path with its percent-encoding decoded, the way Gemini CLI's resolveToRealPath reads
+ * every file-tool path before it opens it (`.gemini/settings%2Ejson` opens `settings.json`), or
+ * null when decoding changes nothing or fails (the CLI then uses the path as written). The CLI
+ * also converts a `file://` URL there, but only after resolving the path against the working
+ * directory, so a tool's path never starts with it at that point.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function decodePercentPath(value) {
+  if (typeof value !== 'string' || !value.includes('%')) {
+    return null;
+  }
+  try {
+    const decoded = decodeURIComponent(value);
+    return decoded === value ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns a copy of a file-tool input with `transform` applied to each path and glob, or null
+ * when it changes none (`transform` returns null for a value it leaves as is). Only the fields
+ * the file tools read as paths are changed; the grep tool's `pattern` is a regular expression.
  * @param {string} tool_name
  * @param {unknown} toolInput
+ * @param {(value: unknown) => string|null} transform
  * @returns {object|null}
  */
-function withoutAtPrefixes(tool_name, toolInput) {
+function mapPathFields(tool_name, toolInput, transform) {
   if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) {
     return null;
   }
@@ -3522,12 +3544,12 @@ function withoutAtPrefixes(tool_name, toolInput) {
   }
   let changed = false;
   const strip = (v) => {
-    const stripped = stripAtPrefix(v);
-    if (stripped === null) {
+    const mapped = transform(v);
+    if (mapped === null) {
       return v;
     }
     changed = true;
-    return stripped;
+    return mapped;
   };
   const copy = { ...toolInput };
   for (const field of fields) {
@@ -3569,12 +3591,14 @@ function evaluateRules(tool_name, rawToolInput, cwd = process.cwd()) {
   if (EDIT_TOOL_NAMES.has(tool_name) && editPathIsSearched(rawToolInput?.file_path, cwd)) {
     return 'deny';
   }
-  if (evaluateInput(tool_name, rawToolInput) === 'deny') {
-    return 'deny';
+  // The file tools read `@.env` as `.env` when no `@.env` exists, and then decode
+  // percent-encoding (`%2Eenv`), so check every reading the CLI might open.
+  const stripped = mapPathFields(tool_name, rawToolInput, stripAtPrefix);
+  const readings = [rawToolInput, stripped];
+  for (const input of [rawToolInput, stripped]) {
+    readings.push(input === null ? null : mapPathFields(tool_name, input, decodePercentPath));
   }
-  // The file tools read `@.env` as `.env` when no `@.env` exists, so check that reading too.
-  const stripped = withoutAtPrefixes(tool_name, rawToolInput);
-  return stripped === null ? 'allow' : evaluateInput(tool_name, stripped);
+  return readings.some((input) => input !== null && evaluateInput(tool_name, input) === 'deny') ? 'deny' : 'allow';
 }
 
 /**

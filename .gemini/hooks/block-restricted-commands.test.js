@@ -906,6 +906,15 @@ test('stripAtPrefix removes the @file prefix the file tools drop', async () => {
   assert.strictEqual(stripAtPrefix(undefined), null);
 });
 
+test('decodePercentPath decodes the percent-encoding the file tools decode', async () => {
+  const { decodePercentPath } = await import('./block-restricted-commands.mjs');
+  assert.strictEqual(decodePercentPath('.gemini/settings%2Ejson'), '.gemini/settings.json');
+  assert.strictEqual(decodePercentPath('%2egit%2Fconfig'), '.git/config');
+  assert.strictEqual(decodePercentPath('.env'), null);
+  assert.strictEqual(decodePercentPath('100%.go'), null);
+  assert.strictEqual(decodePercentPath(['%2Eenv']), null);
+});
+
 test('editPathIsSearched is true for a relative path the edit tool would search for', async () => {
   const { editPathIsSearched } = await import('./block-restricted-commands.mjs');
   assert.strictEqual(editPathIsSearched('settings.json', repoRoot), true);
