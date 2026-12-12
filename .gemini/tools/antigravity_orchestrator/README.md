@@ -30,12 +30,16 @@ for people, `report.json` for scripts and `ledger.json` with every finding and i
 ## Pipeline
 
 1. **Gate.** The configured commands (`make test`, `make lint-go`, `make rulecheck` here) must pass
-   before any model call. A failing gate exits 2 without spending tokens.
+   before any model call. A failing gate exits 2 without spending tokens. The gate counts against
+   the wall clock, and its time is in the report.
 2. **Slice.** The scope is cut into review units of at most 400 lines: each changed hunk with its
    enclosing Go declaration, or a window of 30 lines around it in other files. Lock files,
-   generated docs and other `skip_review` paths are skipped.
+   generated docs and other `skip_review` paths are skipped. Units are queued highest risk first:
+   `high_risk` paths, then other product code, then tooling, then tests.
 3. **Review.** Every unit gets a breadth review. Units on `high_risk` paths also get a deep review
-   from each `deep_review` model (two model families).
+   from each `deep_review` model. Review may use only `review_share` (half) of the remaining wall
+   clock; units it does not reach wait for the next round, so what was found is always verified
+   and rated.
 4. **Dedup.** A finding with a known fingerprint (file, symbol, category and rough line) is merged
    at once; a
    cheap model compares the rest with earlier findings in the same file. Findings without a
@@ -53,11 +57,11 @@ for people, `report.json` for scripts and `ledger.json` with every finding and i
    Each phase runs on a working tree checkpoint and is restored on any failure. Each finding gets
    at most 2 attempts per phase.
 
-9. **Re-review.** The next round reviews only code changed by kept fixes. If any fix was kept, the
-   full gate runs once more at the end.
+9. **Re-review.** The next round reviews the units review did not reach and the code changed by
+   kept fixes. If any fix was kept, the full gate runs once more at the end.
 
-A report-only run is a single round. A `--fix` run ends when a round confirms nothing new and fixes nothing, when a fixed finding is reported
-again (a stall), or when a limit is reached.
+A run ends when nothing is left to review, when a fixed finding is reported again (a stall), or
+when a limit is reached. Units still waiting then are reported as unreviewed (exit 3).
 
 ## Risk policy
 
@@ -90,7 +94,7 @@ profile the impact rater estimates from the product map alone and says so.
 | 1    | An unresolved blocker                                                                 |
 | 2    | The gate failed                                                                       |
 | 3    | Triage unfinished: a budget ran out or model calls failed                             |
-| 4    | Usage or infrastructure error (bad flags, git, config, 5 model calls failed in a row) |
+| 4    | Usage or infrastructure error (bad flags, git, config, 8 model calls failed in a row) |
 
 ## Options
 
@@ -99,7 +103,7 @@ profile the impact rater estimates from the product map alone and says so.
 | `--branch [BASE]`, `--staged`, `--uncommitted`, `--dir PATH` | Scope (default: `--branch` with the configured base)            |
 | `--fix`                                                      | Write a failing test, then a fix, for worked findings           |
 | `--minutes`, `--rounds`, `--max-tokens`                      | Limits (defaults 45, 15, 10M)                                   |
-| `--workers N`                                                | Parallel model calls (default 4)                                |
+| `--workers N`                                                | Parallel model calls (default 8)                                |
 | `--no-gate`, `--gate CMD`                                    | Skip the gate, or replace its commands (repeatable)             |
 | `--project`, `--location`                                    | Vertex AI project and location                                  |
 | `--model ROLE=MODEL`                                         | Model for a role (repeatable); `deep_review` takes a comma list |
@@ -133,24 +137,36 @@ never overwrites them.
 | `agent_binary`, `agent_args` | `agy`, `--mode accept-edits`           | How the editing agents are started                            |
 | `run_root`                   | `.gemini/tmp/antigravity_orchestrator` | Where reports go                                              |
 | `[models]`                   | see below                              | Model per role                                                |
+| `[thinking]`                 | see below                              | Thinking level per Vertex role                                |
 | `[limits]`                   | see below                              | Budgets and time boxes                                        |
 
 ### Models
 
-| Role          | Backend | Default                                       |
-| ------------- | ------- | --------------------------------------------- |
-| `review`      | Vertex  | `gemini-3.8-flash`                            |
-| `deep_review` | Vertex  | `gemini-3.1-pro-preview`, `gemini-4-hydrogen` |
-| `dedup`       | Vertex  | `gemini-3.1-flash-lite`                       |
-| `verify`      | Vertex  | `gemini-3.1-pro-preview`                      |
-| `rating`      | Vertex  | `gemini-3.8-flash`                            |
-| `red_check`   | Vertex  | `gemini-3.8-flash`                            |
-| `test_writer` | agy     | `claude-sonnet-5-5-high`                      |
-| `fixer`       | agy     | `claude-opus-5-5-high`                        |
+| Role          | Backend | Default                  | Thinking |
+| ------------- | ------- | ------------------------ | -------- |
+| `review`      | Vertex  | `gemini-3.8-flash`       | `low`    |
+| `deep_review` | Vertex  | `gemini-3.1-pro-preview` | `low`    |
+| `dedup`       | Vertex  | `gemini-3.1-flash-lite`  | `low`    |
+| `verify`      | Vertex  | `gemini-3.1-pro-preview` | `medium` |
+| `rating`      | Vertex  | `gemini-3.8-flash`       | `low`    |
+| `red_check`   | Vertex  | `gemini-3.8-flash`       | `low`    |
+| `test_writer` | agy     | `claude-sonnet-5-5-high` |          |
+| `fixer`       | agy     | `claude-opus-5-5-high`   |          |
 
 Vertex roles make one small structured-output call each (JSON schema enforced). Claude is not
 available through Vertex on this project, so the editing roles go through `agy`, which adds about
 6K tokens of overhead per call.
+
+Thinking levels are `minimal`, `low`, `medium`, `high`, `xhigh`, or `default` (the model's own
+default). Set only the roles you want to change, for example `[thinking]` then `verify = "high"`.
+A model that rejects a level is asked again once with its default. The defaults come from a probe
+on a 300-line unit: with its default thinking `gemini-3.8-flash` took 75 seconds and 11.7K thinking
+tokens, at `low` 4 seconds; `gemini-3.1-pro-preview` timed out at its default, and took 10 seconds
+at `low` and 14 at `medium`.
+
+A model that fails `model_failure_limit` (3) calls in a row is disabled for the rest of the run;
+the report lists it. `gemini-4-hydrogen` is not a default `deep_review` model because it returned
+429 (quota exhausted) on every call; add it back in `audit/orchestrator.toml` when it has quota.
 
 ### Limits
 
@@ -164,18 +180,22 @@ available through Vertex on this project, so the editing roles go through `agy`,
 | `test_writer_timeout_s`, `fixer_timeout_s` | 300, 480           |
 | `test_timeout_s`, `gate_timeout_s`         | 900, 1200          |
 | `final_gate_reserve_s`                     | 300                |
-| `workers`                                  | 4                  |
+| `workers`                                  | 8                  |
 | `max_unit_lines`                           | 400                |
-| `max_consecutive_errors`                   | 5                  |
+| `max_consecutive_errors`                   | 8                  |
+| `model_failure_limit`                      | 3                  |
+| `review_share`                             | 0.5                |
 
 When the wall clock runs out, no new call starts; running calls finish, the final gate uses the
-reserved time, and the report is written.
+reserved time, and the report is written. The first gate's commands may not run past the wall
+clock either.
 
 ## Cost
 
 Token use is reported per role and model in every report. A first round over a large branch is
 roughly 300 Vertex calls and 1-2M tokens; later rounds only review code changed by fixes. To
-reduce cost, narrow the scope (`--staged`), shrink `high_risk` or set a single `deep_review` model.
+reduce cost, narrow the scope (`--staged`), shrink `high_risk` or clear `deep_review`. Thinking
+tokens are billed as output: raising a role's thinking level is the quickest way to raise cost.
 
 ## Development
 

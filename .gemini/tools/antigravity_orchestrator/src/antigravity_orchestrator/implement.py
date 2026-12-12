@@ -139,6 +139,7 @@ class Implementer:
                 output=run.output[-4000:],
             ),
             RedCheck,
+            thinking=self._config.thinking_level("red_check"),
         )
         if check is None:
             return "the red check got no answer", None

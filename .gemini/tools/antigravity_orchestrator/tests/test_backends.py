@@ -98,7 +98,9 @@ class _Client:
 def _vertex(client: _Client) -> tuple[VertexBackend, list[float]]:
     sleeps: list[float] = []
     backend = VertexBackend(
-        client, config_factory=lambda schema, timeout: (schema, timeout), sleep=sleeps.append
+        client,
+        config_factory=lambda schema, timeout, thinking: (schema, timeout, thinking),
+        sleep=sleeps.append,
     )
     return backend, sleeps
 
@@ -110,7 +112,7 @@ def test_vertex_success_maps_usage_and_config() -> None:
     assert result.duplicate_of == "x"
     assert (usage.input_tokens, usage.output_tokens, usage.thinking_tokens) == (10, 5, 0)
     assert (usage.cached_tokens, usage.total_tokens) == (2, 15)
-    assert client.calls[0] == {"model": "m", "contents": "p", "config": (DuplicateCheck, 9)}
+    assert client.calls[0] == {"model": "m", "contents": "p", "config": (DuplicateCheck, 9, None)}
     assert sleeps == []
 
 
@@ -122,11 +124,45 @@ def test_vertex_missing_usage_metadata_counts_zero() -> None:
     assert usage.total_tokens == 0
 
 
-@pytest.mark.parametrize("first", [_ApiError(429), _ApiError(503), RuntimeError("network")])
-def test_vertex_retries_transient_errors_once(first: Exception) -> None:
+@pytest.mark.parametrize(
+    ("first", "delay"),
+    [(_ApiError(429), 8.0), (_ApiError(503), 2.0), (RuntimeError("network"), 2.0)],
+)
+def test_vertex_retries_transient_errors_once(first: Exception, delay: float) -> None:
     backend, sleeps = _vertex(_Client(first, _response('{"duplicate_of": ""}')))
     backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
-    assert sleeps == [2.0]
+    assert sleeps == [delay]
+
+
+def test_vertex_passes_the_thinking_level() -> None:
+    client = _Client(_response('{"duplicate_of": ""}'))
+    backend, _ = _vertex(client)
+    backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1, thinking="low")
+    assert client.calls[0]["config"] == (DuplicateCheck, 1, "low")
+
+
+class _BadRequest(Exception):
+    code = 400
+
+
+def test_vertex_retries_without_an_unsupported_thinking_level() -> None:
+    unsupported = _BadRequest("400 INVALID_ARGUMENT. Thinking level is unsupported: MINIMAL")
+    client = _Client(unsupported, _response('{"duplicate_of": "ok"}'))
+    backend, sleeps = _vertex(client)
+    result, _ = backend.generate(
+        model="m", prompt="p", schema=DuplicateCheck, timeout_s=1, thinking="minimal"
+    )
+    assert result.duplicate_of == "ok"
+    assert [call["config"][2] for call in client.calls] == ["minimal", None]
+    assert sleeps == []
+
+
+def test_vertex_other_bad_requests_are_not_retried() -> None:
+    client = _Client(_BadRequest("400 INVALID_ARGUMENT. schema"))
+    backend, _ = _vertex(client)
+    with pytest.raises(BackendError, match="schema"):
+        backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1, thinking="low")
+    assert len(client.calls) == 1
 
 
 def test_vertex_does_not_retry_permanent_errors() -> None:

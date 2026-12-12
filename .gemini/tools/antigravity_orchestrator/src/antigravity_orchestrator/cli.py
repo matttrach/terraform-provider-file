@@ -58,7 +58,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--minutes", type=float, help="wall clock limit (default 45)")
     parser.add_argument("--rounds", type=int, help="round limit (default 15)")
     parser.add_argument("--max-tokens", type=int, help="token safety cap (default 10M)")
-    parser.add_argument("--workers", type=int, help="parallel model calls (default 4)")
+    parser.add_argument("--workers", type=int, help="parallel model calls (default 8)")
     parser.add_argument("--no-gate", action="store_true", help="skip the gate commands")
     parser.add_argument(
         "--gate", action="append", metavar="CMD", help="gate command (repeatable; replaces config)"
@@ -219,6 +219,7 @@ def main(
         ledger,
         limits.call_timeout_s,
         limits.max_consecutive_errors,
+        limits.model_failure_limit,
     )
     implementer = None
     if args.fix:

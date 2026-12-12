@@ -69,11 +69,13 @@ class GateRunner:
     def __init__(self, failing: Sequence[str] = ()) -> None:
         self.failing = list(failing)
         self.commands: list[str] = []
+        self.timeouts: list[float] = []
 
     def __call__(
         self, args: Sequence[str], cwd: Path, timeout: float, env: Mapping[str, str] | None
     ) -> CommandResult:
-        del cwd, timeout, env
+        del cwd, env
+        self.timeouts.append(timeout)
         command = " ".join(args)
         self.commands.append(command)
         code = 1 if any(word in command for word in self.failing) else 0
@@ -460,3 +462,102 @@ def test_no_units_is_a_clean_run(tmp_path: Path) -> None:
     assert result.exit_code is ExitCode.OK
     assert result.rounds == 0
     assert run.backend.calls == []
+
+
+def _advancing(run: Run, seconds: float) -> Callable[[str], dict[str, Any]]:
+    """A review reply that takes `seconds` of the manual clock."""
+
+    def reply(prompt: str) -> dict[str, Any]:
+        del prompt
+        run.clock.now += seconds
+        return NO_FINDINGS
+
+    return reply
+
+
+def test_review_stops_at_its_share_and_the_rest_waits_for_the_next_round(tmp_path: Path) -> None:
+    run = Run(
+        tmp_path,
+        files={f"f{i}.txt": "x\n" for i in range(3)},
+        overrides={"limits": {"workers": 1, "review_share": 0.5}},
+    )
+    run.backend.default["ReviewResult"] = _advancing(run, 150)
+    result = run.run()
+    # round 1 may review until 300 of 600 seconds: two units; the third waits for round 2
+    assert result.rounds == 2
+    assert (result.units_reviewed, result.units_unreviewed) == (3, 0)
+    assert result.exit_code is ExitCode.OK
+    assert "  review time for this round is up; 1 units wait for the next" in run.logs
+
+
+def test_units_review_never_reached_are_reported_unreviewed(tmp_path: Path) -> None:
+    run = Run(
+        tmp_path,
+        files={f"f{i}.txt": "x\n" for i in range(3)},
+        overrides={"limits": {"workers": 1, "review_share": 0.5}},
+        max_rounds=1,
+    )
+    run.backend.default["ReviewResult"] = _advancing(run, 150)
+    result = run.run()
+    assert result.stop_reason == "rounds"
+    assert (result.units_reviewed, result.units_unreviewed) == (2, 1)
+    assert result.exit_code is ExitCode.BUDGET
+
+
+def test_units_are_reviewed_highest_risk_first(tmp_path: Path) -> None:
+    files = {
+        "a_notes.txt": "x\n",
+        "internal/a_test.go": GO,
+        "internal/b.txt": "x\n",
+        "internal/c.go": GO,
+    }
+    run = Run(
+        tmp_path,
+        files=files,
+        overrides={"limits": {"workers": 1}, "models": {"deep_review": []}},
+    )
+    run.run()
+    order = [
+        [path for path in files if path in prompt]
+        for name, _, prompt in run.backend.calls
+        if name == "ReviewResult"
+    ]
+    assert order == [["internal/c.go"], ["internal/b.txt"], ["a_notes.txt"], ["internal/a_test.go"]]
+
+
+def test_disabled_deep_reviewers_are_not_scheduled(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    run.caller.disabled.add("pro")
+    run.run()
+    assert [m for name, m, _ in run.backend.calls if name == "ReviewResult"] == ["gemini-3.8-flash"]
+
+
+def test_thinking_levels_per_role(tmp_path: Path) -> None:
+    run = Run(
+        tmp_path,
+        replies={"ReviewResult": [one_finding()]},
+        overrides={"limits": {"workers": 1}, "thinking": {"deep_review": "high"}},
+    )
+    run.run()
+    levels = {
+        (name, model): level
+        for (name, model, _), level in zip(run.backend.calls, run.backend.thinking, strict=True)
+    }
+    assert levels[("ReviewResult", "gemini-3.8-flash")] == "low"
+    assert levels[("ReviewResult", "pro")] == "high"
+    assert levels[("Verdict", "gemini-3.1-pro-preview")] == "medium"
+    assert levels[("DegreeAnswer", "gemini-3.8-flash")] == "low"
+
+
+def test_the_first_gate_may_not_outlast_the_wall_clock(tmp_path: Path) -> None:
+    implementer = FakeImplementer(_fix_all(tmp_path))
+    run = Run(
+        tmp_path,
+        replies={"ReviewResult": [one_finding()]},
+        implementer=implementer,
+        overrides={"limits": {"gate_timeout_s": 1200}},
+    )
+    result = run.run()
+    assert run.gate.timeouts == [600, 1200]  # the final gate has its own reserve
+    assert len(result.final_gate) == 1
+    assert "  passed in 0s" in run.logs

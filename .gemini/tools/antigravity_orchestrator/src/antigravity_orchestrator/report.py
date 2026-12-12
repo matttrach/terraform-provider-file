@@ -7,6 +7,7 @@ from pathlib import Path
 from antigravity_orchestrator.budget import Budget
 from antigravity_orchestrator.ledger import FindingRecord, Ledger, Status
 from antigravity_orchestrator.pipeline import ExitCode, RunResult
+from antigravity_orchestrator.proc import CommandResult
 from antigravity_orchestrator.rating import Outcome
 from antigravity_orchestrator.scope import Scope
 
@@ -68,15 +69,9 @@ def _by_score(records: Iterable[FindingRecord]) -> list[FindingRecord]:
     return sorted(records, key=lambda r: -(r.score or 0))
 
 
-def render_markdown(
+def _summary(
     scope: Scope, result: RunResult, ledger: Ledger, budget: Budget, fix_mode: bool
-) -> str:
-    """The human-readable report."""
-    records = list(ledger.records.values())
-
-    def outcome(value: Outcome) -> list[FindingRecord]:
-        return [r for r in records if r.outcome is value]
-
+) -> list[str]:
     minutes = budget.elapsed() / 60
     lines = [
         f"# Local review: {scope.label}",
@@ -91,13 +86,29 @@ def render_markdown(
         f"| Fixes kept | {result.fixes_kept} |",
         f"| Tokens | {ledger.total_tokens():,} |",
     ]
-    if result.units_unreviewed:
-        lines.append(f"| Units no reviewer answered | {result.units_unreviewed} |")
-    if result.stop_reason:
-        lines.append(f"| Stopped by | {result.stop_reason} |")
-    if result.error:
-        lines.append(f"| Error | {result.error} |")
-    lines.append("")
+    if result.gate:
+        gate_seconds = sum(g.seconds for g in result.gate)
+        lines.append(f"| Gate | {len(result.gate)} commands, {gate_seconds:.0f} seconds |")
+    optional = (
+        ("Units no reviewer answered", str(result.units_unreviewed or "")),
+        ("Models disabled after failures", ", ".join(result.disabled_models)),
+        ("Stopped by", result.stop_reason),
+        ("Error", result.error),
+    )
+    lines += [f"| {label} | {value} |" for label, value in optional if value]
+    return [*lines, ""]
+
+
+def render_markdown(
+    scope: Scope, result: RunResult, ledger: Ledger, budget: Budget, fix_mode: bool
+) -> str:
+    """The human-readable report."""
+    records = list(ledger.records.values())
+
+    def outcome(value: Outcome) -> list[FindingRecord]:
+        return [r for r in records if r.outcome is value]
+
+    lines = _summary(scope, result, ledger, budget, fix_mode)
     if result.call_failures:
         lines += [f"## Failed model calls ({len(result.call_failures)})", ""]
         lines += [f"- {failure}" for failure in result.call_failures[:MAX_LISTED_FAILURES]]
@@ -162,6 +173,15 @@ def render_markdown(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _gate_entry(result: CommandResult) -> dict[str, object]:
+    return {
+        "command": result.command,
+        "ok": result.ok,
+        "seconds": round(result.seconds, 1),
+        "timed_out": result.timed_out,
+    }
+
+
 def write_reports(
     run_dir: Path, scope: Scope, result: RunResult, ledger: Ledger, budget: Budget, fix_mode: bool
 ) -> Path:
@@ -184,6 +204,9 @@ def write_reports(
         "stop_reason": result.stop_reason,
         "error": result.error,
         "call_failures": result.call_failures,
+        "disabled_models": result.disabled_models,
+        "gate": [_gate_entry(g) for g in result.gate],
+        "final_gate": [_gate_entry(g) for g in result.final_gate],
         "tokens": ledger.total_tokens(),
         "outcomes": {
             outcome.value: [r.fingerprint for r in ledger.records.values() if r.outcome is outcome]

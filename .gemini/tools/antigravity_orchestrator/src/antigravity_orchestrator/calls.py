@@ -19,6 +19,10 @@ class ModelCaller:
 
     A call returns None when the budget refuses it or the backend fails; the pipeline treats both as
     "no answer" and moves on. Too many failures in a row raise InfrastructureError.
+
+    A model that fails `model_failure_limit` times in a row is disabled for the rest of the run
+    (a circuit breaker): later calls to it return None at once, without a request, so one model
+    without quota cannot hold workers or fill the report with the same error.
     """
 
     def __init__(
@@ -28,19 +32,32 @@ class ModelCaller:
         ledger: Ledger,
         timeout_s: float,
         max_consecutive_errors: int,
+        model_failure_limit: int = 3,
     ) -> None:
         self._backend = backend
         self._budget = budget
         self._ledger = ledger
         self._timeout_s = timeout_s
         self._max_errors = max_consecutive_errors
+        self._model_limit = model_failure_limit
         self._errors = 0
+        self._model_errors: dict[str, int] = {}
         self._lock = threading.Lock()
         self.skipped = 0
         self.failures: list[str] = []
+        self.disabled: set[str] = set()
 
-    def call[T: BaseModel](self, role: str, model: str, prompt: str, schema: type[T]) -> T | None:
+    def is_disabled(self, model: str) -> bool:
+        """Whether the circuit breaker has stopped calls to `model`."""
+        with self._lock:
+            return model in self.disabled
+
+    def call[T: BaseModel](
+        self, role: str, model: str, prompt: str, schema: type[T], thinking: str | None = None
+    ) -> T | None:
         """Runs one call, or returns None if it is refused or fails."""
+        if self.is_disabled(model):
+            return None
         if self._budget.stop_reason() is not None:
             with self._lock:
                 self.skipped += 1
@@ -48,22 +65,39 @@ class ModelCaller:
         started = time.monotonic()
         try:
             result, usage = self._backend.generate(
-                model=model, prompt=prompt, schema=schema, timeout_s=self._timeout_s
+                model=model,
+                prompt=prompt,
+                schema=schema,
+                timeout_s=self._timeout_s,
+                thinking=thinking,
             )
         except BackendError as err:
             self._record(role, model, Usage(seconds=time.monotonic() - started), ok=False)
-            with self._lock:
-                self._errors += 1
-                self.failures.append(f"{role} ({model}): {err}")
-                if self._errors >= self._max_errors:
-                    raise InfrastructureError(
-                        f"{self._errors} model calls failed in a row; last: {err}"
-                    ) from err
+            self._failed(role, model, err)
             return None
         with self._lock:
             self._errors = 0
+            self._model_errors[model] = 0
         self._record(role, model, usage, ok=True)
         return result
+
+    def _failed(self, role: str, model: str, err: BackendError) -> None:
+        with self._lock:
+            if model in self.disabled:
+                return  # a call already in flight when the breaker opened
+            self._errors += 1
+            self._model_errors[model] = self._model_errors.get(model, 0) + 1
+            self.failures.append(f"{role} ({model}): {err}")
+            if self._model_errors[model] >= self._model_limit:
+                self.disabled.add(model)
+                self.failures.append(
+                    f"{model} disabled for this run after {self._model_errors[model]} "
+                    "failed calls in a row"
+                )
+            if self._errors >= self._max_errors:
+                raise InfrastructureError(
+                    f"{self._errors} model calls failed in a row; last: {err}"
+                ) from err
 
     def charge_agent(self, role: str, model: str, usage: Usage, ok: bool) -> None:
         """Records an agent session's usage (agent sessions are run by the implementer)."""

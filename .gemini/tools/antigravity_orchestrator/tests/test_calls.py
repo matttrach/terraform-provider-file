@@ -60,6 +60,60 @@ def test_too_many_consecutive_failures_raise() -> None:
         caller.call("dedup", "lite", "p", DuplicateCheck)
 
 
+def test_the_thinking_level_reaches_the_backend() -> None:
+    backend = FakeBackend(default={"DuplicateCheck": {"duplicate_of": ""}})
+    caller, _, _ = _caller(backend)
+    caller.call("dedup", "lite", "p", DuplicateCheck, "low")
+    caller.call("dedup", "lite", "p", DuplicateCheck)
+    assert backend.thinking == ["low", None]
+
+
+def test_a_failing_model_is_disabled_without_stopping_the_others() -> None:
+    def answer(prompt: str) -> dict[str, str]:
+        if prompt == "bad":
+            raise BackendError("429 RESOURCE_EXHAUSTED")
+        return {"duplicate_of": ""}
+
+    backend = FakeBackend(default={"DuplicateCheck": answer})
+    ledger = Ledger()
+    caller = ModelCaller(backend, Budget(60, 3, 10_000), ledger, 5, 10, model_failure_limit=2)
+    assert caller.call("review", "hydrogen", "bad", DuplicateCheck) is None
+    assert caller.call("review", "flash", "good", DuplicateCheck) is not None
+    assert caller.call("review", "hydrogen", "bad", DuplicateCheck) is None
+    assert caller.is_disabled("hydrogen")
+    assert not caller.is_disabled("flash")
+    # later calls to the disabled model make no request and are not budget skips
+    assert caller.call("review", "hydrogen", "bad", DuplicateCheck) is None
+    assert [model for _, model, _ in backend.calls] == ["hydrogen", "flash", "hydrogen"]
+    assert caller.skipped == 0
+    assert caller.failures[-1] == "hydrogen disabled for this run after 2 failed calls in a row"
+    assert len(caller.failures) == 3
+
+
+def test_a_success_resets_the_model_failure_count() -> None:
+    error = BackendError("504")
+    ok = {"duplicate_of": ""}
+    backend = FakeBackend(replies={"DuplicateCheck": [error, ok, error, ok]})
+    caller = ModelCaller(backend, Budget(60, 3, 10_000), Ledger(), 5, 10, model_failure_limit=2)
+    for _ in range(4):
+        caller.call("verify", "pro", "p", DuplicateCheck)
+    assert not caller.is_disabled("pro")
+
+
+def test_a_call_in_flight_when_its_model_is_disabled_is_not_counted() -> None:
+    backend = FakeBackend()
+    caller, _, _ = _caller(backend)
+
+    def late(prompt: str) -> dict[str, str]:
+        del prompt
+        caller.disabled.add("lite")  # another worker opened the breaker meanwhile
+        raise BackendError("late")
+
+    backend.replies["DuplicateCheck"] = [late]
+    assert caller.call("dedup", "lite", "p", DuplicateCheck) is None
+    assert caller.failures == []
+
+
 def test_charge_agent() -> None:
     caller, ledger, budget = _caller(FakeBackend())
     caller.charge_agent("fixer", "opus", Usage(total_tokens=50, seconds=1.23456), ok=False)

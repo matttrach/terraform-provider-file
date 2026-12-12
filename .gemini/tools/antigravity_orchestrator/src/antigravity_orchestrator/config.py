@@ -13,7 +13,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, cast
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_PROJECT = "vertex-ai-206179"
 
@@ -22,9 +22,7 @@ class Models(BaseModel):
     """Model per role. Vertex roles take Vertex model IDs; agent roles take agy model names."""
 
     review: str = "gemini-3.8-flash"
-    deep_review: list[str] = Field(
-        default_factory=lambda: ["gemini-3.1-pro-preview", "gemini-4-hydrogen"]
-    )
+    deep_review: list[str] = Field(default_factory=lambda: ["gemini-3.1-pro-preview"])
     dedup: str = "gemini-3.1-flash-lite"
     verify: str = "gemini-3.1-pro-preview"
     rating: str = "gemini-3.8-flash"
@@ -46,9 +44,29 @@ class Limits(BaseModel):
     test_timeout_s: float = 900
     gate_timeout_s: float = 1200
     final_gate_reserve_s: float = 300
-    workers: int = 4
+    workers: int = 8
     max_unit_lines: int = 400
-    max_consecutive_errors: int = 5
+    max_consecutive_errors: int = 8
+    model_failure_limit: int = Field(default=3, ge=1)
+    """Failures in a row after which a model is not called again in this run."""
+    review_share: float = Field(default=0.5, gt=0, le=1)
+    """Share of the remaining wall clock a round may spend on review; the rest is kept for
+    verifying and rating what was found. Units not reached go to the next round."""
+
+
+THINKING_LEVELS = frozenset({"default", "minimal", "low", "medium", "high", "xhigh"})
+THINKING_ROLES = frozenset({"review", "deep_review", "dedup", "verify", "rating", "red_check"})
+
+
+def _default_thinking() -> dict[str, str]:
+    return {
+        "review": "low",
+        "deep_review": "low",
+        "dedup": "low",
+        "verify": "medium",
+        "rating": "low",
+        "red_check": "low",
+    }
 
 
 class Config(BaseModel):
@@ -60,6 +78,9 @@ class Config(BaseModel):
     base: str = "origin/main"
     models: Models = Field(default_factory=Models)
     limits: Limits = Field(default_factory=Limits)
+    thinking: dict[str, str] = Field(default_factory=_default_thinking)
+    """Thinking level per Vertex role ("default" leaves the model's own default). Roles not set
+    keep their built-in level."""
     gate: list[str] = Field(default_factory=lambda: ["make test"])
     rubric: Path | None = None
     exclude: list[str] = Field(default_factory=list[str])
@@ -92,6 +113,29 @@ class Config(BaseModel):
     agent_binary: str = "agy"
     agent_args: list[str] = Field(default_factory=lambda: ["--mode", "accept-edits"])
     run_root: Path = Path(".gemini/tmp/antigravity_orchestrator")
+
+    @field_validator("thinking", mode="before")
+    @classmethod
+    def _merge_thinking(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        merged = _default_thinking()
+        for role, level in cast(dict[Any, Any], value).items():
+            if role not in THINKING_ROLES:
+                raise ValueError(
+                    f"thinking: unknown role {role!r}; use one of {sorted(THINKING_ROLES)}"
+                )
+            if not isinstance(level, str) or level.strip().lower() not in THINKING_LEVELS:
+                raise ValueError(
+                    f"thinking.{role}: {level!r} is not one of {sorted(THINKING_LEVELS)}"
+                )
+            merged[role] = level.strip().lower()
+        return merged
+
+    def thinking_level(self, role: str) -> str | None:
+        """The thinking level to request for a role, or None to use the model's default."""
+        level = self.thinking.get(role, "default")
+        return None if level == "default" else level
 
     def resolve(self, path: Path) -> Path:
         """A config path made absolute against the repository root."""

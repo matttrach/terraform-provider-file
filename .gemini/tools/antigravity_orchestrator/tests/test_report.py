@@ -109,6 +109,7 @@ def test_every_section() -> None:
         call_failures=[f"review (flash): failure {n}" for n in range(12)],
         gate=[CommandResult("make test", 0, "ok", 1)],
         final_gate=[CommandResult("make lint", 2, "lint broke here", 1)],
+        disabled_models=["hydrogen"],
     )
     text = render_markdown(scope(), result, ledger, budget(), fix_mode=True)
     assert "# Local review: branch main...HEAD" in text
@@ -120,6 +121,8 @@ def test_every_section() -> None:
     assert "| Tokens | 2,500 |" in text
     assert "| Stopped by | wall clock |" in text
     assert "| Units no reviewer answered | 1 |" in text
+    assert "| Models disabled after failures | hydrogen |" in text
+    assert "| Gate | 1 commands, 1 seconds |" in text
     assert "## Failed model calls (12)" in text
     assert "- review (flash): failure 9\n- and 2 more (see ledger.json)" in text
     assert "failure 10" not in text
@@ -156,6 +159,8 @@ def test_empty_report() -> None:
     assert "Stopped by" not in text
     assert "Failed model calls" not in text
     assert "no reviewer answered" not in text
+    assert "| Gate |" not in text
+    assert "Models disabled" not in text
     assert "| Error |" not in text
     assert "## Unresolved blockers (0)" in text
     assert "## Refuted (0)\n\nNone." in text
@@ -186,7 +191,13 @@ def test_gate_failure_shows_the_tail() -> None:
 
 def test_write_reports(tmp_path: Path) -> None:
     ledger = full_ledger()
-    result = RunResult(exit_code=ExitCode.BLOCKER, rounds=2, stop_reason="rounds")
+    result = RunResult(
+        exit_code=ExitCode.BLOCKER,
+        rounds=2,
+        stop_reason="rounds",
+        gate=[CommandResult("make test", 0, "ok", 12.34)],
+        disabled_models=["hydrogen"],
+    )
     run_dir = tmp_path / "runs" / "1"
     path = write_reports(run_dir, scope(), result, ledger, budget(), fix_mode=False)
     assert path == run_dir / "report.md"
@@ -198,6 +209,11 @@ def test_write_reports(tmp_path: Path) -> None:
     assert summary["seconds"] == 90.0
     assert summary["tokens"] == 2500
     assert summary["stop_reason"] == "rounds"
+    assert summary["gate"] == [
+        {"command": "make test", "ok": True, "seconds": 12.3, "timed_out": False}
+    ]
+    assert summary["final_gate"] == []
+    assert summary["disabled_models"] == ["hydrogen"]
     assert set(summary["outcomes"]) == {o.value for o in Outcome}
     assert len(summary["outcomes"]["blocker"]) == 2
     assert summary["statuses"]["confirmed"] == 5

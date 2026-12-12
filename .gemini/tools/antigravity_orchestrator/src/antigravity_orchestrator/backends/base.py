@@ -27,9 +27,18 @@ class StructuredBackend(Protocol):
     """Single-shot calls that return an instance of a pydantic schema."""
 
     def generate[T: BaseModel](
-        self, *, model: str, prompt: str, schema: type[T], timeout_s: float
+        self,
+        *,
+        model: str,
+        prompt: str,
+        schema: type[T],
+        timeout_s: float,
+        thinking: str | None = None,
     ) -> tuple[T, Usage]:
-        """Runs one prompt. Raises BackendError when no valid answer is available."""
+        """Runs one prompt. Raises BackendError when no valid answer is available.
+
+        `thinking` is a thinking level ("low", "medium", ...); None keeps the model's default.
+        """
         ...
 
 

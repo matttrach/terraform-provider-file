@@ -29,16 +29,25 @@ class FakeBackend:
     default: dict[str, Reply] = field(default_factory=dict[str, Reply])
     usage: Usage = FAKE_USAGE
     calls: list[tuple[str, str, str]] = field(default_factory=list[tuple[str, str, str]])
+    thinking: list[str | None] = field(default_factory=list[str | None])
+    """The thinking level of each call, in call order."""
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def generate[T: BaseModel](
-        self, *, model: str, prompt: str, schema: type[T], timeout_s: float
+        self,
+        *,
+        model: str,
+        prompt: str,
+        schema: type[T],
+        timeout_s: float,
+        thinking: str | None = None,
     ) -> tuple[T, Usage]:
         """Pops the next reply for `schema`."""
         del timeout_s
         name = schema.__name__
         with self._lock:
             self.calls.append((name, model, prompt))
+            self.thinking.append(thinking)
             queue = self.replies.get(name)
             if queue:
                 reply = queue.pop(0)

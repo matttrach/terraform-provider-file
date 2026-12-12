@@ -95,3 +95,39 @@ def test_invalid_values_raise(tmp_path: Path) -> None:
 def test_config_requires_a_repo() -> None:
     with pytest.raises(ValidationError):
         Config.model_validate({})
+
+
+def test_thinking_defaults_and_partial_overrides(tmp_path: Path) -> None:
+    config = load_config(tmp_path)
+    assert config.thinking_level("review") == "low"
+    assert config.thinking_level("verify") == "medium"
+    assert config.thinking_level("not-a-role") is None
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / "orchestrator.toml").write_text(
+        '[thinking]\nverify = " HIGH "\nreview = "default"\n'
+    )
+    config = load_config(tmp_path)
+    assert config.thinking_level("verify") == "high"
+    assert config.thinking_level("review") is None
+    assert config.thinking_level("rating") == "low"  # not set: keeps its default
+
+
+@pytest.mark.parametrize(
+    ("thinking", "message"),
+    [
+        ({"fixer": "low"}, "unknown role 'fixer'"),
+        ({"review": "huge"}, "'huge' is not one of"),
+        ({"review": 3}, "3 is not one of"),
+        ("low", "valid dictionary"),
+    ],
+)
+def test_invalid_thinking_is_rejected(tmp_path: Path, thinking: object, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        load_config(tmp_path, {"thinking": thinking})
+
+
+def test_review_share_must_be_a_fraction(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError):
+        load_config(tmp_path, {"limits": {"review_share": 1.5}})
+    with pytest.raises(ValidationError):
+        load_config(tmp_path, {"limits": {"model_failure_limit": 0}})

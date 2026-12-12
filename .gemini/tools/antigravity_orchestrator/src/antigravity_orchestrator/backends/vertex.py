@@ -10,6 +10,8 @@ from antigravity_orchestrator.backends.base import BackendError, Usage
 
 RETRYABLE_CODES = frozenset({408, 429, 500, 502, 503, 504})
 RETRY_DELAY_S = 2.0
+RATE_LIMIT_DELAY_S = 8.0
+"""A quota error (429) waits longer before its one retry."""
 
 
 class _Models(Protocol):
@@ -65,8 +67,15 @@ def _status_code(err: Exception) -> int | None:
     return code if isinstance(code, int) else None
 
 
+class _ThinkingUnsupportedError(Exception):
+    """The model rejected the requested thinking level."""
+
+
 class VertexBackend:
-    """Structured calls through google-genai. One retry for transient failures."""
+    """Structured calls through google-genai. One retry for transient failures.
+
+    A model that rejects the requested thinking level (400) is asked again once with its default.
+    """
 
     def __init__(
         self, client: _Client, config_factory: Any = None, sleep: Any = time.sleep
@@ -76,10 +85,24 @@ class VertexBackend:
         self._sleep = sleep
 
     def generate[T: BaseModel](
-        self, *, model: str, prompt: str, schema: type[T], timeout_s: float
+        self,
+        *,
+        model: str,
+        prompt: str,
+        schema: type[T],
+        timeout_s: float,
+        thinking: str | None = None,
     ) -> tuple[T, Usage]:
         """Runs one prompt and validates the answer against `schema`."""
-        config = self._config_factory(schema, timeout_s)
+        try:
+            return self._generate(model, prompt, schema, timeout_s, thinking)
+        except _ThinkingUnsupportedError:
+            return self._generate(model, prompt, schema, timeout_s, None)
+
+    def _generate[T: BaseModel](
+        self, model: str, prompt: str, schema: type[T], timeout_s: float, thinking: str | None
+    ) -> tuple[T, Usage]:
+        config = self._config_factory(schema, timeout_s, thinking)
         last: Exception | None = None
         for attempt in range(2):
             started = time.monotonic()
@@ -90,8 +113,10 @@ class VertexBackend:
             except Exception as err:
                 last = err
                 code = _status_code(err)
+                if code == 400 and thinking is not None and "thinking" in str(err).lower():
+                    raise _ThinkingUnsupportedError from err
                 if attempt == 0 and (code is None or code in RETRYABLE_CODES):
-                    self._sleep(RETRY_DELAY_S)
+                    self._sleep(RATE_LIMIT_DELAY_S if code == 429 else RETRY_DELAY_S)
                     continue
                 raise BackendError(f"{model}: {err}") from err
             usage = _usage(response, time.monotonic() - started)
@@ -113,11 +138,19 @@ class VertexBackend:
         )  # pragma: no cover - the loop always returns or raises
 
 
-def _default_config(schema: type[BaseModel], timeout_s: float) -> Any:  # pragma: no cover
+def _default_config(
+    schema: type[BaseModel], timeout_s: float, thinking: str | None
+) -> Any:  # pragma: no cover
     from google.genai import types  # noqa: PLC0415
 
+    thinking_config = (
+        types.ThinkingConfig(thinking_level=types.ThinkingLevel(thinking.upper()))
+        if thinking
+        else None
+    )
     return types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=schema,
         http_options=types.HttpOptions(timeout=int(timeout_s * 1000)),
+        thinking_config=thinking_config,
     )

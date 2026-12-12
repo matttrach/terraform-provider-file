@@ -2,9 +2,11 @@
 
     gate -> slice -> review fan-out -> dedup -> verify -> rate -> classify -> [fix] -> report
 
-Each round reviews only the units it has not reviewed yet: the whole scope in round 1, then only the
-code changed by kept fixes. The run ends when a round finds nothing new to confirm and fixes
-nothing, when a fixed finding is reported again (a stall), or when a budget runs out.
+Each round reviews only the units it has not reviewed yet: the whole scope in round 1, then the
+units a round had no time to reach and the code changed by kept fixes. Review may use only a share
+of the remaining wall clock (`limits.review_share`), so what was found is always verified and rated;
+the units it did not reach go to the next round, highest risk first. The run ends when nothing is
+left to review, when a fixed finding is reported again (a stall), or when a budget runs out.
 """
 
 import shlex
@@ -68,12 +70,13 @@ class RunResult:
     units_total: int = 0
     units_reviewed: int = 0
     units_unreviewed: int = 0
-    """Units no reviewer answered for (every call failed or was refused)."""
+    """Units no reviewer answered for (every call failed or was refused, or time ran out)."""
     rounds: int = 0
     fixes_kept: int = 0
     triage_complete: bool = True
     error: str = ""
     call_failures: list[str] = field(default_factory=list[str])
+    disabled_models: list[str] = field(default_factory=list[str])
 
 
 class Pipeline:
@@ -124,17 +127,19 @@ class Pipeline:
             return self.result
         finally:
             self.result.call_failures = list(self._caller.failures)
+            self.result.disabled_models = sorted(self._caller.disabled)
         self.result.exit_code = self._exit_code()
         return self.result
 
     def _run(self) -> None:
-        self.result.gate = self._gate()
+        self.result.gate = self._gate(initial=True)
         if not all(r.ok for r in self.result.gate):
             self._log("gate failed; no model calls made")
             return
-        pending = self._slicer.units(self._scope)
+        pending = self._prioritize(self._slicer.units(self._scope))
         self.result.units_total = len(pending)
         self._log(f"{len(pending)} review units in {len(self._scope.changes)} files")
+        deferred: list[Unit] = []
         while pending:
             reason = self._budget.begin_round()
             if reason is not None:
@@ -142,18 +147,37 @@ class Pipeline:
                 break
             self.result.rounds = self._budget.rounds
             self._log(f"round {self.result.rounds}: reviewing {len(pending)} units")
-            new = self._review(pending, self.result.rounds)
-            pending = []
+            new, deferred = self._review(pending, self.result.rounds)
+            pending = deferred
             confirmed = self._verify(new)
             self._rate(confirmed)
             if self._implementer is None:
-                break
-            pending = self._fix()
+                continue
+            pending = self._prioritize(pending + self._fix())
             if self._ledger.reopened():
                 self._stop_note("stall: a fixed finding was reported again")
                 break
-            if not confirmed and not pending:
-                break
+        if pending:
+            # The loop stopped early: units review never reached stay unreviewed.
+            self.result.units_unreviewed += len(deferred)
+        if self._budget.stop_reason() is not None and not self.result.stop_reason:
+            self._stop(self._budget.stop_reason(), unfinished=self._caller.skipped > 0)
+        if self.result.fixes_kept:
+            self._log("running the final gate")
+            self.result.final_gate = self._gate()
+
+    def _prioritize(self, units: list[Unit]) -> list[Unit]:
+        """Highest risk first, so a run that runs out of time has reviewed what matters most."""
+        product = tuple(self._config.product_paths)
+
+        def rank(unit: Unit) -> int:
+            if unit.is_test:
+                return 3
+            if unit.high_risk:
+                return 0
+            return 1 if product and unit.path.startswith(product) else 2
+
+        return sorted(units, key=rank)
         if self._budget.stop_reason() is not None and not self.result.stop_reason:
             self._stop(self._budget.stop_reason(), unfinished=self._caller.skipped > 0)
         if self.result.fixes_kept:
@@ -186,13 +210,16 @@ class Pipeline:
             return ExitCode.BUDGET
         return ExitCode.OK
 
-    def _gate(self) -> list[CommandResult]:
+    def _gate(self, initial: bool = False) -> list[CommandResult]:
+        """Runs the gate commands. The first gate may not outlast the wall clock."""
         results: list[CommandResult] = []
         for command in self._config.gate:
+            timeout = self._config.limits.gate_timeout_s
+            if initial:
+                timeout = min(timeout, max(1.0, self._budget.remaining()))
             self._log(f"gate: {command}")
-            result = self._runner(
-                shlex.split(command), self._config.repo, self._config.limits.gate_timeout_s, None
-            )
+            result = self._runner(shlex.split(command), self._config.repo, timeout, None)
+            self._log(f"  {'passed' if result.ok else 'failed'} in {result.seconds:.0f}s")
             results.append(result)
             if not result.ok:
                 break
@@ -206,17 +233,34 @@ class Pipeline:
 
     # ---- review --------------------------------------------------------------------------
 
-    def _review(self, units: list[Unit], round_no: int) -> list[FindingRecord]:
+    def _review(self, units: list[Unit], round_no: int) -> tuple[list[FindingRecord], list[Unit]]:
+        """Reviews units until the round's review deadline.
+
+        Returns the new findings and the units the deadline kept review from reaching.
+        """
         models = self._config.models
+        deep = [model for model in models.deep_review if not self._caller.is_disabled(model)]
+        review_until = (
+            self._budget.elapsed() + self._budget.remaining() * self._config.limits.review_share
+        )
         tasks: list[tuple[str, Unit]] = []
         for unit in units:
             tasks.append((models.review, unit))
             if unit.high_risk:
-                tasks.extend((model, unit) for model in models.deep_review)
-        results = self._map(lambda task: self._review_unit(task[0], task[1]), tasks)
+                tasks.extend((model, unit) for model in deep)
+
+        def review(task: tuple[str, Unit]) -> tuple[bool, ReviewResult | None]:
+            if self._budget.elapsed() >= review_until:
+                return True, None
+            return False, self._review_unit(task[0], task[1])
+
+        results = self._map(review, tasks)
         reviewed: set[str] = set()
+        reached: set[str] = set()
         new: list[FindingRecord] = []
-        for (model, unit), result in zip(tasks, results, strict=True):
+        for (model, unit), (deferred, result) in zip(tasks, results, strict=True):
+            if not deferred:
+                reached.add(unit.id)
             if result is None:
                 continue
             reviewed.add(unit.id)
@@ -224,11 +268,17 @@ class Pipeline:
                 record = self._add(self._normalize(finding, unit), round_no, model, unit)
                 if record is not None:
                     new.append(record)
+        later: dict[str, Unit] = {}
+        for _, unit in tasks:
+            if unit.id not in reached and unit.id not in reviewed:
+                later.setdefault(unit.id, unit)
         self.result.units_reviewed += len(reviewed)
-        self.result.units_unreviewed += len({unit.id for _, unit in tasks} - reviewed)
+        self.result.units_unreviewed += len({unit.id for _, unit in tasks} - reviewed - set(later))
+        if later:
+            self._log(f"  review time for this round is up; {len(later)} units wait for the next")
         unique = self._dedup(new)
         self._log(f"  {len(unique)} new findings")
-        return unique
+        return unique, list(later.values())
 
     def _review_unit(self, model: str, unit: Unit) -> ReviewResult | None:
         if unit.diff:
@@ -246,7 +296,10 @@ class Pipeline:
             diff_section=diff_section,
             context=unit.context,
         )
-        return self._caller.call("review", model, prompt, ReviewResult)
+        thinking_role = "review" if model == self._config.models.review else "deep_review"
+        return self._caller.call(
+            "review", model, prompt, ReviewResult, self._config.thinking_level(thinking_role)
+        )
 
     @staticmethod
     def _normalize(finding: ReviewFinding, unit: Unit) -> ReviewFinding:
@@ -291,6 +344,7 @@ class Pipeline:
                 self._config.models.dedup,
                 prompts.render("dedup", finding=record.describe(), candidates=listing),
                 DuplicateCheck,
+                self._config.thinking_level("dedup"),
             )
             target = answer.duplicate_of.strip() if answer else ""
             if target and target in {c.fingerprint for c in candidates}:
@@ -317,7 +371,13 @@ class Pipeline:
             prompt = prompts.render(
                 "verify", finding=record.describe(), context=self._verify_context(record)
             )
-            return self._caller.call("verify", self._config.models.verify, prompt, Verdict)
+            return self._caller.call(
+                "verify",
+                self._config.models.verify,
+                prompt,
+                Verdict,
+                self._config.thinking_level("verify"),
+            )
 
         verdicts = self._map(verify, records)
         confirmed: list[FindingRecord] = []
@@ -339,6 +399,7 @@ class Pipeline:
     def _rate(self, records: list[FindingRecord]) -> None:
         models = self._config.models
         product = self._product.summary()
+        thinking = self._config.thinking_level("rating")
 
         def ask(task: tuple[FindingRecord, str]) -> DegreeAnswer | RiskAnswer | ImpactAnswer | None:
             record, dimension = task
@@ -351,10 +412,14 @@ class Pipeline:
                         finding=finding,
                         catastrophic_examples=self._config.catastrophic_examples,
                     )
-                    return self._caller.call("rate-degree", models.rating, prompt, DegreeAnswer)
+                    return self._caller.call(
+                        "rate-degree", models.rating, prompt, DegreeAnswer, thinking
+                    )
                 case "risk":
                     prompt = prompts.render("risk", product=product, finding=finding)
-                    return self._caller.call("rate-risk", models.rating, prompt, RiskAnswer)
+                    return self._caller.call(
+                        "rate-risk", models.rating, prompt, RiskAnswer, thinking
+                    )
                 case _:
                     prompt = prompts.render(
                         "impact",
@@ -363,7 +428,9 @@ class Pipeline:
                         breadth=self._product.breadth(record.finding.file).describe(),
                         finding=finding,
                     )
-                    return self._caller.call("rate-impact", models.rating, prompt, ImpactAnswer)
+                    return self._caller.call(
+                        "rate-impact", models.rating, prompt, ImpactAnswer, thinking
+                    )
 
         tasks = [(record, dim) for record in records for dim in ("degree", "risk", "impact")]
         answers = self._map(ask, tasks)

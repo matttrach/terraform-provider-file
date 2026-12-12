@@ -238,11 +238,11 @@ def test_repo_root_from_the_working_directory(repo: Path, monkeypatch: pytest.Mo
 def test_model_errors_are_reported(repo: Path) -> None:
     failing: dict[str, Reply] = {"ReviewResult": BackendError("quota exceeded")}
     code, err, _ = run(repo, "--no-gate", "--branch", "main", recorder=Recorder(failing))
-    assert code == 3  # three calls failed: not enough to abort, but nothing was reviewed
+    assert code == 3  # two calls failed: not enough to abort, but nothing was reviewed
     assert "exit 3 (triage unfinished" in err
     text = report(repo)
     assert "| Units no reviewer answered | 1 |" in text
-    assert "## Failed model calls (3)" in text
+    assert "## Failed model calls (2)" in text
     assert "- review (gemini-3.8-flash): quota exceeded" in text
 
 
@@ -256,11 +256,11 @@ def test_repeated_model_errors_abort(repo: Path) -> None:
         "--workers",
         "1",
         "--model",
-        "deep_review=a,b,c,d",
+        "deep_review=a,b,c,d,e,f,g",
         recorder=Recorder(failing),
     )
     assert code == 4
-    assert "error: 5 model calls failed in a row; last: quota exceeded" in err
+    assert "error: 8 model calls failed in a row; last: quota exceeded" in err
 
 
 def test_default_agent_is_agy(repo: Path) -> None:
