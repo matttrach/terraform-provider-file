@@ -20,6 +20,13 @@ conversations.
   tokens (10M) are backstops. After the limit no new call starts, and a report is always written.
   A round only reviews code that the previous round's fixes changed, and a fixed finding that
   reappears stops the run.
+- **Time is shared, not spent in one place.** Review gets at most half of the remaining time in
+  each round, and units not started by then move to the next round, highest risk first. The first
+  gate can't use more than the remaining time. A model that fails 3 calls in a row is disabled for
+  the rest of the run, and 8 failures in a row from any model abort it.
+- **Explicit thinking levels.** Each role sets a thinking level (low for review, dedup, rating and
+  the red check; medium for verify). The first live run showed that default thinking made one
+  review call take over a minute, while low thinking took seconds and found similar defects.
 - **Small calls.** Read-only roles (review, dedup, verify, rating) call Vertex AI directly with an
   enforced JSON schema, one review unit per call. Only the two roles that edit files go through
   `agy`, so they run under agent-guard.
@@ -52,4 +59,6 @@ conversations.
   - "case by case" becomes "needs human review" rather than a named person.
 - The repository now has Python tooling with its own lint and tests (`make lint-python`,
   `make test-python`). CI does not run them yet.
-- Model names change often; the defaults in the tool's config must be kept current.
+- Model names change often; the defaults in the tool's config must be kept current. Preview
+  models with small quotas (for example `gemini-4-hydrogen`) are left out of the defaults; the
+  breaker limits the damage when one is configured and runs out of quota.

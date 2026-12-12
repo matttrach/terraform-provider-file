@@ -192,8 +192,10 @@ clock either.
 
 ## Cost
 
-Token use is reported per role and model in every report. A first round over a large branch is
-roughly 300 Vertex calls and 1-2M tokens; later rounds only review code changed by fixes. To
+Token use is reported per role and model in every report. A report-only run over a large branch
+(244 review units in 227 files, with the default models and thinking levels) took 4 minutes, made
+376 Vertex calls and used 1.4M tokens, almost all of it review input. Later rounds only review code
+changed by fixes. To
 reduce cost, narrow the scope (`--staged`), shrink `high_risk` or clear `deep_review`. Thinking
 tokens are billed as output: raising a role's thinking level is the quickest way to raise cost.
 
