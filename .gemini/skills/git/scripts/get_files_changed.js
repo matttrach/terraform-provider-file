@@ -74,7 +74,7 @@ export async function getFilesChanged({ git = simpleGit({ config: ['core.quotepa
  * Parses command-line arguments for get_files_changed.js.
  * Supports:
  * - [-b base_branch] or [--base base_branch] or [--base=base_branch]
- * - [base_branch] (only for standard branches like main, master, dev, trunk or remote tracking refs)
+ * - [base_branch] (any single positional; an unknown ref fails when the diff runs)
  * @param {Array<string>} [args]
  * @returns {{baseBranch?: string}}
  */
@@ -84,7 +84,7 @@ export function parseFilesChangedArgs(args = []) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (separatorReached) {
-      continue;
+      throw new Error(`Unexpected argument '${a}' after '--': this script takes no paths. Pass the base as -b <ref>.`);
     }
     if (a === '--') {
       separatorReached = true;
@@ -93,6 +93,9 @@ export function parseFilesChangedArgs(args = []) {
     if (a === '-b' || a === '--base') {
       if (i + 1 < args.length) {
         baseBranch = args[++i];
+        if (baseBranch.startsWith('-')) {
+          throw new Error(`Flag '${a}' requires a ref, not '${baseBranch}'.`);
+        }
       } else {
         throw new Error(`Flag '${a}' requires a value.`);
       }
@@ -101,16 +104,16 @@ export function parseFilesChangedArgs(args = []) {
       if (!baseBranch) {
         throw new Error(`Flag '${a.slice(0, a.indexOf('='))}' requires a value.`);
       }
-    } else if (!baseBranch && a && !a.startsWith('-')) {
-      if (
-        PREFERRED_DEFAULT_BRANCHES.includes(a) ||
-        a.startsWith('origin/') ||
-        a.startsWith('upstream/') ||
-        a.startsWith('remotes/') ||
-        a.startsWith('refs/')
-      ) {
-        baseBranch = a;
+      if (baseBranch.startsWith('-')) {
+        throw new Error(`Flag '${a.slice(0, a.indexOf('='))}' requires a ref, not '${baseBranch}'.`);
       }
+    } else if (a.startsWith('-')) {
+      throw new Error(`Unknown option '${a}'.`);
+    } else if (baseBranch) {
+      throw new Error(`Unexpected argument '${a}': the base branch is already '${baseBranch}'.`);
+    } else if (a) {
+      // Any positional is the base; an unknown ref fails later instead of silently using the default.
+      baseBranch = a;
     }
   }
   return { baseBranch };

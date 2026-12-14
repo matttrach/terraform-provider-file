@@ -163,6 +163,8 @@ export function parseBranchChangesArgs(args = []) {
       }
     } else if (!arg.startsWith('-')) {
       files.push(arg);
+    } else {
+      throw new Error(`Unknown option '${arg}'. Put paths that start with '-' after '--'.`);
     }
   }
 

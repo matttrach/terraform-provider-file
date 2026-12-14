@@ -3,19 +3,35 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { URL } from 'node:url';
 import {
   assertPrUrlRepo,
+  describePrLookup,
   getCurrentBranch,
   getCurrentPRNumber,
+  getHeadOwner,
+  looksLikeUrl,
+  getOctokit,
   getRepoDetails,
   isOptionLike,
   isPrUrl,
   parsePrTarget,
   parsePrUrl,
   sys,
+  wrapGraphqlWithFallback,
+  hasPartialData,
+  isGraphqlMutation,
 } from '../scripts/auth.js';
 import { createPR, parseCreateArgs } from '../scripts/create_pr.js';
-import { findPR } from '../scripts/find_pr.js';
+import {
+  FIND_PR_FALLBACK_MAX_PAGES,
+  findPR,
+  formatPR,
+  listPRFiles,
+  parseFindArgs,
+  runCli,
+  summarizePR,
+} from '../scripts/find_pr.js';
 import {
   hideResolvedCopilotReviews,
   isCopilotReview,
@@ -40,6 +56,16 @@ import {
   runCli as runUpdateCli,
   updatePR,
 } from '../scripts/update_pr.js';
+
+/**
+ * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
+ * repeated mocks of one method in creation order, so stacking them would leave an earlier
+ * mock installed after the test ends and leak it into later tests.
+ */
+function mockMethod(t, obj, name, ...rest) {
+  obj[name]?.mock?.restore();
+  return t.mock.method(obj, name, ...rest);
+}
 
 test('github-pr skill - getRepoDetails unit tests', async (t) => {
   await t.test('resolves owner and repo from GH_REPO env variable', async () => {
@@ -82,7 +108,7 @@ test('github-pr skill - getRepoDetails unit tests', async (t) => {
 
 test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   await t.test('resolves PR number by matching branch in open pulls', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/skill-update\n' };
       }
@@ -117,7 +143,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('uses provided repoDetails parameter directly', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/skill-update\n' };
       }
@@ -144,8 +170,292 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     assert.strictEqual(capturedParams.repo, 'explicit-repo');
   });
 
+  // Remote URLs answer 'git remote get-url [--push] <name>'; pushUrls (like remote.<name>.pushurl)
+  // apply only with --push, which falls back to the fetch URL as git does.
+  const mockRemotes =
+    (config, urls, pushUrls = {}) =>
+    async (cmd, args) => {
+      if (cmd === 'git' && args[0] === 'config') {
+        if (config[args[2]] === undefined) {
+          throw new Error('unset');
+        }
+        return { stdout: `${config[args[2]]}\n` };
+      }
+      if (cmd === 'git' && args[0] === 'remote' && args[1] === 'get-url') {
+        const name = args.at(-1);
+        const url = (args.includes('--push') && pushUrls[name]) || urls[name];
+        if (!url) {
+          throw new Error(`No such remote '${name}'`);
+        }
+        return { stdout: `${url}\n` };
+      }
+      return { stdout: '' };
+    };
+
+  await t.test('getHeadOwner prefers the branch pushRemote, then remote.pushDefault, then origin', async () => {
+    const urls = {
+      origin: 'git@github.com:me/repo.git',
+      upstream: 'https://github.com/org/repo.git',
+      fork: 'git@github.com:alt-me/repo.git',
+      shared: 'https://github.com/team/repo',
+    };
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.pushRemote': 'fork', 'remote.pushDefault': 'shared' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'alt-me');
+    assert.strictEqual(await getHeadOwner(), 'team', 'no branch skips the per-branch lookup');
+
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'upstream' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'me', 'the tracking remote is ignored in favor of origin');
+
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'missing' }, { upstream: urls.upstream }));
+    assert.strictEqual(await getHeadOwner('feat'), 'org', 'falls back past missing remotes to upstream');
+
+    // `git push -u upstream feat` records the same-named branch as the merge ref
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'upstream', 'branch.feat.merge': 'refs/heads/feat' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'org', 'a branch pushed with -u is matched where it was pushed');
+    // switch-branch.js tracks upstream/feat, but push.js only ever pushes to the fork origin
+    assert.strictEqual(
+      await getHeadOwner('feat', { targetOwner: 'org' }),
+      'me',
+      'a fork origin wins over a same-named branch of the target repository',
+    );
+    assert.strictEqual(
+      await getHeadOwner('feat', { targetOwner: 'someone-else' }),
+      'org',
+      'a same-named branch of a non-target remote is still where it was pushed',
+    );
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'upstream', 'branch.feat.merge': 'refs/heads/main' }, urls),
+    );
+    assert.strictEqual(
+      await getHeadOwner('feat'),
+      'me',
+      'a branch created from upstream/main is still pushed to origin',
+    );
+
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({}, {}));
+    assert.strictEqual(await getHeadOwner('feat'), '');
+  });
+
+  await t.test('getHeadOwner uses the push URL when the remote has one', async () => {
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({}, { origin: 'https://github.com/org/repo.git' }, { origin: 'git@github.com:me/repo.git' }),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'me');
+  });
+
+  await t.test('getHeadOwner parses a push setting that holds a URL instead of a remote name', async () => {
+    const urls = { origin: 'git@github.com:me/repo.git' };
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.pushRemote': 'git@github.com:pushme/repo.git' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'pushme');
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'https://github.com/team/repo' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'team');
+    // A trailing slash is still a valid URL
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'remote.pushDefault': 'https://github.com/team/repo/' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'team');
+  });
+
+  await t.test('getHeadOwner looks up a remote whose name contains a slash instead of parsing it', async () => {
+    const urls = { origin: 'git@github.com:me/repo.git', 'team/fork': 'git@github.com:alt/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.pushRemote': 'team/fork' }, urls));
+    assert.strictEqual(await getHeadOwner('feat'), 'alt');
+    // A remote URL with a trailing slash parses too
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.pushRemote': 'fork' }, { ...urls, fork: 'https://github.com/slashy/repo.git/' }),
+    );
+    assert.strictEqual(await getHeadOwner('feat'), 'slashy');
+  });
+
+  await t.test('looksLikeUrl tells URLs apart from remote names', () => {
+    for (const url of [
+      'https://github.com/o/r',
+      'ssh://git@github.com/o/r.git',
+      'git@github.com:o/r.git',
+      'github.com:o/r',
+      '/srv/git/r.git',
+      './r.git',
+    ]) {
+      assert.strictEqual(looksLikeUrl(url), true, url);
+    }
+    for (const name of ['origin', 'team/fork', 'a/b/c']) {
+      assert.strictEqual(looksLikeUrl(name), false, name);
+    }
+  });
+
+  await t.test('getHeadOwner uses a fork tracking remote only when origin is the target repository', async () => {
+    const urls = {
+      origin: 'https://github.com/org/repo.git',
+      myfork: 'git@github.com:me/repo.git',
+      upstream: 'https://github.com/org/repo.git',
+    };
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'myfork' }, urls));
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'org' }), 'me', 'gh-fork style setup');
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'ORG' }), 'me', 'owner comparison ignores case');
+    assert.strictEqual(await getHeadOwner('feat'), 'org', 'without a target owner the tracking remote is ignored');
+
+    mockMethod(t, sys, 'execFileAsync', mockRemotes({ 'branch.feat.remote': 'upstream' }, urls));
+    assert.strictEqual(
+      await getHeadOwner('feat', { targetOwner: 'org' }),
+      'org',
+      'tracking the base repo changes nothing',
+    );
+
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'myfork' }, { ...urls, origin: 'git@github.com:you/repo.git' }),
+    );
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'org' }), 'you', 'a fork origin still wins');
+
+    mockMethod(
+      t,
+      sys,
+      'execFileAsync',
+      mockRemotes({ 'branch.feat.remote': 'myfork', 'branch.feat.pushRemote': 'upstream' }, urls),
+    );
+    assert.strictEqual(await getHeadOwner('feat', { targetOwner: 'org' }), 'org', 'explicit push config wins');
+  });
+
+  await t.test('getCurrentPRNumber finds a PR pushed to a fork tracking remote when origin is upstream', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feat\n' };
+      }
+      return mockRemotes(
+        { 'branch.feat.remote': 'myfork' },
+        { origin: 'https://github.com/org/repo.git', myfork: 'git@github.com:me/repo.git' },
+      )(cmd, args);
+    });
+    let capturedParams = null;
+    const mockOctokit = {
+      paginate: async (endpoint, params) => {
+        capturedParams = params;
+        return [{ number: 31, head: { ref: 'feat', repo: { owner: { login: 'me' } } } }];
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 31);
+    assert.strictEqual(capturedParams.head, 'me:feat');
+  });
+
+  await t.test('getCurrentPRNumber follows a refs/pull/<n>/head tracking ref from gh pr checkout', async () => {
+    const config = { 'branch.pr-branch.remote': 'upstream', 'branch.pr-branch.merge': 'refs/pull/77/head' };
+    const urls = { origin: 'git@github.com:me/repo.git', upstream: 'https://github.com/org/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'pr-branch\n' };
+      }
+      return mockRemotes(config, urls)(cmd, args);
+    });
+    let state = 'open';
+    const requested = [];
+    const mockOctokit = {
+      paginate: async () => [],
+      rest: {
+        pulls: {
+          list: async () => ({ data: [] }),
+          get: async (params) => {
+            requested.push(params);
+            return { data: { number: params.pull_number, state } };
+          },
+        },
+      },
+    };
+    // The local branch name matches no PR head, so only the tracking ref can find it
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 77);
+    assert.deepStrictEqual(requested[0], { owner: 'org', repo: 'repo', pull_number: 77 });
+
+    state = 'closed';
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+
+    // A pull ref of some other repository says nothing about PRs on the target
+    state = 'open';
+    requested.length = 0;
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'other', repo: 'repo' }), null);
+    assert.strictEqual(requested.length, 0);
+
+    // A tracked PR number that does not exist falls through to the branch-name lookup
+    const withGet = (get, pulls = []) => ({
+      paginate: async () => pulls,
+      rest: { pulls: { list: async () => ({ data: pulls }), get } },
+    });
+    const notFound = async () => {
+      throw Object.assign(new Error('Not Found'), { status: 404 });
+    };
+    const named = [{ number: 78, head: { ref: 'pr-branch' } }];
+    assert.strictEqual(await getCurrentPRNumber(withGet(notFound, named), { owner: 'org', repo: 'repo' }), 78);
+    // Any other failure is still reported, not hidden behind the name lookup
+    const serverError = async () => {
+      throw Object.assign(new Error('Server Error'), { status: 502 });
+    };
+    await assert.rejects(
+      getCurrentPRNumber(withGet(serverError, named), { owner: 'org', repo: 'repo' }),
+      /Server Error/,
+    );
+  });
+
+  await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feat\n' };
+      }
+      return mockRemotes(
+        { 'branch.feat.pushRemote': 'fork' },
+        { origin: 'git@github.com:me/repo.git', fork: 'git@github.com:alt-me/repo.git' },
+      )(cmd, args);
+    });
+    let capturedParams = null;
+    const mockOctokit = {
+      rest: {
+        pulls: {
+          list: async (params) => {
+            capturedParams = params;
+            return { data: [{ number: 12, head: { ref: 'feat', repo: { owner: { login: 'alt-me' } } } }] };
+          },
+        },
+      },
+    };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), 12);
+    assert.strictEqual(capturedParams.head, 'alt-me:feat');
+  });
+
+  await t.test('describePrLookup reports a failed lookup instead of throwing', async () => {
+    assert.strictEqual(await describePrLookup(async () => 470), '#470');
+    assert.strictEqual(await describePrLookup(async () => null), 'None detected');
+    assert.strictEqual(
+      await describePrLookup(async () => {
+        throw new Error('Bad credentials');
+      }),
+      'Lookup failed (Bad credentials)',
+    );
+  });
+
   await t.test('getCurrentBranch retrieves branch name from git', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/ci-skills\n' };
       }
@@ -157,7 +467,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('getCurrentPRNumber uses paginate when available', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/paginated-branch\n' };
       }
@@ -189,7 +499,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('constrains match to head owner when fork PR shares branch name', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/shared-branch\n' };
       }
@@ -217,7 +527,7 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
   });
 
   await t.test('paginates pulls.list beyond page 1 when octokit.paginate is unavailable', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/page2-branch\n' };
       }
@@ -248,6 +558,200 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     const num = await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' });
     assert.strictEqual(num, 555);
     assert.deepStrictEqual(queriedPages, [1, 2]);
+  });
+
+  await t.test('filters server-side by head owner:branch when the head owner is known', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      return { stdout: '' };
+    });
+    let capturedParams = null;
+    const mockOctokit = {
+      paginate: async (endpoint, params) => {
+        capturedParams = params;
+        return [{ number: 9, head: { ref: 'feature/x', repo: { owner: { login: 'me' } } } }];
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    const num = await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' });
+    assert.strictEqual(num, 9);
+    assert.strictEqual(capturedParams.head, 'me:feature/x');
+  });
+
+  await t.test('does not guess when several forks share the branch name and the head owner is unknown', async () => {
+    mockMethod(t, console, 'error', () => {});
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/shared\n' };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => [
+        { number: 1, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+        { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'b' } } } },
+      ],
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    const num = await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' });
+    assert.strictEqual(num, null);
+  });
+
+  await t.test('surfaces the API error when the gh fallback also fails', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        throw new Error('gh: not found');
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => {
+        const err = new Error('Bad credentials');
+        err.status = 401;
+        throw err;
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    await assert.rejects(getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), (err) => {
+      // The lookup is named in the message, and the API status and error are kept
+      assert.match(err.message, /^Could not look up the PR for branch '.*': Bad credentials$/);
+      assert.strictEqual(err.status, 401);
+      assert.strictEqual(err.cause.message, 'Bad credentials');
+      return true;
+    });
+  });
+
+  await t.test('does not use the gh fallback when the API reports several matching PRs', async () => {
+    mockMethod(t, console, 'error', () => {});
+    let ghCalled = false;
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/shared\n' };
+      }
+      if (cmd === 'gh') {
+        ghCalled = true;
+        return { stdout: JSON.stringify({ number: 1, state: 'OPEN', headRepositoryOwner: { login: 'a' } }) };
+      }
+      return { stdout: '' };
+    });
+    const twoPrs = [
+      { number: 1, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+      { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+    ];
+    const mockOctokit = { paginate: async () => twoPrs, rest: { pulls: { list: async () => ({ data: [] }) } } };
+    const warnings = [];
+    mockMethod(t, console, 'error', (msg) => warnings.push(msg));
+    // Unknown head owner
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+    assert.match(warnings.at(-1), /Multiple open PRs use branch 'feature\/shared' \(#1, #2\); set a push remote/);
+    // Known head owner with two PRs from the same fork branch (different bases)
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'a' }), null);
+    assert.match(warnings.at(-1), /\(#1, #2\); pass the PR number explicitly\.$/);
+    assert.doesNotMatch(warnings.at(-1), /remote/);
+    assert.strictEqual(ghCalled, false);
+  });
+
+  await t.test('scopes the gh fallback to the requested repository and fork head', async () => {
+    let ghArgs = null;
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        ghArgs = args;
+        return { stdout: JSON.stringify({ number: 42, state: 'OPEN', headRepositoryOwner: { login: 'me' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => {
+        throw Object.assign(new Error('Bad credentials'), { status: 401 });
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    const num = await getCurrentPRNumber(mockOctokit, { owner: 'other', repo: 'project', headOwner: 'me' });
+    assert.strictEqual(num, 42);
+    // gh matches a fork PR by its head label, owner:branch.
+    assert.deepStrictEqual(ghArgs, [
+      'pr',
+      'view',
+      'me:feature/x',
+      '--repo',
+      'other/project',
+      '--json',
+      'number,state,headRepositoryOwner',
+    ]);
+    // A branch in the target repository itself is passed bare.
+    // (The mocked gh PR has a different head owner, so the API error is rethrown.)
+    await assert.rejects(
+      getCurrentPRNumber(mockOctokit, { owner: 'Other', repo: 'project', headOwner: 'other' }),
+      /Bad credentials/,
+    );
+    assert.strictEqual(ghArgs[2], 'feature/x');
+  });
+
+  await t.test('ignores a closed or merged PR from the gh fallback', async () => {
+    let state = 'MERGED';
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: JSON.stringify({ number: 9, state, headRepositoryOwner: { login: 'me' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
+    const details = { owner: 'org', repo: 'repo', headOwner: 'me' };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, details), null);
+    state = 'CLOSED';
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, details), null);
+    state = 'OPEN';
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, details), 9);
+  });
+
+  await t.test('ignores a gh fallback PR from a different head owner', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: JSON.stringify({ number: 7, state: 'OPEN', headRepositoryOwner: { login: 'SomeoneElse' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' }), null);
+    // Owner comparison is case-insensitive
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: JSON.stringify({ number: 8, state: 'OPEN', headRepositoryOwner: { login: 'ME' } }) };
+      }
+      return { stdout: '' };
+    });
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' }), 8);
+  });
+
+  await t.test('returns null without calling gh when there is no current branch', async () => {
+    let ghCalled = false;
+    mockMethod(t, sys, 'execFileAsync', async (cmd) => {
+      if (cmd === 'gh') {
+        ghCalled = true;
+        return { stdout: JSON.stringify({ number: 5 }) };
+      }
+      return { stdout: '\n' };
+    });
+    const mockOctokit = { paginate: async () => [], rest: { pulls: { list: async () => ({ data: [] }) } } };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo' }), null);
+    assert.strictEqual(ghCalled, false);
   });
 });
 
@@ -821,7 +1325,7 @@ test('github-pr skill - findPR unit tests', async (t) => {
   });
 
   await t.test('resolves current branch PR when target is "current" or "HEAD"', async () => {
-    t.mock.method(sys, 'execFileAsync', async (cmd, args) => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
       if (cmd === 'git' && args.includes('--show-current')) {
         return { stdout: 'feature/skill-update\n' };
       }
@@ -1032,6 +1536,59 @@ test('github-pr skill - findPR unit tests', async (t) => {
     });
 
     assert.strictEqual(pr.number, 200);
+  });
+
+  await t.test('caps the head.ref fallback scan and stops at an open match', async () => {
+    const makeOctokit = (pageFor) => {
+      const served = { pages: 0 };
+      const octokit = {
+        paginate: async (_method, _params, mapFn) => {
+          const out = [];
+          let stop = false;
+          for (let page = 1; page <= 50 && !stop; page++) {
+            served.pages = page;
+            out.push(...mapFn({ data: pageFor(page) }, () => (stop = true)));
+          }
+          return out;
+        },
+        rest: {
+          pulls: {
+            list: async () => ({ data: [] }),
+            get: async (params) => ({ data: { number: params.pull_number } }),
+          },
+        },
+      };
+      return { octokit, served };
+    };
+    const other = (page) => [{ number: page, state: 'closed', head: { ref: 'other' } }];
+    const fullPage = (page) =>
+      Array.from({ length: 100 }, (_, i) => ({ number: page * 100 + i, state: 'closed', head: { ref: 'other' } }));
+    const capped = makeOctokit(fullPage);
+    await assert.rejects(
+      findPR({ octokit: capped.octokit, owner: 'o', repo: 'r', target: 'missing' }),
+      /among the 1000 most recent pull requests in o\/r\. For a branch in a fork, pass '<fork-owner>:missing'/,
+    );
+    assert.strictEqual(capped.served.pages, FIND_PR_FALLBACK_MAX_PAGES);
+    // A short last page means every pull request was read, so the cap is not mentioned
+    const complete = makeOctokit((page) => (page < FIND_PR_FALLBACK_MAX_PAGES ? fullPage(page) : other(page)));
+    await assert.rejects(findPR({ octokit: complete.octokit, owner: 'o', repo: 'r', target: 'missing' }), (err) => {
+      assert.strictEqual(err.message, "No pull request found for branch 'missing' in o/r.");
+      return true;
+    });
+    const early = makeOctokit((page) =>
+      page === 3 ? [{ number: 33, state: 'open', head: { ref: 'b' } }] : other(page),
+    );
+    const pr = await findPR({ octokit: early.octokit, owner: 'o', repo: 'r', target: 'b' });
+    assert.strictEqual(pr.number, 33);
+    assert.strictEqual(early.served.pages, 3);
+    // An explicit owner:branch is not rescanned by head.ref (which would match any fork's
+    // branch of that name) and does not suggest the owner:branch form it already used
+    const forked = makeOctokit(() => [{ number: 5, state: 'open', head: { ref: 'other-owner:b' } }]);
+    await assert.rejects(findPR({ octokit: forked.octokit, owner: 'o', repo: 'r', target: 'me:b' }), (err) => {
+      assert.strictEqual(err.message, "No pull request found for branch 'me:b' in o/r.");
+      return true;
+    });
+    assert.strictEqual(forked.served.pages, 0);
   });
 
   await t.test('resolves PR from GitHub PR URL', async () => {
@@ -2447,7 +3004,7 @@ test('github-pr skill - createPR unit tests', async (t) => {
   });
 
   await t.test('throws when head branch cannot be resolved', async () => {
-    t.mock.method(sys, 'execFileAsync', async () => ({ stdout: '' }));
+    mockMethod(t, sys, 'execFileAsync', async () => ({ stdout: '' }));
     await assert.rejects(
       async () => {
         await createPR({
@@ -2509,6 +3066,35 @@ test('github-pr skill - createPR unit tests', async (t) => {
     });
   });
 
+  await t.test('uses the push remote of the head branch, not the current branch', async () => {
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (args[0] === 'config' && args[2] === 'branch.other.pushRemote') {
+        return { stdout: 'otherfork\n' };
+      }
+      if (args[0] === 'config') {
+        throw new Error('unset');
+      }
+      const urls = { otherfork: 'git@github.com:someone/repo.git', origin: 'git@github.com:me/repo.git' };
+      if (args[0] === 'remote' && urls[args.at(-1)]) {
+        return { stdout: `${urls[args.at(-1)]}\n` };
+      }
+      throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+    });
+    let head = null;
+    const octokit = {
+      rest: {
+        pulls: {
+          create: async (payload) => {
+            head = payload.head;
+            return { data: { number: 1, title: payload.title, html_url: 'u', draft: false, base: {}, head: {} } };
+          },
+        },
+      },
+    };
+    await createPR({ octokit, owner: 'rancher', repo: 'r', title: 'feat: x', head: 'other' });
+    assert.strictEqual(head, 'someone:other');
+  });
+
   await t.test('formats head as headOwner:branch for cross-repository fork PRs', async () => {
     let capturedPayload = null;
     const mockOctokit = {
@@ -2534,6 +3120,37 @@ test('github-pr skill - createPR unit tests', async (t) => {
     assert.strictEqual(capturedPayload.head, 'matttrach:my-feature');
     assert.strictEqual(capturedPayload.base, 'main');
     assert.strictEqual(capturedPayload.draft, false);
+  });
+
+  await t.test('uses a fork tracking remote for the head owner when origin is the base repository', async () => {
+    // gh repo fork layout: origin is the base repository and the branch tracks the fork remote
+    const config = { 'branch.feat.remote': 'myfork' };
+    const urls = { origin: 'https://github.com/rancher/repo.git', myfork: 'git@github.com:me/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args[0] === 'config') {
+        if (config[args[2]] === undefined) {
+          throw new Error('unset');
+        }
+        return { stdout: `${config[args[2]]}\n` };
+      }
+      if (cmd === 'git' && args[0] === 'remote' && args[1] === 'get-url' && urls[args.at(-1)]) {
+        return { stdout: `${urls[args.at(-1)]}\n` };
+      }
+      throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
+    });
+    let head = null;
+    const octokit = {
+      rest: {
+        pulls: {
+          create: async (payload) => {
+            head = payload.head;
+            return { data: { number: 1, title: payload.title, html_url: 'u', draft: false, base: {}, head: {} } };
+          },
+        },
+      },
+    };
+    await createPR({ octokit, owner: 'rancher', repo: 'repo', title: 'feat: x', head: 'feat' });
+    assert.strictEqual(head, 'me:feat');
   });
 
   await t.test('preserves head when already scoped with a colon', async () => {
@@ -3088,6 +3705,25 @@ test('github-pr skill - audit fixes (strict parsing, URL repo checks, GraphQL fa
     await assert.rejects(() => findPR({ octokit, owner: 'o', repo: 'r', target: '--json' }), /Invalid PR target/);
   });
 
+  await t.test('findPR says no single PR was found when several open PRs use the current branch', async (tc) => {
+    mockMethod(tc, console, 'error', () => {});
+    mockMethod(tc, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/shared\n' };
+      }
+      return { stdout: '' };
+    });
+    const twoPrs = [
+      { number: 1, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+      { number: 2, head: { ref: 'feature/shared', repo: { owner: { login: 'a' } } } },
+    ];
+    const octokit = { paginate: async () => twoPrs, rest: { pulls: { list: async () => ({ data: [] }) } } };
+    await assert.rejects(
+      () => findPR({ octokit, owner: 'o', repo: 'r' }),
+      /no single open PR found for the current branch; pass a PR number, URL, or branch\.$/,
+    );
+  });
+
   await t.test('readComments rejects a string PR URL from another repository', async () => {
     const octokit = { rest: {} };
     await assert.rejects(
@@ -3218,4 +3854,473 @@ test('github-pr skill - audit fixes (strict parsing, URL repo checks, GraphQL fa
     assert.strictEqual(res.exitCode, 1);
     assert.match(errors[0], /Unknown option: --titel/);
   });
+});
+
+test('github-pr skill - find_pr / view_pr display', async (t) => {
+  const basePR = {
+    number: 42,
+    title: 'Add widgets',
+    state: 'open',
+    draft: false,
+    merged: false,
+    user: { login: 'alice' },
+    head: { label: 'alice:feature', ref: 'feature', sha: 'abc123' },
+    base: { ref: 'main' },
+    html_url: 'https://github.com/o/r/pull/42',
+    labels: [{ name: 'bug' }, 'docs'],
+    assignees: [{ login: 'bob' }],
+    requested_reviewers: [{ login: 'carol' }],
+    requested_teams: [{ slug: 'core' }],
+    milestone: { title: 'v1' },
+    mergeable: true,
+    mergeable_state: 'clean',
+    commits: 3,
+    changed_files: 2,
+    additions: 10,
+    deletions: 4,
+    comments: 2,
+    review_comments: 3,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-02T00:00:00Z',
+    merged_at: null,
+    body: 'Widget body',
+  };
+
+  await t.test('parseFindArgs handles flags, target, and errors', () => {
+    assert.deepStrictEqual(parseFindArgs([]), { help: false, json: false, files: false });
+    assert.deepStrictEqual(parseFindArgs(['42', '--json', '--files']), {
+      help: false,
+      json: true,
+      files: true,
+      target: '42',
+    });
+    assert.strictEqual(parseFindArgs(['--help']).help, true);
+    assert.throws(() => parseFindArgs(['--comments']), /Unknown option: --comments/);
+    assert.throws(() => parseFindArgs(['1', '2']), /Unexpected argument: 2/);
+  });
+
+  await t.test('summarizePR reports state, labels, and reviewers including teams', () => {
+    const s = summarizePR(basePR);
+    assert.strictEqual(s.state, 'OPEN');
+    assert.deepStrictEqual(s.labels, ['bug', 'docs']);
+    assert.deepStrictEqual(s.assignees, ['bob']);
+    assert.deepStrictEqual(s.requestedReviewers, ['carol', 'team:core']);
+    assert.strictEqual(s.milestone, 'v1');
+    assert.strictEqual(s.comments, 5);
+    assert.strictEqual(s.head, 'alice:feature');
+    // An open draft keeps gh's state OPEN, so a `state === 'OPEN'` check still sees it as open
+    assert.strictEqual(summarizePR({ ...basePR, draft: true }).state, 'OPEN');
+    assert.strictEqual(summarizePR({ ...basePR, draft: true }).isDraft, true);
+    assert.strictEqual(summarizePR(basePR).isDraft, false);
+    assert.match(formatPR({ ...basePR, draft: true }), /State: {5}OPEN \(draft\)/);
+    assert.strictEqual(summarizePR({ ...basePR, state: 'closed', merged: true }).state, 'MERGED');
+    assert.strictEqual(summarizePR({ ...basePR, mergeable: undefined }).mergeable, null);
+  });
+
+  await t.test('formatPR shows the main fields, files, and description', () => {
+    const out = formatPR(basePR, {
+      files: [
+        { filename: 'a.js', status: 'modified', additions: 5, deletions: 1 },
+        { filename: 'c.js', previous_filename: 'b.js', status: 'renamed', additions: 0, deletions: 0 },
+      ],
+    });
+    assert.match(out, /=== Pull Request #42: Add widgets ===/);
+    assert.match(out, /State: {5}OPEN/);
+    assert.match(out, /Branch: {4}feature -> main \(from alice\)\n/);
+    assert.match(out, /Labels: {4}bug, docs/);
+    assert.match(out, /Reviewers: carol, team:core \(requested\)/);
+    assert.match(out, /Mergeable: yes \[clean\]/);
+    assert.match(out, /Changes: {3}3 commit\(s\), 2 file\(s\), \+10 -4/);
+    assert.match(out, /read_comments\.js 42/);
+    assert.match(out, /--- Files \(2\) ---/);
+    assert.match(out, /b\.js -> c\.js/);
+    assert.match(out, /--- Description ---\nWidget body/);
+  });
+
+  await t.test('formatPR handles unknown mergeability, merged PRs, and empty bodies', () => {
+    const pending = formatPR({ ...basePR, mergeable: null, mergeable_state: null, body: '' });
+    assert.match(pending, /Mergeable: unknown/);
+    assert.match(pending, /\(No description provided\)/);
+    const merged = formatPR({ ...basePR, merged: true, merged_at: '2026-01-03T00:00:00Z' });
+    assert.match(merged, /State: {5}MERGED \(2026-01-03T00:00:00Z\)/);
+    assert.doesNotMatch(merged, /Mergeable:/);
+    assert.doesNotMatch(merged, /--- Files/);
+  });
+
+  await t.test('listPRFiles works with and without paginate', async () => {
+    const raw = [
+      { filename: 'a.js', status: 'added', additions: 1, deletions: 0, patch: 'x' },
+      { filename: 'c.js', previous_filename: 'b.js', status: 'renamed', additions: 0, deletions: 0 },
+    ];
+    const expected = [
+      { filename: 'a.js', status: 'added', additions: 1, deletions: 0 },
+      { filename: 'c.js', status: 'renamed', additions: 0, deletions: 0, previous_filename: 'b.js' },
+    ];
+    let paginatedParams;
+    const paginating = {
+      rest: { pulls: { listFiles: () => {} } },
+      paginate: async (_fn, params) => {
+        paginatedParams = params;
+        return raw;
+      },
+    };
+    assert.deepStrictEqual(await listPRFiles({ octokit: paginating, owner: 'o', repo: 'r', pullNumber: 42 }), expected);
+    assert.strictEqual(paginatedParams.pull_number, 42);
+
+    const plain = { rest: { pulls: { listFiles: async () => ({ data: raw }) } } };
+    assert.deepStrictEqual(await listPRFiles({ octokit: plain, owner: 'o', repo: 'r', pullNumber: 42 }), expected);
+  });
+
+  await t.test('runCli prints JSON with files and returns exit code 0', async () => {
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async ({ pull_number: n }) => ({ data: { ...basePR, number: n } }),
+          listFiles: async () => ({ data: [{ filename: 'a.js', status: 'added', additions: 1, deletions: 0 }] }),
+        },
+      },
+    };
+    const logs = [];
+    const { exitCode } = await runCli(['42', '--json', '--files'], {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => octokit,
+      log: (m) => logs.push(m),
+      error: (m) => logs.push(m),
+    });
+    assert.strictEqual(exitCode, 0);
+    const parsed = JSON.parse(logs[0]);
+    assert.strictEqual(parsed.number, 42);
+    assert.strictEqual(parsed.state, 'OPEN');
+    assert.strictEqual(parsed.files.length, 1);
+  });
+
+  await t.test('runCli returns exit code 1 on bad arguments and API errors', async () => {
+    const errors = [];
+    const deps = {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => ({
+        rest: {
+          pulls: {
+            get: async () => {
+              throw new Error('Not Found');
+            },
+          },
+        },
+      }),
+      log: () => {},
+      error: (m) => errors.push(m),
+    };
+    assert.strictEqual((await runCli(['--bogus'], deps)).exitCode, 1);
+    assert.match(errors[0], /Unknown option: --bogus/);
+    assert.strictEqual((await runCli(['7'], deps)).exitCode, 1);
+    assert.match(errors[1], /Not Found/);
+  });
+
+  await t.test('runCli prints help through the injected log', async () => {
+    const logged = [];
+    const { exitCode } = await runCli(['--help'], {
+      getRepoDetails: async () => assert.fail('help must not detect the repository'),
+      getOctokit: async () => assert.fail('help must not create a client'),
+      log: (m) => logged.push(m),
+      error: (m) => assert.fail(m),
+    });
+    assert.strictEqual(exitCode, 0);
+    assert.strictEqual(logged.length, 1);
+    assert.match(logged[0], /^Usage: find_pr\.js /);
+  });
+
+  await t.test('view_pr.js is an alias for find_pr.js', async () => {
+    const viewPr = await import('../scripts/view_pr.js');
+    assert.strictEqual(viewPr.runCli, runCli);
+  });
+
+  await t.test('parseFindArgs accepts -R/--repo and validates it', async () => {
+    const { parseRepoOption } = await import('../scripts/find_pr.js');
+    assert.deepStrictEqual(parseFindArgs(['2725', '-R', 'rancher/terraform-provider-rancher2', '--json']), {
+      help: false,
+      json: true,
+      files: false,
+      repo: 'rancher/terraform-provider-rancher2',
+      target: '2725',
+    });
+    assert.strictEqual(parseFindArgs(['--repo=o/r']).repo, 'o/r');
+    assert.throws(() => parseFindArgs(['-R']), /Missing value for -R/);
+    assert.throws(() => parseFindArgs(['-R', '--json']), /Missing value for -R/);
+    assert.throws(() => parseFindArgs(['--repo=']), /Missing value for --repo/);
+    assert.throws(() => parseFindArgs(['-R', 'nope']), /Invalid --repo 'nope'/);
+    assert.deepStrictEqual(parseRepoOption('o/r.git'), { owner: 'o', repo: 'r' });
+  });
+
+  await t.test('resolveFindRepo prefers --repo, then a PR URL, then detection', async () => {
+    const { resolveFindRepo } = await import('../scripts/find_pr.js');
+    const detect = async () => ({ owner: 'detected', repo: 'repo' });
+    assert.deepStrictEqual(await resolveFindRepo({ repo: 'a/b', target: '1' }, detect), { owner: 'a', repo: 'b' });
+    assert.deepStrictEqual(await resolveFindRepo({ target: 'https://github.com/x/y/pull/9' }, detect), {
+      owner: 'x',
+      repo: 'y',
+    });
+    assert.deepStrictEqual(await resolveFindRepo({ target: '9' }, detect), { owner: 'detected', repo: 'repo' });
+    await assert.rejects(
+      resolveFindRepo({ repo: 'a/b', target: 'https://github.com/x/y/pull/9' }, detect),
+      /--repo a\/b conflicts with the PR URL's repository x\/y/,
+    );
+    assert.deepStrictEqual(await resolveFindRepo({ repo: 'X/Y', target: 'https://github.com/x/y/pull/9' }, detect), {
+      owner: 'X',
+      repo: 'Y',
+    });
+  });
+
+  await t.test('summarizePR and formatPR include merge details for merged PRs only', () => {
+    const merged = {
+      ...basePR,
+      state: 'closed',
+      merged: true,
+      merged_at: '2026-01-03T00:00:00Z',
+      merged_by: { login: 'dave' },
+      merge_commit_sha: 'deadbeef',
+    };
+    const s = summarizePR(merged);
+    assert.strictEqual(s.mergedBy, 'dave');
+    assert.strictEqual(s.mergeCommitSha, 'deadbeef');
+    assert.match(formatPR(merged), /Merged: {4}by dave, merge commit deadbeef/);
+    const open = summarizePR({ ...basePR, merge_commit_sha: 'test-merge-sha' });
+    assert.strictEqual(open.mergeCommitSha, null, 'open PRs expose a test merge commit, not a real one');
+    assert.strictEqual(open.mergedBy, null);
+    assert.doesNotMatch(formatPR(basePR), /Merged:/);
+  });
+
+  await t.test('formatPR shows the plain head branch and names a fork owner only for forks', () => {
+    const sameRepo = {
+      ...basePR,
+      head: { label: 'o:feature', ref: 'feature' },
+      base: { ref: 'main', label: 'o:main' },
+    };
+    assert.match(formatPR(sameRepo), /Branch: {4}feature -> main\n/);
+    const viaRepoOwner = { ...basePR, base: { ref: 'main', repo: { owner: { login: 'ALICE' } } } };
+    assert.match(formatPR(viaRepoOwner), /Branch: {4}feature -> main\n/);
+    assert.match(formatPR(basePR), /Branch: {4}feature -> main \(from alice\)/);
+  });
+
+  await t.test('runCli rejects -R without an explicit PR target', async () => {
+    const errors = [];
+    const deps = {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => {
+        throw new Error('should not reach the API');
+      },
+      log: () => {},
+      error: (m) => errors.push(m),
+    };
+    for (const args of [
+      ['-R', 'x/y'],
+      ['--repo=x/y', 'current'],
+      ['HEAD', '-R', 'x/y'],
+    ]) {
+      assert.strictEqual((await runCli(args, deps)).exitCode, 1, args.join(' '));
+    }
+    assert.strictEqual(errors.length, 3);
+    for (const e of errors) {
+      assert.match(e, /Pass a PR number, URL, or branch with -R/);
+    }
+  });
+
+  await t.test('runCli uses --repo and the repository of a PR URL without workspace detection', async () => {
+    const seen = [];
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async ({ owner, repo, pull_number: n }) => {
+            seen.push(`${owner}/${repo}#${n}`);
+            return { data: { ...basePR, number: n } };
+          },
+        },
+      },
+    };
+    const deps = {
+      getRepoDetails: async () => {
+        throw new Error('should not detect the repository');
+      },
+      getOctokit: async () => octokit,
+      log: () => {},
+      error: (m) => seen.push(m),
+    };
+    assert.strictEqual((await runCli(['2725', '-R', 'rancher/terraform-provider-rancher2'], deps)).exitCode, 0);
+    assert.strictEqual((await runCli(['https://github.com/x/y/pull/9', '--json'], deps)).exitCode, 0);
+    assert.deepStrictEqual(seen, ['rancher/terraform-provider-rancher2#2725', 'x/y#9']);
+  });
+});
+
+test('github-pr skill - getOctokit GraphQL token fallback', async (t) => {
+  const runWithFakeGitHub = async (fn) => {
+    const seen = [];
+    const originalFetch = globalThis.fetch;
+    const originalExec = sys.execFileAsync;
+    const originalEnv = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
+    sys.execFileAsync = async () => ({ stdout: 'good-gh-token\n' });
+    globalThis.fetch = async (url, init) => {
+      const auth = new globalThis.Headers(init.headers).get('authorization');
+      seen.push(auth);
+      const body =
+        auth === 'token good-gh-token'
+          ? { data: { viewer: { login: 'me' } } }
+          : { data: null, errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible by integration' }] };
+      return new globalThis.Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    process.env.GITHUB_TOKEN = 'bad-env-token';
+    delete process.env.GH_TOKEN;
+    try {
+      await fn(await getOctokit());
+    } finally {
+      globalThis.fetch = originalFetch;
+      sys.execFileAsync = originalExec;
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+    return seen;
+  };
+
+  await t.test('retries GraphQL payload auth errors with the gh token', async () => {
+    const seen = await runWithFakeGitHub(async (octokit) => {
+      assert.deepStrictEqual(await octokit.graphql('query { viewer { login } }'), { viewer: { login: 'me' } });
+    });
+    assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+  });
+
+  await t.test('keeps the fallback on clients derived with graphql.defaults()', async () => {
+    const seen = await runWithFakeGitHub(async (octokit) => {
+      const derived = octokit.graphql.defaults({ headers: { 'x-test': '1' } });
+      assert.deepStrictEqual(await derived('query { viewer { login } }'), { viewer: { login: 'me' } });
+    });
+    assert.deepStrictEqual(seen, ['token bad-env-token', 'token good-gh-token']);
+  });
+
+  await t.test('wrapGraphqlWithFallback does not retry when shouldRetry declines', async () => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      throw new Error('boom');
+    };
+    fn.defaults = () => fn;
+    const wrapped = wrapGraphqlWithFallback(fn, () => false);
+    await assert.rejects(() => wrapped.defaults({})('q'), /boom/);
+    assert.strictEqual(calls, 1);
+  });
+});
+
+test('every script entrypoint runs through async main().catch', async () => {
+  // system.md: wrap script execution in an async main() so failures set exitCode 1 the same way everywhere.
+  const dir = new URL('../scripts/', import.meta.url);
+  const checked = [];
+  for (const name of (await fs.readdir(dir)).filter((n) => n.endsWith('.js') && n !== 'is-main-module.js')) {
+    const src = await fs.readFile(new URL(name, dir), 'utf8');
+    if (!src.includes('isMainModule(import.meta.url)')) {
+      continue;
+    }
+    checked.push(name);
+    assert.match(src, /async function main\(/, `${name} defines async main()`);
+    assert.match(src, /isMainModule\(import\.meta\.url\)\) \{\s*main\(\)\.catch\(/, `${name} calls main().catch()`);
+  }
+  assert.ok(checked.includes('find_pr.js') && checked.includes('view_pr.js'), checked.join(', '));
+});
+
+test('earlier tests leave no mocks installed', () => {
+  assert.strictEqual(sys.execFileAsync.mock, undefined, 'sys.execFileAsync is still mocked');
+  assert.strictEqual(console.error.mock, undefined, 'console.error is still mocked');
+});
+
+test('wrapGraphqlWithFallback does not retry a mutation response that carries partial data', async () => {
+  const forbidden = (data) =>
+    Object.assign(new Error('Resource not accessible'), { errors: [{ type: 'FORBIDDEN' }], data });
+  const run = async (error, query = 'mutation { x }') => {
+    let calls = 0;
+    const fn = async () => {
+      calls++;
+      if (calls === 1) {
+        throw error;
+      }
+      return { ok: true };
+    };
+    const wrapped = wrapGraphqlWithFallback(fn, () => true);
+    const outcome = await wrapped(query).then(
+      (value) => ({ value }),
+      (err) => ({ err }),
+    );
+    return { calls, ...outcome };
+  };
+  // Part of the mutation went through: running it again could apply it twice
+  const partial = await run(forbidden({ addComment: { id: 'C1' }, other: null }));
+  assert.strictEqual(partial.calls, 1);
+  assert.match(partial.err.message, /Resource not accessible/);
+  // Nothing resolved: retrying with the other token is safe
+  for (const data of [undefined, null, { addComment: null }]) {
+    const retried = await run(forbidden(data));
+    assert.strictEqual(retried.calls, 2);
+    assert.deepStrictEqual(retried.value, { ok: true });
+  }
+  assert.strictEqual(hasPartialData({ data: { a: null, b: { id: 1 } } }), true);
+  assert.strictEqual(hasPartialData({ data: { a: null } }), false);
+  assert.strictEqual(hasPartialData({ data: 'text' }), false);
+  assert.strictEqual(hasPartialData(undefined), false);
+  // A read-only query with partial data is retried: the other token may read the failed fields
+  for (const query of ['query { viewer { login } }', { query: '{ repository { id } }' }]) {
+    const readOnly = await run(forbidden({ viewer: { login: 'me' }, other: null }), query);
+    assert.strictEqual(readOnly.calls, 2);
+    assert.deepStrictEqual(readOnly.value, { ok: true });
+  }
+  // A mutation passed as request options, or a request whose document is unknown, is not retried
+  for (const query of [{ query: 'mutation { addComment { id } }' }, undefined, {}]) {
+    const unknown = await run(forbidden({ addComment: { id: 'C1' } }), query);
+    assert.strictEqual(unknown.calls, 1);
+  }
+  // A nested field error nulls the payload, but the mutation itself ran
+  const nested = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment', 'comment', 'body'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(nested)).calls, 1);
+  // A top-level field error means the mutation did not run, so it is still retried
+  const topLevel = Object.assign(new Error('Resource not accessible'), {
+    errors: [{ type: 'FORBIDDEN', path: ['addComment'] }],
+    data: { addComment: null },
+  });
+  assert.strictEqual((await run(topLevel)).calls, 2);
+  // A read-only query with a nested error is still retried
+  assert.strictEqual((await run(nested, 'query { viewer { login } }')).calls, 2);
+  assert.strictEqual(isGraphqlMutation('query { a }'), false);
+  assert.strictEqual(isGraphqlMutation('mutation M { a }'), true);
+  assert.strictEqual(isGraphqlMutation({ query: '{ a }' }), false);
+  assert.strictEqual(isGraphqlMutation(undefined), true);
+});
+
+test('github-pr - the retry helpers in the three auth.js copies stay identical', async () => {
+  // Skills are self-contained, so github-pr, github-ci, and github-issues each carry auth.js.
+  // A fix to the GraphQL retry guard must reach every copy.
+  const skillsDir = path.resolve(import.meta.dirname, '../..');
+  const sources = await Promise.all(
+    ['github-pr', 'github-ci', 'github-issues'].map((skill) =>
+      fs.readFile(path.join(skillsDir, skill, 'scripts', 'auth.js'), 'utf8'),
+    ),
+  );
+  for (const name of [
+    'getAuthToken',
+    'hasPartialData',
+    'mutationMayHaveApplied',
+    'isGraphqlMutation',
+    'wrapGraphqlWithFallback',
+  ]) {
+    const bodies = sources.map(
+      (source) => source.match(new RegExp(`\\n(?:export )?(?:async )?function ${name}\\([\\s\\S]*?\\n}\\n`))?.[0],
+    );
+    assert.ok(bodies[0], `${name} not found in github-pr/scripts/auth.js`);
+    assert.strictEqual(bodies[1], bodies[0], `github-ci/scripts/auth.js ${name} differs from github-pr's`);
+    assert.strictEqual(bodies[2], bodies[0], `github-issues/scripts/auth.js ${name} differs from github-pr's`);
+  }
 });

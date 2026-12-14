@@ -13,6 +13,10 @@ import { isMainModule } from './is-main-module.js';
  */
 export async function getCommitFiles({ git = simpleGit(), commit = 'HEAD' } = {}) {
   const target = (commit || 'HEAD').trim();
+  if (target.startsWith('-')) {
+    // git would read it as an option (e.g. --output=<file> writes a file)
+    throw new Error(`Invalid commit '${target}': a commit or ref cannot start with '-'.`);
+  }
   const rawOutput = await git.raw([
     '-c',
     'core.quotepath=false',
@@ -52,6 +56,48 @@ Examples:
 `);
 }
 
+/**
+ * Parses get_commit_files.js CLI arguments. The commit is given once, either as a positional
+ * argument or with -c/--commit.
+ * @param {Array<string>} args
+ * @returns {{commit: string, json: boolean}}
+ */
+export function parseCommitFilesArgs(args = []) {
+  let commit = 'HEAD';
+  let json = false;
+  let commitSet = false;
+
+  const setCommit = (value, flag) => {
+    if (!value) {
+      throw new Error(`Option '${flag}' requires a value.`);
+    }
+    if (commitSet) {
+      throw new Error(`Unexpected argument '${value}': the commit is already '${commit}'.`);
+    }
+    if (value.startsWith('-')) {
+      throw new Error(`Invalid commit '${value}' for '${flag}': a commit or ref cannot start with '-'.`);
+    }
+    commit = value;
+    commitSet = true;
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--json') {
+      json = true;
+    } else if (a === '-c' || a === '--commit') {
+      setCommit(args[++i], a);
+    } else if (a.startsWith('-c=') || a.startsWith('--commit=')) {
+      setCommit(a.slice(a.indexOf('=') + 1), a.slice(0, a.indexOf('=')));
+    } else if (!a.startsWith('-')) {
+      setCommit(a, 'commit');
+    } else {
+      throw new Error(`Unknown option '${a}'. Run with --help for usage.`);
+    }
+  }
+  return { commit, json };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('-h') || args.includes('--help')) {
@@ -59,22 +105,13 @@ async function main() {
     process.exit(0);
   }
 
-  let commit = 'HEAD';
-  let json = false;
-
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === '--json') {
-      json = true;
-    } else if (a === '-c' || a === '--commit') {
-      if (i + 1 < args.length) {
-        commit = args[++i];
-      }
-    } else if (a.startsWith('-c=') || a.startsWith('--commit=')) {
-      commit = a.slice(a.indexOf('=') + 1);
-    } else if (!a.startsWith('-')) {
-      commit = a;
-    }
+  let commit;
+  let json;
+  try {
+    ({ commit, json } = parseCommitFilesArgs(args));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
   }
 
   try {

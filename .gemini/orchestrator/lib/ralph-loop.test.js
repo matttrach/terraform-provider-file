@@ -1,8 +1,12 @@
 import assert from 'node:assert';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
+
+import { autoCommitBlockReason } from '../orchestrator.js';
 
 import {
   buildImplementationPrompt,
@@ -12,11 +16,18 @@ import {
   buildTallyPrompt,
   calculateScaledTurns,
   captureGitState,
+  describeInnerLoopFailure,
   detectGitStateChange,
   extractCompletedSuggestionIds,
+  DECLINE_REASON_PLACEHOLDER,
+  extractDeclinedSuggestions,
   formatValidationCommands,
   formatValidationSpillover,
   GIT_EMPTY_TREE_HASH,
+  hasCodeChange,
+  hashUntrackedFiles,
+  mergeDeclined,
+  nestedRepoHead,
   parseIndividualSuggestions,
   parseSuggestionCounts,
   runImplementationRalphLoop,
@@ -24,6 +35,17 @@ import {
   runReviewRalphLoop,
   tallySuggestionsWithFlashLite,
 } from './ralph-loop.js';
+
+/**
+ * Returns a captureState mock whose diff hash changes on every call, so each implementer
+ * attempt looks like it modified the repository (claimed suggestions need a real change).
+ * @param {object} base - Captured state fields
+ * @returns {Function}
+ */
+function changingCapture(base) {
+  let calls = 0;
+  return async () => ({ ...base, diffHash: `${base.diffHash}-${calls++}` });
+}
 
 test('detectGitStateChange state comparison logic', async (t) => {
   await t.test('detects when diff hash changes', () => {
@@ -131,6 +153,91 @@ test('buildReviewPrompt formatting and feedback injection', async (t) => {
   });
 });
 
+test('captureGitState untracked files', async (t) => {
+  await t.test('an edit to an already-untracked file changes the state', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ralph-untracked-')));
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+    try {
+      git('init', '-q', '-b', 'feature');
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.com');
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 't\n');
+      await fs.writeFile(path.join(dir, '.gitignore'), 'ignored.txt\n');
+      git('add', '.');
+      git('commit', '-q', '--no-gpg-sign', '-m', 'init');
+      await fs.writeFile(path.join(dir, 'new.txt'), 'first\n');
+      const opts = { repoRoot: dir, planPath: path.join(dir, 'no-plan.md'), stageBeforeIteration: false };
+
+      const first = await captureGitState(opts);
+      const same = await captureGitState(opts);
+      assert.strictEqual(detectGitStateChange(first, same).hasChanged, false);
+
+      await fs.writeFile(path.join(dir, 'new.txt'), 'second\n');
+      const edited = await captureGitState(opts);
+      assert.strictEqual(edited.status, first.status, 'the status line alone cannot see the edit');
+      const change = detectGitStateChange(first, edited);
+      assert.strictEqual(change.hasChanged, true);
+      assert.strictEqual(change.diffChanged, true);
+
+      // Ignored files are not part of the state.
+      await fs.writeFile(path.join(dir, 'ignored.txt'), 'x\n');
+      assert.strictEqual(detectGitStateChange(edited, await captureGitState(opts)).hasChanged, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('hashUntrackedFiles changes when a nested repository gets a new commit', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ralph-nested-')));
+    const nested = path.join(dir, 'vendored');
+    const run = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+    const commit = (msg) =>
+      run(
+        nested,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        'commit',
+        '-q',
+        '--allow-empty',
+        '--no-gpg-sign',
+        '-m',
+        msg,
+      );
+    const runner = promisify(execFile);
+    try {
+      run(dir, 'init', '-q', '-b', 'feature');
+      await fs.mkdir(nested);
+      run(nested, 'init', '-q');
+      const empty = await hashUntrackedFiles(runner, dir);
+      commit('one');
+      const one = await hashUntrackedFiles(runner, dir);
+      assert.notStrictEqual(one, empty);
+      assert.strictEqual(await hashUntrackedFiles(runner, dir), one);
+      commit('two');
+      assert.notStrictEqual(await hashUntrackedFiles(runner, dir), one);
+      assert.strictEqual(await nestedRepoHead(runner, nested), run(nested, 'rev-parse', 'HEAD').trim());
+      assert.strictEqual(await nestedRepoHead(runner, dir + '-missing'), null);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test(
+    'hashUntrackedFiles returns an empty digest without untracked files and surfaces git errors',
+    async () => {
+      assert.strictEqual(await hashUntrackedFiles(async () => ({ stdout: '' }), process.cwd()), '');
+      await assert.rejects(
+        hashUntrackedFiles(async () => {
+          throw new Error('boom');
+        }, process.cwd()),
+        /Failed to list untracked files: boom/,
+      );
+    },
+  );
+});
+
 test('captureGitState mock execution', async (t) => {
   await t.test('captures status, diff, hash, and files using custom exec function', async () => {
     const executedCommands = [];
@@ -200,6 +307,36 @@ test('captureGitState mock execution', async (t) => {
     assert.ok(executedCommands.some((c) => c.includes('--cached')));
   });
 
+  await t.test('runs git diff with LC_ALL=C so unborn-HEAD detection sees English messages', async () => {
+    const diffLocales = [];
+    const mockExec = async (cmd, args, opts) => {
+      const fullCmd = `${cmd} ${args.join(' ')}`;
+      if (fullCmd.includes('status --porcelain')) {
+        return { stdout: 'A  newfile.go\n' };
+      }
+      if (args.includes('diff')) {
+        diffLocales.push(opts?.env?.LC_ALL);
+        if (fullCmd.includes('HEAD')) {
+          throw new Error('fatal: ambiguous argument "HEAD": unknown revision or path not in the working tree.');
+        }
+        return { stdout: fullCmd.includes('--name-only') ? 'newfile.go\n' : 'diff --git a/newfile.go b/newfile.go\n' };
+      }
+      return { stdout: '' };
+    };
+
+    await captureGitState({
+      repoRoot: process.cwd(),
+      planPath: '/nonexistent/plan.md',
+      stageBeforeIteration: false,
+      execFn: mockExec,
+    });
+
+    assert.ok(diffLocales.length >= 2, `expected the HEAD diff and its fallback, got ${diffLocales.length}`);
+    for (const locale of diffLocales) {
+      assert.strictEqual(locale, 'C');
+    }
+  });
+
   await t.test('falls back to empty tree diff with --cached when HEAD is unborn and simple diff fails', async () => {
     const executedCommands = [];
     const mockExec = async (cmd, args) => {
@@ -264,6 +401,8 @@ test('captureGitState mock execution', async (t) => {
     );
     assert.ok(executedCommands.some((c) => c.includes('status --porcelain') && c.includes('-- staged-file.go')));
     assert.ok(state.diff.includes('+staged change'));
+    // A staged-only snapshot does not hash untracked files, which are not part of the index
+    assert.ok(executedCommands.every((c) => !c.includes('--others')));
   });
 
   await t.test('omits content of files exceeding size limit to protect context window', async () => {
@@ -501,9 +640,11 @@ test('captureGitState mock execution', async (t) => {
     }, /stage script execution failed/);
   });
 
-  await t.test('throws an error when all git diff strategies fail', async () => {
+  await t.test('fails loudly on a non-unborn diff error instead of falling back', async () => {
+    const calls = [];
     const mockExec = async (cmd, args) => {
       const fullCmd = `${cmd} ${args.join(' ')}`;
+      calls.push(fullCmd);
       if (fullCmd.includes('status --porcelain')) {
         return { stdout: 'M file.go\n' };
       }
@@ -519,7 +660,45 @@ test('captureGitState mock execution', async (t) => {
         stageBeforeIteration: false,
         execFn: mockExec,
       });
+    }, /Failed to capture repository diff \(git diff HEAD\): fatal: repository corrupted/);
+    assert.ok(!calls.some((c) => c.includes(GIT_EMPTY_TREE_HASH)), 'must not fall back to the empty tree');
+  });
+
+  await t.test('throws an error when all git diff strategies fail on an unborn HEAD', async () => {
+    const mockExec = async (cmd, args) => {
+      const fullCmd = `${cmd} ${args.join(' ')}`;
+      if (fullCmd.includes('status --porcelain')) {
+        return { stdout: 'M file.go\n' };
+      }
+      if (fullCmd.includes('diff') && fullCmd.includes('HEAD')) {
+        throw new Error("fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.");
+      }
+      if (fullCmd.includes('diff')) {
+        throw new Error('fatal: repository corrupted');
+      }
+      return { stdout: '' };
+    };
+
+    await assert.rejects(async () => {
+      await captureGitState({
+        repoRoot: process.cwd(),
+        stageBeforeIteration: false,
+        execFn: mockExec,
+      });
     }, /All git diff strategies failed to capture repository diff/);
+  });
+
+  await t.test('surfaces git status failures instead of reporting a clean tree', async () => {
+    const mockExec = async (cmd, args) => {
+      if (args.includes('status')) {
+        throw new Error('fatal: not a git repository');
+      }
+      return { stdout: '' };
+    };
+    await assert.rejects(
+      captureGitState({ repoRoot: process.cwd(), stageBeforeIteration: false, execFn: mockExec }),
+      /Failed to capture git status: fatal: not a git repository/,
+    );
   });
 });
 
@@ -715,8 +894,30 @@ test('runRalphLoop core lifecycle and control flow', async (t) => {
       assert.ok(
         result.reason.toLowerCase().includes('circuit breaker') || result.reason.toLowerCase().includes('no progress'),
       );
+      // Validation passed, so the halt reason must not claim that it failed
+      assert.doesNotMatch(result.reason, /validation failed/);
+      assert.match(result.reason, /implementation was requested, but no repository changes were made/);
     },
   );
+
+  await t.test('names repeatedly declined suggestions when the no-progress breaker trips', async () => {
+    const result = await runRalphLoop({
+      captureState: async () => ({ diff: 'd', status: 'M f.go', diffHash: 'h', plan: 'p', changedFiles: ['f.go'] }),
+      detectChange: () => ({ hasChanged: false }),
+      maxIterations: 3,
+      noProgressLimit: 2,
+      iterationRunner: async () => ({
+        agentOutput: 'Inner Implementation Loop completed: 0/1 suggestions implemented, 1 declined',
+        shouldImplement: true,
+        declined: [{ id: 1, severity: 'medium', text: 'Rename the helper', reason: 'Already named well' }],
+      }),
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(result.completed, false);
+    assert.match(result.reason, /no repository changes were made\. The implementer declined 1 suggestion\(s\)/);
+    assert.match(result.reason, /#1 \[medium\] Rename the helper/);
+  });
 
   await t.test('iterates when agent makes improvements in iteration 1 and converges in iteration 2', async () => {
     let currentIteration = 0;
@@ -1190,6 +1391,18 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
     assert.ok(prompt.includes('undefined function Foo'));
   });
 
+  await t.test('buildReviewerPrompt lists previously declined suggestions with their reasons', () => {
+    assert.ok(!buildReviewerPrompt({}).includes('<declined_suggestions>'));
+    const prompt = buildReviewerPrompt({
+      declinedSuggestions: [{ id: 2, severity: 'medium', text: 'Add a nil check', reason: 'The caller rejects nil.' }],
+    });
+    assert.match(
+      prompt,
+      /<declined_suggestions>\n- \[medium\] Add a nil check\n {2}Declined because: The caller rejects nil\.\n<\/declined_suggestions>/,
+    );
+    assert.match(prompt, /explain why the reason is wrong/);
+  });
+
   await t.test('buildTallyPrompt requests strict JSON with critical, medium, minor counts', () => {
     const prompt = buildTallyPrompt('1. [critical] Fix A\n2. [medium] Fix B');
     assert.ok(prompt.includes('"critical": <integer>'));
@@ -1490,6 +1703,126 @@ test('multi-agent prompts and suggestion parsing', async (t) => {
 });
 
 test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
+  await t.test('lists a suggestion declined in two iterations once', async () => {
+    const reviewerPrompts = [];
+    const result = await runReviewRalphLoop({
+      stageFn: async () => {},
+      maxIterations: 4,
+      captureState: async () => ({
+        diff: 'staged diff',
+        status: 'M main.go',
+        diffHash: 'diff-hash',
+        plan: '## Review Plan',
+        changedFiles: ['main.go'],
+        modifiedFilesContext: '',
+      }),
+      detectChange: () => ({ hasChanged: false }),
+      sessionRunner: async ({ initialPrompt }) => {
+        if (initialPrompt.includes('Review iteration')) {
+          reviewerPrompts.push(initialPrompt);
+          return reviewerPrompts.length <= 2 ? '1. [medium] Add a nil check: main.go:3 - nil input panics' : '[]';
+        }
+        if (initialPrompt.includes('strict text analysis')) {
+          return JSON.stringify({ critical: 0, medium: 1, minor: 0 });
+        }
+        return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
+      },
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(reviewerPrompts.length, 3);
+    assert.strictEqual(result.declined.length, 1);
+    assert.strictEqual(reviewerPrompts[2].match(/Add a nil check/g).length, 1);
+  });
+
+  await t.test('shows suggestions declined in one iteration to the next reviewer', async () => {
+    const reviewerPrompts = [];
+    const result = await runReviewRalphLoop({
+      stageFn: async () => {},
+      maxIterations: 3,
+      captureState: async () => ({
+        diff: 'staged diff',
+        status: 'M main.go',
+        diffHash: 'diff-hash',
+        plan: '## Review Plan',
+        changedFiles: ['main.go'],
+        modifiedFilesContext: '',
+      }),
+      detectChange: () => ({ hasChanged: false }),
+      sessionRunner: async ({ initialPrompt }) => {
+        if (initialPrompt.includes('Review iteration')) {
+          reviewerPrompts.push(initialPrompt);
+          return reviewerPrompts.length === 1 ? '1. [medium] Add a nil check: main.go:3 - nil input panics' : '[]';
+        }
+        if (initialPrompt.includes('strict text analysis')) {
+          return JSON.stringify({ critical: 0, medium: 1, minor: 0 });
+        }
+        return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
+      },
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(reviewerPrompts.length, 2);
+    assert.ok(!reviewerPrompts[0].includes('<declined_suggestions>'));
+    assert.match(
+      reviewerPrompts[1],
+      /<declined_suggestions>[\s\S]*Add a nil check[\s\S]*Declined because: The caller already rejects nil\./,
+    );
+    // The final result carries the declines so the orchestrator can show them before committing
+    assert.strictEqual(result.declined.length, 1);
+    assert.strictEqual(result.declined[0].severity, 'medium');
+    assert.match(result.declined[0].text, /Add a nil check/);
+    assert.strictEqual(result.declined[0].reason, 'The caller already rejects nil.');
+  });
+
+  await t.test(
+    'a critical decline from an earlier pass still blocks auto-commit after the loop completes',
+    async () => {
+      const runWith = async (reRaise) => {
+        let reviews = 0;
+        return runReviewRalphLoop({
+          stageFn: async () => {},
+          maxIterations: 3,
+          noProgressLimit: 2,
+          captureState: async () => ({
+            diff: 'staged diff',
+            status: 'M main.go',
+            diffHash: 'diff-hash',
+            plan: '## Review Plan',
+            changedFiles: ['main.go'],
+            modifiedFilesContext: '',
+          }),
+          detectChange: () => ({ hasChanged: false }),
+          sessionRunner: async ({ initialPrompt }) => {
+            if (initialPrompt.includes('Review iteration')) {
+              reviews++;
+              return reviews === 1 || reRaise ? '1. [critical] Add a nil check: main.go:3 - nil input panics' : '[]';
+            }
+            if (initialPrompt.includes('strict text analysis')) {
+              return JSON.stringify({ critical: 1, medium: 0, minor: 0 });
+            }
+            return '<declined_suggestion id="1">The caller already rejects nil.</declined_suggestion>';
+          },
+          validator: async () => ({ success: true }),
+          logger: () => {},
+        });
+      };
+
+      // The next reviewer did not raise the decline again and the loop completed, but nothing
+      // proves the decline was right, so an unattended run must not commit it
+      const omitted = await runWith(false);
+      assert.strictEqual(omitted.completed, true);
+      assert.strictEqual(omitted.declined.length, 1);
+      assert.strictEqual(omitted.declined[0].severity, 'critical');
+      assert.match(autoCommitBlockReason(omitted), /Auto-commit skipped[\s\S]*\n {2}- [^\n]*Add a nil check/);
+
+      // The reviewer kept raising it, so the disagreement is still open
+      const disputed = await runWith(true);
+      assert.ok(disputed.declined.length >= 1);
+      assert.match(autoCommitBlockReason(disputed), /Auto-commit skipped/);
+    },
+  );
+
   await t.test('skips implementation and completes convergence when only minor suggestions exist', async () => {
     const sessionsInvoked = [];
 
@@ -1503,6 +1836,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
       sessionRunner: async ({ requestedModel }) => {
@@ -1546,6 +1880,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 2,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1593,6 +1928,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 5,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1712,11 +2048,13 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     let implementerTurns = null;
     let stageCalled = false;
     let reviewIteration = 0;
+    // Each implementer attempt changes the repository once, which changes the captured hash.
+    let implementerRuns = 0;
 
     const mockCapture = async () => ({
       diff: 'staged diff',
       status: 'M main.go',
-      diffHash: 'diff-hash',
+      diffHash: `diff-hash-${implementerRuns}`,
       plan: '## Review Plan',
       changedFiles: ['main.go'],
       modifiedFilesContext: '<file path="main.go">content</file>',
@@ -1729,7 +2067,6 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
       stageFn: async () => {
         stageCalled = true;
       },
-      detectChange: () => ({ hasChanged: reviewIteration === 1 }),
       sessionRunner: async ({ requestedModel, isolate, maxTurnsOverride, initialPrompt }) => {
         if (isolate === true) {
           reviewerIsolate = isolate;
@@ -1759,6 +2096,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
         }
         if (initialPrompt.includes('remaining suggestion(s) to implement')) {
           implementerTurns = maxTurnsOverride;
+          implementerRuns++;
           const match = initialPrompt.match(/ID #(\d+)/i) || initialPrompt.match(/suggestion.*?(\d+)/i);
           const id = match ? match[1] : '1';
           return `<completed_suggestion id="${id}">COMPLETE</completed_suggestion>`;
@@ -1878,6 +2216,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 2,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1920,6 +2259,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 1,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -1959,6 +2299,7 @@ test('runReviewRalphLoop multi-agent pipeline execution', async (t) => {
     });
 
     const result = await runReviewRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       maxIterations: 2,
       captureState: mockCapture,
       detectChange: () => ({ hasChanged: false }),
@@ -2435,7 +2776,7 @@ Validate nil pointer before lookup.
       const loggedMessages = [];
       let innerIter = 0;
 
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2483,7 +2824,7 @@ Validate nil pointer before lookup.
 
   await t.test('runImplementationRalphLoop scales turns dynamically using calculateScaledTurns', async () => {
     const capturedTurns = [];
-    const mockCapture = async () => ({
+    const mockCapture = changingCapture({
       diff: 'staged diff',
       status: 'M main.go',
       diffHash: 'diff-hash',
@@ -2504,6 +2845,7 @@ Validate nil pointer before lookup.
       maxIterations: 1,
       maxTurnsPerSession: 20,
       captureState: mockCapture,
+      stageFn: async () => {},
       sessionRunner: async ({ maxTurnsOverride }) => {
         capturedTurns.push(maxTurnsOverride);
         return '<completed_suggestion id="1">Done</completed_suggestion>';
@@ -2522,7 +2864,7 @@ Validate nil pointer before lookup.
       let validatorCallCount = 0;
       let stageCalled = false;
 
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2663,6 +3005,7 @@ Validate nil pointer before lookup.
       });
 
       const result = await runImplementationRalphLoop({
+        stageFn: async () => {}, // never stage the real repository
         suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
         maxIterations: 2,
         captureState: mockCapture,
@@ -2682,7 +3025,7 @@ Validate nil pointer before lookup.
     'runImplementationRalphLoop uses proModel for iteration 1 and flashModel for iterations 2+',
     async () => {
       const modelsUsed = [];
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2717,11 +3060,473 @@ Validate nil pointer before lookup.
     },
   );
 
+  await t.test('runImplementationRalphLoop keeps claimed suggestions pending without a repository change', async () => {
+    const loggedMessages = [];
+    let stageCalled = false;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
+      maxIterations: 2,
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: '' }),
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(stageCalled, false);
+    assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
+  });
+
+  await t.test('mergeDeclined skips a suggestion already in the list', () => {
+    const list = [{ id: 1, severity: 'medium', text: 'Add a nil check', reason: 'a' }];
+    mergeDeclined(list, [
+      { id: 2, severity: 'medium', text: '  add a NIL   check ', reason: 'b' },
+      { id: 1, severity: 'minor', text: 'Add a nil check', reason: 'c' },
+      { id: 3, severity: 'minor', text: 'Rename x', reason: 'd' },
+      { id: 4, severity: 'minor', text: 'Rename x', reason: 'e' },
+    ]);
+    assert.deepStrictEqual(
+      list.map((d) => d.reason),
+      ['a', 'c', 'd'],
+    );
+  });
+
+  await t.test('extractDeclinedSuggestions reads declines with a reason for pending IDs only', () => {
+    const remaining = [{ id: 1 }, { id: 2 }, { id: 3 }];
+    const output = [
+      '<declined_suggestion id="1">Already handled by the\n  existing guard.</declined_suggestion>',
+      '<declined_suggestion id="2">   </declined_suggestion>',
+      '<declined_suggestion id="9">Not pending</declined_suggestion>',
+      "<declined_suggestion id='3'>Would break the API</declined_suggestion>",
+      '<declined_suggestion id="1">Duplicate</declined_suggestion>',
+    ].join('\n');
+    assert.deepStrictEqual(extractDeclinedSuggestions(output, remaining), [
+      { id: 1, reason: 'Already handled by the existing guard.' },
+      { id: 3, reason: 'Would break the API' },
+    ]);
+    assert.deepStrictEqual(extractDeclinedSuggestions(undefined, remaining), []);
+  });
+
+  await t.test('extractDeclinedSuggestions ignores a decline that copies the prompt placeholder', () => {
+    const remaining = [{ id: 1 }, { id: 2 }];
+    const output = [
+      `<declined_suggestion id="1">${DECLINE_REASON_PLACEHOLDER}</declined_suggestion>`,
+      '<declined_suggestion id="2">  why no change is needed  </declined_suggestion>',
+    ].join('\n');
+    assert.deepStrictEqual(extractDeclinedSuggestions(output, remaining), []);
+  });
+
+  await t.test('buildBatchSuggestionImplementationPrompt explains how to decline a suggestion', () => {
+    const prompt = buildBatchSuggestionImplementationPrompt({
+      remainingSuggestions: [{ id: 4, severity: 'minor', text: 'Rename x' }],
+    });
+    assert.match(prompt, /<declined_suggestion id="N">/);
+    assert.match(prompt, /do NOT make a placeholder edit/);
+    // The example uses an ID that cannot match a pending suggestion, so a copied example is ignored
+    assert.deepStrictEqual(extractDeclinedSuggestions(prompt, [{ id: 4 }, { id: 1 }]), []);
+  });
+
+  await t.test('buildBatchSuggestionImplementationPrompt explains a decline that was not accepted', () => {
+    const remainingSuggestions = [
+      { id: 4, severity: 'minor', text: 'Rename x' },
+      { id: 7, severity: 'minor', text: 'Drop y' },
+    ];
+    const held = buildBatchSuggestionImplementationPrompt({ remainingSuggestions, heldDeclineIds: [4, 7] });
+    assert.match(held, /previous decline of suggestion\(s\) #4, #7 was not accepted/);
+    assert.match(held, /claim the suggestion those changes implement .* or revert those changes/);
+    const plain = buildBatchSuggestionImplementationPrompt({ remainingSuggestions });
+    assert.doesNotMatch(plain, /was not accepted/);
+  });
+
+  await t.test('runImplementationRalphLoop accepts a declined suggestion without a repository change', async () => {
+    const loggedMessages = [];
+    let stageCalled = false;
+    let sessions = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
+      maxIterations: 3,
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: '' }),
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () => {
+        sessions++;
+        return '<declined_suggestion id="1">The caller already rejects nil before this point.</declined_suggestion>';
+      },
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(sessions, 1);
+    assert.deepStrictEqual(result.declined, [
+      {
+        id: 1,
+        severity: 'medium',
+        text: 'Add a nil check',
+        reason: 'The caller already rejects nil before this point.',
+      },
+    ]);
+    assert.strictEqual(stageCalled, true);
+    assert.ok(
+      loggedMessages.some((m) => m.includes('declined suggestion #1 [medium]: The caller already rejects nil')),
+    );
+  });
+
+  await t.test('runImplementationRalphLoop fails when declines empty the list but validation still fails', async () => {
+    let stageCalled = false;
+    let sessions = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
+      maxIterations: 3,
+      // The code never changes, so the decline settles even though validation fails
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: '' }),
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () => {
+        sessions++;
+        return '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>';
+      },
+      validator: async () => ({ success: false, stdout: '', stderr: 'test failed' }),
+      logger: () => {},
+    });
+    assert.strictEqual(sessions, 1);
+    assert.strictEqual(result.declined.length, 1);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.completed, false);
+    assert.strictEqual(result.validationFailed, true);
+    assert.strictEqual(stageCalled, false);
+    assert.match(
+      describeInnerLoopFailure(result),
+      /validation still fails after every suggestion was implemented or declined/,
+    );
+  });
+
+  await t.test('runImplementationRalphLoop handles a completed and a declined suggestion in one turn', async () => {
+    const loggedMessages = [];
+    // The code changes once, during the first attempt
+    const hashes = ['h0', 'h1'];
+    let captures = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Fix leak' },
+        { id: 2, severity: 'minor', text: 'Rename x' },
+        { id: 3, severity: 'minor', text: 'Add docs' },
+      ],
+      maxIterations: 1,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      // The decline reason mentions "suggestion 3 fixed"; that must not count as a claim for #3.
+      sessionRunner: async () =>
+        '<completed_suggestion id="1">Closed the handle</completed_suggestion>\n' +
+        '<declined_suggestion id="2">The name matches the package convention; suggestion 3 fixed nothing here either.</declined_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.implementedCount, 1);
+    assert.deepStrictEqual(
+      result.declined.map((d) => d.id),
+      [2],
+    );
+    // #3 was neither claimed nor declined, so it is still pending
+    assert.strictEqual(result.success, false);
+    assert.ok(
+      !loggedMessages.some((m) => /claimed suggestion ID\(s\) .*3|implemented and verified suggestion #3/.test(m)),
+    );
+  });
+
+  await t.test('runImplementationRalphLoop does not treat a plan-only edit as evidence for a claim', async () => {
+    let captures = 0;
+    const loggedMessages = [];
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Fix leak' }],
+      maxIterations: 1,
+      // Only plans/current.md changes between captures; the code is untouched.
+      captureState: async () => ({ diff: 'd', status: 'M main.go', diffHash: 'same', plan: `plan v${captures++}` }),
+      stageFn: async () => {},
+      sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(result.success, false);
+    assert.ok(loggedMessages.some((m) => m.includes('made no repository changes. Keeping them pending')));
+  });
+
+  await t.test('hasCodeChange ignores plan-only changes', () => {
+    assert.strictEqual(
+      hasCodeChange(
+        detectGitStateChange({ diffHash: 'a', status: '', plan: 'x' }, { diffHash: 'a', status: '', plan: 'y' }),
+      ),
+      false,
+    );
+    assert.strictEqual(
+      hasCodeChange(
+        detectGitStateChange({ diffHash: 'a', status: '', plan: '' }, { diffHash: 'b', status: '', plan: '' }),
+      ),
+      true,
+    );
+    assert.strictEqual(hasCodeChange({ diffChanged: false, statusChanged: true, planChanged: false }), true);
+    assert.strictEqual(hasCodeChange({ hasChanged: true }), true);
+    assert.strictEqual(hasCodeChange(false), false);
+    assert.strictEqual(hasCodeChange(null), false);
+  });
+
+  await t.test(
+    'runImplementationRalphLoop accepts a claim for a change made in an earlier failed attempt',
+    async () => {
+      // Attempt 1 edits the repository but fails validation; attempt 2 fixes nothing new (the
+      // edit was right, validation was flaky) and claims the suggestion. The change since the
+      // loop started is the evidence, so the claim is accepted instead of retried forever.
+      const hashes = ['h0', 'h1', 'h1', 'h1', 'h1', 'h1'];
+      let captures = 0;
+      let validations = 0;
+      const result = await runImplementationRalphLoop({
+        suggestions: [
+          { id: 1, severity: 'medium', text: 'Fix leak' },
+          { id: 2, severity: 'medium', text: 'Add check' },
+        ],
+        maxIterations: 3,
+        captureState: async () => {
+          const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+          return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+        },
+        stageFn: async () => {},
+        sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+        validator: async () => ({ success: ++validations > 1, stdout: '', stderr: 'flaky' }),
+        logger: () => {},
+      });
+      assert.strictEqual(result.implementedCount, 1);
+      // Suggestion 2 is claimed by no attempt and the accepted change cannot be reused for it.
+      assert.strictEqual(result.success, false);
+    },
+  );
+
+  await t.test('runImplementationRalphLoop does not accept a claim backed only by a revert', async () => {
+    // Attempt 1 edits the tree and fails validation; attempt 2 reverts that edit and claims the
+    // suggestion. The tree changed during attempt 2 but matches the accepted state again.
+    let tree = 'h0';
+    let call = 0;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Fix leak' }],
+      maxIterations: 2,
+      captureState: async () => ({ diff: tree, status: 'M main.go', diffHash: tree, plan: '' }),
+      stageFn: async () => {},
+      sessionRunner: async () => {
+        tree = ++call === 1 ? 'h1' : 'h0';
+        return '<completed_suggestion id="1">Fixed</completed_suggestion>';
+      },
+      validator: async () => ({ success: call > 1, stdout: '', stderr: 'red' }),
+      logger: () => {},
+    });
+    assert.ok(call >= 2);
+    assert.strictEqual(result.implementedCount, 0);
+    assert.strictEqual(result.success, false);
+  });
+
+  await t.test('runImplementationRalphLoop does not reuse an accepted change for a later claim', async () => {
+    const hashes = ['h0', 'h1', 'h1', 'h1'];
+    let captures = 0;
+    let call = 0;
+    const loggedMessages = [];
+    const result = await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Fix leak' },
+        { id: 2, severity: 'medium', text: 'Add check' },
+      ],
+      maxIterations: 1,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      sessionRunner: async () => `<completed_suggestion id="${++call}">Done</completed_suggestion>`,
+      validator: async () => ({ success: true }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(result.implementedCount, 1);
+    assert.strictEqual(result.success, false);
+    assert.ok(loggedMessages.some((m) => m.includes('claimed suggestion ID(s) 2 but made no repository changes')));
+  });
+
+  await t.test('runImplementationRalphLoop keeps a decline pending after a failed attempt left edits', async () => {
+    // Attempt 1 edits the repository for suggestion 1 and fails validation; attempt 2 declines
+    // suggestion 1 and validation stays red. The edits are unaccounted for, so the decline does
+    // not empty the list and end the loop early: the loop keeps retrying.
+    const hashes = ['h0', 'h1'];
+    let captures = 0;
+    let sessions = 0;
+    let stageCalled = false;
+    const loggedMessages = [];
+    const prompts = [];
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
+      maxIterations: 3,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async ({ initialPrompt }) => {
+        prompts.push(initialPrompt);
+        return ++sessions === 1
+          ? '<completed_suggestion id="1">COMPLETE</completed_suggestion>'
+          : '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>';
+      },
+      validator: async () => ({ success: false, stdout: '', stderr: 'test failed' }),
+      logger: (msg) => loggedMessages.push(msg),
+    });
+    assert.strictEqual(sessions, 4);
+    // The agent is told why its decline did not count, from the attempt after the first held decline.
+    const held = prompts.map((p) => p.includes('previous decline of suggestion(s) #1 was not accepted'));
+    assert.deepStrictEqual(held, [false, false, true, true]);
+    assert.deepStrictEqual(result.declined, []);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(stageCalled, false);
+    assert.ok(loggedMessages.some((m) => m.includes('declined suggestion ID(s) 1, but code changes')));
+  });
+
+  await t.test('runImplementationRalphLoop drops the held-decline note once the agent stops declining', async () => {
+    // Attempt 1 edits for suggestion 1 and fails validation; attempt 2 declines it (held);
+    // attempt 3 claims it and is accepted. Attempt 4 must not repeat the note about the decline.
+    const hashes = ['h0', 'h1'];
+    let captures = 0;
+    let sessions = 0;
+    let validations = 0;
+    const prompts = [];
+    await runImplementationRalphLoop({
+      suggestions: [
+        { id: 1, severity: 'medium', text: 'Add a nil check' },
+        { id: 2, severity: 'medium', text: 'Rename x' },
+      ],
+      maxIterations: 4,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {},
+      sessionRunner: async ({ initialPrompt }) => {
+        prompts.push(initialPrompt);
+        sessions++;
+        if (sessions === 2) {
+          return '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>';
+        }
+        return `<completed_suggestion id="${sessions <= 3 ? 1 : 2}">Done</completed_suggestion>`;
+      },
+      validator: async () => ({ success: ++validations > 1, stdout: '', stderr: 'flaky' }),
+      logger: () => {},
+    });
+    const held = prompts.map((p) => p.includes('was not accepted'));
+    assert.deepStrictEqual(held.slice(0, 4), [false, false, true, false]);
+  });
+
+  await t.test('runImplementationRalphLoop does not stage edits from a failed attempt under a decline', async () => {
+    // Attempt 1 edits the repository for suggestion 1 and fails validation (a flake); attempt 2
+    // declines suggestion 1 and validation passes. The leftover edits must not be staged and
+    // committed as if suggestion 1 had been declined.
+    const hashes = ['h0', 'h1'];
+    let captures = 0;
+    let sessions = 0;
+    let validations = 0;
+    let stageCalled = false;
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'medium', text: 'Add a nil check' }],
+      maxIterations: 1,
+      captureState: async () => {
+        const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+        return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+      },
+      stageFn: async () => {
+        stageCalled = true;
+      },
+      sessionRunner: async () =>
+        ++sessions === 1
+          ? '<completed_suggestion id="1">COMPLETE</completed_suggestion>'
+          : '<declined_suggestion id="1">The nil check is not needed.</declined_suggestion>',
+      validator: async () => ({ success: ++validations > 1, stdout: '', stderr: 'flaky' }),
+      logger: () => {},
+    });
+    assert.strictEqual(sessions, 2);
+    assert.deepStrictEqual(result.declined, []);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(stageCalled, false);
+  });
+
+  await t.test(
+    'runImplementationRalphLoop keeps a decline pending while its own edits are unaccounted for',
+    async () => {
+      // Attempt 1 edits the repository but only declines suggestion 1, so the decline stays
+      // pending. Attempt 2 claims suggestion 2; the unaccepted edit is evidence for that claim.
+      const hashes = ['h0', 'h1', 'h1', 'h1'];
+      let captures = 0;
+      let call = 0;
+      const loggedMessages = [];
+      const result = await runImplementationRalphLoop({
+        suggestions: [
+          { id: 1, severity: 'medium', text: 'Fix leak' },
+          { id: 2, severity: 'medium', text: 'Add check' },
+        ],
+        maxIterations: 1,
+        captureState: async () => {
+          const diffHash = hashes[Math.min(captures++, hashes.length - 1)];
+          return { diff: diffHash, status: 'M main.go', diffHash, plan: '' };
+        },
+        stageFn: async () => {},
+        sessionRunner: async () =>
+          ++call === 1
+            ? '<declined_suggestion id="1">Not applicable</declined_suggestion>'
+            : '<completed_suggestion id="2">Done</completed_suggestion>',
+        validator: async () => ({ success: true }),
+        logger: (msg) => loggedMessages.push(msg),
+      });
+      assert.strictEqual(call, 2);
+      assert.deepStrictEqual(result.declined, []);
+      assert.strictEqual(result.implementedCount, 1);
+      assert.strictEqual(result.success, false);
+      assert.ok(loggedMessages.some((m) => m.includes('declined suggestion ID(s) 1, but code changes')));
+    },
+  );
+
+  await t.test('runImplementationRalphLoop fails when staging the implemented changes fails', async () => {
+    const result = await runImplementationRalphLoop({
+      suggestions: [{ id: 1, severity: 'critical', text: 'Fix leak' }],
+      captureState: changingCapture({ diff: 'd', status: 'M main.go', diffHash: 'h', plan: '' }),
+      stageFn: async () => {
+        throw new Error('index.lock exists');
+      },
+      sessionRunner: async () => '<completed_suggestion id="1">Fixed</completed_suggestion>',
+      validator: async () => ({ success: true }),
+      logger: () => {},
+    });
+    assert.strictEqual(result.implementedCount, 1);
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.completed, false);
+    assert.match(result.stagingError.message, /index\.lock exists/);
+    // The review loop reports the staging failure, not "only 1/1 suggestions implemented".
+    assert.match(describeInnerLoopFailure(result), /could not stage the implemented changes: index\.lock exists/);
+    assert.strictEqual(
+      describeInnerLoopFailure({ implementedCount: 1, totalSuggestions: 3 }),
+      'Inner implementation loop failed: only 1/3 suggestions implemented.',
+    );
+  });
+
   await t.test(
     'runReviewRalphLoop uses proModel for review iterations 1-3 and flashModel for iterations 4+',
     async () => {
       const reviewModelsUsed = [];
       let reviewIteration = 0;
+      // Only the inner implementation loop calls detectChange (the review loop forwards it), so
+      // counting calls proves the mock reaches the loop that checks implementer claims.
+      let detectCalls = 0;
 
       const mockCapture = async () => ({
         diff: 'staged diff',
@@ -2741,7 +3546,10 @@ Validate nil pointer before lookup.
         },
         captureState: mockCapture,
         stageFn: async () => {},
-        detectChange: () => ({ hasChanged: true }),
+        detectChange: () => {
+          detectCalls++;
+          return { hasChanged: true };
+        },
         sessionRunner: async ({ requestedModel, initialPrompt }) => {
           if (initialPrompt.includes('senior technical reviewer')) {
             reviewIteration++;
@@ -2772,6 +3580,7 @@ Validate nil pointer before lookup.
         ['my-pro-model', 'my-pro-model', 'my-pro-model', 'my-flash-model'],
         'Review iterations 1-3 must use proModel, iteration 4 must switch to flashModel',
       );
+      assert.ok(detectCalls >= 3, `the inner loop must check each implementation attempt (got ${detectCalls})`);
     },
   );
 
@@ -2779,7 +3588,7 @@ Validate nil pointer before lookup.
     'runImplementationRalphLoop uses proModel for critical suggestions in subsequent iterations',
     async () => {
       const modelsUsed = [];
-      const mockCapture = async () => ({
+      const mockCapture = changingCapture({
         diff: 'staged diff',
         status: 'M main.go',
         diffHash: 'diff-hash',
@@ -2847,6 +3656,7 @@ Validate nil pointer before lookup.
     let secondAttemptStateChanged = null;
 
     await runImplementationRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       suggestions: [{ id: 1, severity: 'minor', text: 'Task 1' }],
       maxIterations: 1,
       captureState: mockCapture,
@@ -2884,6 +3694,7 @@ Validate nil pointer before lookup.
     });
 
     await runImplementationRalphLoop({
+      stageFn: async () => {}, // never stage the real repository
       suggestions: [{ id: 1, severity: 'minor', text: 'Task 1' }],
       maxIterations: 1,
       implementerInstructions: 'CUSTOM_TEST_ONLY_CONSTRAINT: Modify only test files.',

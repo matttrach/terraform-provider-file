@@ -3,9 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GeminiCliAgent } from '@google/gemini-cli-sdk';
-import { getRepoRoot } from './lib/utils.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { getGeminiTmpDir, getRepoRoot } from './lib/utils.js';
 
 // Open/Closed Principle compliant: Load models dynamically via environment variables with a safe fallback
 export const DEFAULT_EXERCISE_MODELS = [
@@ -147,7 +145,9 @@ export async function main({ models = parseExerciseModels(), exercise = exercise
     process.chdir(repoRoot);
   }
 
-  const logFilePath = path.join(__dirname, 'exercise-agents.log');
+  // Keep run logs in the gitignored .gemini/tmp directory rather than next to the source
+  const logDir = getGeminiTmpDir(repoRoot);
+  const logFilePath = path.join(logDir, 'exercise-agents.log');
   let logContent = `Gemini Models Daily Quota Inception Log - ${new Date().toISOString()}\n=========================================\n`;
 
   const log = (msg) => {
@@ -201,6 +201,7 @@ export async function main({ models = parseExerciseModels(), exercise = exercise
   }
   log('=========================================\n');
 
+  await fs.mkdir(logDir, { recursive: true });
   await fs.writeFile(logFilePath, logContent, 'utf-8');
   console.log(`\n📝 Full morning check-in logged to: ${logFilePath}`);
 

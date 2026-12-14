@@ -170,24 +170,24 @@ test('git skill - project.testFileSuffixes', async (t) => {
     try {
       const settings = path.join(dir, '.gemini', 'settings.json');
       await fs.mkdir(path.dirname(settings), { recursive: true });
-      const check = (file) => {
-        const { roots, testFileSuffixes } = resolveProductRoots(dir);
+      const check = async (file) => {
+        const { roots, testFileSuffixes } = await resolveProductRoots(dir);
         return fileAffectsProduct(file, roots, { testFileSuffixes });
       };
 
       await fs.writeFile(settings, JSON.stringify({ project: { productPaths: ['internal/'] } }));
-      assert.strictEqual(check('internal/a_test.go'), false);
-      assert.strictEqual(check('internal/a.go'), true);
+      assert.strictEqual(await check('internal/a_test.go'), false);
+      assert.strictEqual(await check('internal/a.go'), true);
 
       await fs.writeFile(
         settings,
         JSON.stringify({ project: { productPaths: ['internal/'], testFileSuffixes: ['.spec.ts'] } }),
       );
-      assert.strictEqual(check('internal/a_test.go'), true);
-      assert.strictEqual(check('internal/a.spec.ts'), false);
+      assert.strictEqual(await check('internal/a_test.go'), true);
+      assert.strictEqual(await check('internal/a.spec.ts'), false);
 
       await fs.writeFile(settings, JSON.stringify({ project: { productPaths: ['internal/'], testFileSuffixes: [] } }));
-      assert.strictEqual(check('internal/a_test.go'), true);
+      assert.strictEqual(await check('internal/a_test.go'), true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -202,7 +202,8 @@ test('git skill - real repositories', async (t) => {
     try {
       const bare = path.join(tmp, 'owner', 'repo.git');
       await fs.mkdir(bare, { recursive: true });
-      runGit(bare, 'init', '-q', '--bare', '-b', 'feature');
+      // The remote's default branch is protected, so the pushed branch must be a different one
+      runGit(bare, 'init', '-q', '--bare', '-b', 'trunk');
 
       const a = path.join(tmp, 'a');
       runGit(tmp, 'clone', '-q', bare, a);
@@ -289,6 +290,27 @@ test('git skill - real repositories', async (t) => {
     }
   });
 
+  await t.test('stageFiles names every blocked file with matching grammar', async () => {
+    const dir = await makeRepo();
+    try {
+      await fs.writeFile(path.join(dir, '.aiexclude'), 'secret*\n');
+      await fs.writeFile(path.join(dir, 'secret-a.txt'), 'a\n');
+      await fs.writeFile(path.join(dir, 'secret-b.txt'), 'b\n');
+      const git = simpleGit(dir);
+      await assert.rejects(
+        stageFiles({ git, files: ['secret-a.txt', 'secret-b.txt'] }),
+        /^Error: Files 'secret-a\.txt', 'secret-b\.txt' are blocked by \.aiexclude policy\./,
+      );
+      await assert.rejects(
+        stageFiles({ git, files: ['secret-a.txt'] }),
+        /^Error: File 'secret-a\.txt' is blocked by \.aiexclude policy\./,
+      );
+      assert.strictEqual(runGit(dir, 'diff', '--cached', '--name-only').trim(), '');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('stageFiles treats paths literally, never as globs or pathspec magic', async () => {
     const dir = await makeRepo();
     try {
@@ -350,6 +372,64 @@ test('git skill - real repositories', async (t) => {
       await createCommit({ git: simpleGit(dir), message: 'docs: add b', gpgSign: false, ...builtinChecks });
       assert.match(runGit(dir, 'log', '-1', '--format=%B'), /Signed-off-by: Test <test@example.com>/);
       assert.strictEqual(runGit(dir, 'log', '-1', '--format=%G?').trim(), 'N');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('a path through a symlinked directory cannot stage or commit an excluded file', async () => {
+    // findAIExcludedPaths matches paths as given; git itself refuses paths beyond a symlink, so
+    // spelling secret/key.txt as alias/key.txt cannot get around the policy
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'secret/key.txt', 'old\n', 'docs: init');
+      await commitFile(dir, '.aiexclude', 'secret/\n', 'docs: add policy');
+      await fs.symlink('secret', path.join(dir, 'alias'));
+      await fs.writeFile(path.join(dir, 'secret', 'key.txt'), 'new\n');
+      const head = runGit(dir, 'rev-parse', 'HEAD').trim();
+      const git = simpleGit(dir);
+      await assert.rejects(stageFiles({ git, files: ['alias/key.txt'] }));
+      assert.strictEqual(runGit(dir, 'diff', '--cached', '--name-only').trim(), '');
+      await assert.rejects(
+        createCommit({ git, message: 'docs: leak', gpgSign: false, files: ['alias/key.txt'], ...builtinChecks }),
+      );
+      assert.strictEqual(runGit(dir, 'rev-parse', 'HEAD').trim(), head);
+      assert.strictEqual(runGit(dir, 'show', 'HEAD:secret/key.txt'), 'old\n');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('a scoped commit applies the .aiexclude policy to the paths it records', async () => {
+    const dir = await makeRepo();
+    try {
+      await commitFile(dir, 'secret.txt', 'old\n', 'docs: init');
+      await commitFile(dir, 'ok.txt', 'old\n', 'docs: add ok');
+      await commitFile(dir, '.aiexclude', 'secret.txt\n', 'docs: add policy');
+      // Both edits are unstaged: --files records working-tree content without stage-files.js.
+      await fs.writeFile(path.join(dir, 'secret.txt'), 'new\n');
+      await fs.writeFile(path.join(dir, 'ok.txt'), 'new\n');
+      runGit(dir, 'add', 'ok.txt');
+      const head = runGit(dir, 'rev-parse', 'HEAD').trim();
+      await assert.rejects(
+        createCommit({
+          git: simpleGit(dir),
+          message: 'docs: update',
+          gpgSign: false,
+          files: ['ok.txt', 'secret.txt'],
+          ...builtinChecks,
+        }),
+        /'secret.txt' is blocked by \.aiexclude policy\. Commit aborted\./,
+      );
+      assert.strictEqual(runGit(dir, 'rev-parse', 'HEAD').trim(), head);
+      await createCommit({
+        git: simpleGit(dir),
+        message: 'docs: update ok',
+        gpgSign: false,
+        files: ['ok.txt'],
+        ...builtinChecks,
+      });
+      assert.strictEqual(runGit(dir, 'show', '--name-only', '--format=', 'HEAD').trim(), 'ok.txt');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

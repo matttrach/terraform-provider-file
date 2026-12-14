@@ -1,5 +1,6 @@
 import assert from 'node:assert';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,8 @@ import {
   gitCheckIgnore,
   isLocalOrExcluded,
   listInstalledPaths,
+  matchesShippedContent,
+  OBSOLETE_TARGET_ARTIFACTS,
   parseArgs,
   parseProductRootsLiteral,
   pathExists,
@@ -33,6 +36,7 @@ import {
   runTargetEslint,
   runValidation,
   seedProductPaths,
+  SHIPPED_OBSOLETE_DIGESTS,
   stripCompileDocsScript,
   syncAgentsDir,
   updateGemini,
@@ -273,141 +277,176 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(res, plainDir);
   });
 
-  await t.test('cleanObsoleteFiles: removes legacy artifacts and cleans root package.json', async () => {
-    const targetDir = path.join(tmpBase, 'clean-target');
-    await fs.mkdir(path.join(targetDir, 'agent-scripts'), { recursive: true });
-    await fs.mkdir(path.join(targetDir, 'docs', 'development'), { recursive: true });
-    await fs.mkdir(path.join(targetDir, '.github', 'workflows', 'scripts'), { recursive: true });
-    await fs.writeFile(path.join(targetDir, '.boilerplate-sync.json'), '{"files":[]}\n');
-    await fs.writeFile(path.join(targetDir, 'compile-docs.js'), 'console.log("docs");\n');
-    await fs.writeFile(path.join(targetDir, 'update-action-versions.sh'), '#!/bin/bash\n');
-    await fs.writeFile(path.join(targetDir, 'update-modules.sh'), '#!/bin/bash\n');
-    await fs.writeFile(path.join(targetDir, 'run-in-nix.sh'), '#!/bin/bash\n');
-    await fs.writeFile(
-      path.join(targetDir, '.github', 'workflows', 'scripts', 'update-action-versions.sh'),
-      '#!/bin/bash\n',
-    );
-    await fs.writeFile(
-      path.join(targetDir, 'package.json'),
-      JSON.stringify({
-        name: 'test',
-        scripts: { test: 'node compile-docs.js && node --test' },
-      }),
-    );
+  await t.test(
+    'cleanObsoleteFiles: keeps unowned legacy artifacts, removes owned ones, cleans package.json',
+    async () => {
+      const targetDir = path.join(tmpBase, 'clean-target');
+      await fs.mkdir(path.join(targetDir, 'agent-scripts'), { recursive: true });
+      await fs.mkdir(path.join(targetDir, 'docs', 'development'), { recursive: true });
+      await fs.mkdir(path.join(targetDir, '.github', 'workflows', 'scripts'), { recursive: true });
+      await fs.mkdir(path.join(targetDir, '.gemini', 'agents'), { recursive: true });
+      await fs.writeFile(path.join(targetDir, '.gemini', 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+      await fs.writeFile(path.join(targetDir, '.boilerplate-sync.json'), '{"files":[]}\n');
+      await fs.writeFile(path.join(targetDir, 'compile-docs.js'), 'console.log("docs");\n');
+      await fs.writeFile(path.join(targetDir, 'update-action-versions.sh'), '#!/bin/bash\n');
+      await fs.writeFile(path.join(targetDir, 'update-modules.sh'), '#!/bin/bash\n');
+      await fs.writeFile(path.join(targetDir, 'run-in-nix.sh'), '#!/bin/bash\n');
+      await fs.writeFile(
+        path.join(targetDir, '.github', 'workflows', 'scripts', 'update-action-versions.sh'),
+        '#!/bin/bash\n',
+      );
+      await fs.writeFile(
+        path.join(targetDir, 'package.json'),
+        JSON.stringify({
+          name: 'test',
+          scripts: { test: 'node compile-docs.js && node --test' },
+        }),
+      );
 
-    const cleaned = await cleanObsoleteFiles(targetDir, { log: () => {} });
+      // The previous manifest records only files inside .gemini (relative to the target .gemini)
+      const skipped = [];
+      const logs = [];
+      const cleaned = await cleanObsoleteFiles(targetDir, {
+        log: (m) => logs.push(m),
+        managed: new Set(['agents/quality_assurance.toml']),
+        skipped,
+      });
 
-    assert.ok(cleaned.includes('.boilerplate-sync.json'));
-    assert.ok(cleaned.includes('agent-scripts'));
-    assert.ok(cleaned.includes('docs/development'));
-    assert.ok(cleaned.includes('compile-docs.js'));
-    assert.ok(cleaned.includes('update-action-versions.sh'));
-    assert.ok(cleaned.includes('update-modules.sh'));
-    assert.ok(cleaned.includes('run-in-nix.sh'));
-    assert.ok(cleaned.includes('package.json:scripts.test'));
+      // Platform-owned legacy file is removed
+      assert.ok(cleaned.includes('.gemini/agents/quality_assurance.toml'));
+      assert.strictEqual(await pathExists(path.join(targetDir, '.gemini', 'agents', 'quality_assurance.toml')), false);
 
-    // Verify files were actually removed
-    const existsBsync = await fs
-      .access(path.join(targetDir, '.boilerplate-sync.json'))
-      .then(() => true)
-      .catch(() => false);
-    assert.strictEqual(existsBsync, false);
+      // Root-level artifacts are not in the manifest, so they may be user-owned and are kept
+      for (const rel of [
+        '.boilerplate-sync.json',
+        'agent-scripts',
+        'docs/development',
+        'compile-docs.js',
+        'update-action-versions.sh',
+        'update-modules.sh',
+        'run-in-nix.sh',
+      ]) {
+        assert.ok(!cleaned.includes(rel), `${rel} should not be cleaned`);
+        assert.ok(skipped.includes(rel), `${rel} should be reported as kept`);
+        assert.strictEqual(await pathExists(path.join(targetDir, rel)), true);
+      }
+      // Root-level paths can never be proven owned, so they get one summary note per sync rather
+      // than a per-path warning that would repeat on every sync.
+      assert.ok(!logs.some((m) => m.includes('Skipping possibly user-owned path: agent-scripts')));
+      const legacyNotes = logs.filter((m) => m.includes('Kept legacy paths'));
+      assert.strictEqual(legacyNotes.length, 1);
+      assert.match(legacyNotes[0], /\.boilerplate-sync\.json, agent-scripts, docs\/development, compile-docs\.js/);
+      assert.match(legacyNotes[0], /run-in-nix\.sh\./);
+      // compile-docs.js was kept, so the test script that runs it must not be rewritten
+      assert.ok(!cleaned.includes('package.json:scripts.test'));
+      assert.ok(logs.some((m) => m.includes('Keeping compile-docs.js in root package.json test script')));
+      assert.strictEqual(
+        JSON.parse(await fs.readFile(path.join(targetDir, 'package.json'), 'utf8')).scripts.test,
+        'node compile-docs.js && node --test',
+      );
 
-    const existsAgentScripts = await fs
-      .access(path.join(targetDir, 'agent-scripts'))
-      .then(() => true)
-      .catch(() => false);
-    assert.strictEqual(existsAgentScripts, false);
+      // Once compile-docs.js is gone, the dangling reference is stripped
+      await fs.rm(path.join(targetDir, 'compile-docs.js'));
+      const cleanedAfterRemoval = await cleanObsoleteFiles(targetDir, {
+        log: () => {},
+        managed: new Set(),
+      });
+      assert.ok(cleanedAfterRemoval.includes('package.json:scripts.test'));
 
-    const existsRootHelper = await fs
-      .access(path.join(targetDir, 'update-action-versions.sh'))
-      .then(() => true)
-      .catch(() => false);
-    assert.strictEqual(existsRootHelper, false);
+      // Without a manifest nothing is deleted
+      const noManifestSkipped = [];
+      const cleanedNoManifest = await cleanObsoleteFiles(targetDir, {
+        log: () => {},
+        managed: null,
+        skipped: noManifestSkipped,
+      });
+      assert.ok(!cleanedNoManifest.includes('agent-scripts'));
+      assert.ok(noManifestSkipped.includes('agent-scripts'));
 
-    // Verify .github/workflows/scripts copy was NOT removed
-    const existsWorkflowScript = await fs
-      .access(path.join(targetDir, '.github', 'workflows', 'scripts', 'update-action-versions.sh'))
-      .then(() => true)
-      .catch(() => false);
-    assert.strictEqual(existsWorkflowScript, true);
+      // Verify .github/workflows/scripts copy was NOT removed
+      const existsWorkflowScript = await fs
+        .access(path.join(targetDir, '.github', 'workflows', 'scripts', 'update-action-versions.sh'))
+        .then(() => true)
+        .catch(() => false);
+      assert.strictEqual(existsWorkflowScript, true);
 
-    // Verify package.json script was stripped
-    const updatedPkg = JSON.parse(await fs.readFile(path.join(targetDir, 'package.json'), 'utf8'));
-    assert.strictEqual(updatedPkg.scripts.test, 'node --test');
+      // Verify package.json script was stripped
+      const updatedPkg = JSON.parse(await fs.readFile(path.join(targetDir, 'package.json'), 'utf8'));
+      assert.strictEqual(updatedPkg.scripts.test, 'node --test');
 
-    // Verify trailing compile-docs.js does not leave dangling '&&'
-    const targetDir2 = path.join(tmpBase, 'clean-target-trailing');
-    await fs.mkdir(targetDir2, { recursive: true });
-    await fs.writeFile(
-      path.join(targetDir2, 'package.json'),
-      JSON.stringify({
-        name: 'test-trailing',
-        scripts: { test: 'node --test && node compile-docs.js' },
-      }),
-    );
-    await cleanObsoleteFiles(targetDir2, { log: () => {} });
-    const updatedPkg2 = JSON.parse(await fs.readFile(path.join(targetDir2, 'package.json'), 'utf8'));
-    assert.strictEqual(updatedPkg2.scripts.test, 'node --test');
+      // Verify trailing compile-docs.js does not leave dangling '&&'
+      const targetDir2 = path.join(tmpBase, 'clean-target-trailing');
+      await fs.mkdir(targetDir2, { recursive: true });
+      await fs.writeFile(
+        path.join(targetDir2, 'package.json'),
+        JSON.stringify({
+          name: 'test-trailing',
+          scripts: { test: 'node --test && node compile-docs.js' },
+        }),
+      );
+      await cleanObsoleteFiles(targetDir2, { log: () => {} });
+      const updatedPkg2 = JSON.parse(await fs.readFile(path.join(targetDir2, 'package.json'), 'utf8'));
+      assert.strictEqual(updatedPkg2.scripts.test, 'node --test');
 
-    // Verify script is completely deleted when it only contained compile-docs.js
-    const targetDir3 = path.join(tmpBase, 'clean-target-only-docs');
-    await fs.mkdir(targetDir3, { recursive: true });
-    await fs.writeFile(
-      path.join(targetDir3, 'package.json'),
-      JSON.stringify({
-        name: 'test-only-docs',
-        scripts: { test: 'node compile-docs.js' },
-      }),
-    );
-    await cleanObsoleteFiles(targetDir3, { log: () => {} });
-    const updatedPkg3 = JSON.parse(await fs.readFile(path.join(targetDir3, 'package.json'), 'utf8'));
-    assert.strictEqual(updatedPkg3.scripts.test, undefined);
+      // Verify script is completely deleted when it only contained compile-docs.js
+      const targetDir3 = path.join(tmpBase, 'clean-target-only-docs');
+      await fs.mkdir(targetDir3, { recursive: true });
+      await fs.writeFile(
+        path.join(targetDir3, 'package.json'),
+        JSON.stringify({
+          name: 'test-only-docs',
+          scripts: { test: 'node compile-docs.js' },
+        }),
+      );
+      await cleanObsoleteFiles(targetDir3, { log: () => {} });
+      const updatedPkg3 = JSON.parse(await fs.readFile(path.join(targetDir3, 'package.json'), 'utf8'));
+      assert.strictEqual(updatedPkg3.scripts.test, undefined);
 
-    // Verify script handles node ./compile-docs.js variant
-    const targetDir4 = path.join(tmpBase, 'clean-target-dot-slash');
-    await fs.mkdir(targetDir4, { recursive: true });
-    await fs.writeFile(
-      path.join(targetDir4, 'package.json'),
-      JSON.stringify({
-        name: 'test-dot-slash',
-        scripts: { test: 'node ./compile-docs.js && npm test' },
-      }),
-    );
-    await cleanObsoleteFiles(targetDir4, { log: () => {} });
-    const updatedPkg4 = JSON.parse(await fs.readFile(path.join(targetDir4, 'package.json'), 'utf8'));
-    assert.strictEqual(updatedPkg4.scripts.test, 'npm test');
+      // Verify script handles node ./compile-docs.js variant
+      const targetDir4 = path.join(tmpBase, 'clean-target-dot-slash');
+      await fs.mkdir(targetDir4, { recursive: true });
+      await fs.writeFile(
+        path.join(targetDir4, 'package.json'),
+        JSON.stringify({
+          name: 'test-dot-slash',
+          scripts: { test: 'node ./compile-docs.js && npm test' },
+        }),
+      );
+      await cleanObsoleteFiles(targetDir4, { log: () => {} });
+      const updatedPkg4 = JSON.parse(await fs.readFile(path.join(targetDir4, 'package.json'), 'utf8'));
+      assert.strictEqual(updatedPkg4.scripts.test, 'npm test');
 
-    // Verify script preserves commands separated by semicolons and pipes
-    const targetDir5 = path.join(tmpBase, 'clean-target-semicolon');
-    await fs.mkdir(targetDir5, { recursive: true });
-    await fs.writeFile(
-      path.join(targetDir5, 'package.json'),
-      JSON.stringify({
-        name: 'test-semicolon',
-        scripts: { test: 'node compile-docs.js; node --test' },
-      }),
-    );
-    await cleanObsoleteFiles(targetDir5, { log: () => {} });
-    const updatedPkg5 = JSON.parse(await fs.readFile(path.join(targetDir5, 'package.json'), 'utf8'));
-    assert.strictEqual(updatedPkg5.scripts.test, 'node --test');
+      // Verify script preserves commands separated by semicolons and pipes
+      const targetDir5 = path.join(tmpBase, 'clean-target-semicolon');
+      await fs.mkdir(targetDir5, { recursive: true });
+      await fs.writeFile(
+        path.join(targetDir5, 'package.json'),
+        JSON.stringify({
+          name: 'test-semicolon',
+          scripts: { test: 'node compile-docs.js; node --test' },
+        }),
+      );
+      await cleanObsoleteFiles(targetDir5, { log: () => {} });
+      const updatedPkg5 = JSON.parse(await fs.readFile(path.join(targetDir5, 'package.json'), 'utf8'));
+      assert.strictEqual(updatedPkg5.scripts.test, 'node --test');
 
-    // Verify malformed package.json ignores SyntaxError with a warning
-    const targetDirMalformed = path.join(tmpBase, 'clean-target-malformed');
-    await fs.mkdir(targetDirMalformed, { recursive: true });
-    await fs.writeFile(path.join(targetDirMalformed, 'package.json'), '{ malformed JSON with compile-docs.js\n');
-    const malformedLogs = [];
-    await cleanObsoleteFiles(targetDirMalformed, { log: (msg) => malformedLogs.push(msg) });
-    assert.ok(malformedLogs.some((l) => l.includes('contains malformed JSON')));
+      // Verify malformed package.json ignores SyntaxError with a warning
+      const targetDirMalformed = path.join(tmpBase, 'clean-target-malformed');
+      await fs.mkdir(targetDirMalformed, { recursive: true });
+      await fs.writeFile(path.join(targetDirMalformed, 'package.json'), '{ malformed JSON with compile-docs.js\n');
+      const malformedLogs = [];
+      await cleanObsoleteFiles(targetDirMalformed, { log: (msg) => malformedLogs.push(msg) });
+      assert.ok(malformedLogs.some((l) => l.includes('contains malformed JSON')));
 
-    // Unit test stripCompileDocsScript directly
-    assert.strictEqual(stripCompileDocsScript('node compile-docs.js; node --test'), 'node --test');
-    assert.strictEqual(stripCompileDocsScript('node --test; node compile-docs.js'), 'node --test');
-    assert.strictEqual(stripCompileDocsScript('node compile-docs.js || node --test'), 'node --test');
-    assert.strictEqual(stripCompileDocsScript('node --test || node compile-docs.js'), 'node --test');
-    assert.strictEqual(stripCompileDocsScript('node compile-docs.js'), '');
-    assert.strictEqual(stripCompileDocsScript('node --test && go test ./...'), 'node --test && go test ./...');
-  });
+      // Unit test stripCompileDocsScript directly
+      assert.strictEqual(stripCompileDocsScript('node compile-docs.js; node --test'), 'node --test');
+      assert.strictEqual(stripCompileDocsScript('node --test; node compile-docs.js'), 'node --test');
+      assert.strictEqual(stripCompileDocsScript('node compile-docs.js || node --test'), 'node --test');
+      assert.strictEqual(stripCompileDocsScript('node --test || node compile-docs.js'), 'node --test');
+      assert.strictEqual(stripCompileDocsScript('node compile-docs.js'), '');
+      assert.strictEqual(stripCompileDocsScript('node --test && go test ./...'), 'node --test && go test ./...');
+    },
+  );
 
   await t.test('copyGeminiDir: copies files, excludes transient files, and preserves .env', async () => {
     const sourceGemini = path.join(tmpBase, 'copy-src-gemini');
@@ -642,6 +681,34 @@ test('gemini-dir-update unit tests', async (t) => {
     }
   });
 
+  await t.test('copyGeminiDir and cleanObsoleteFiles report a kept obsolete target-only file once', async () => {
+    const sourceGemini = path.join(tmpBase, 'obsolete-once-src');
+    const targetRoot = path.join(tmpBase, 'obsolete-once-dest');
+    const targetGemini = path.join(targetRoot, '.gemini');
+    await fs.mkdir(sourceGemini, { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'system.md'), '# System\n');
+    await fs.mkdir(path.join(targetGemini, 'agents'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+    await fs.writeFile(path.join(targetGemini, 'agents', 'mine.toml'), 'name = "mine"\n');
+    const logs = [];
+    const log = (m) => logs.push(m);
+
+    const res = await copyGeminiDir(sourceGemini, targetGemini, { log });
+    await cleanObsoleteFiles(targetRoot, { log, managed: res.previousManifest ?? null });
+
+    // cleanObsoleteFiles may still remove the obsolete file by content, so it is not counted as kept
+    assert.deepStrictEqual(res.kept, ['agents/mine.toml']);
+    assert.ok(
+      logs.some((m) => m.includes('1 target-only entry was kept')),
+      logs.join('\n'),
+    );
+    const mentions = logs.filter((m) => m.includes('quality_assurance.toml'));
+    assert.strictEqual(mentions.length, 1, mentions.join('\n'));
+    assert.match(mentions[0], /Skipping possibly user-owned path/);
+    assert.ok(logs.some((m) => m.includes('Keeping target-only entry') && m.includes('agents/mine.toml')));
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'agents', 'quality_assurance.toml')), true);
+  });
+
   await t.test('copyGeminiDir: keeps every target-only file when there is no previous manifest', async () => {
     const sourceGemini = path.join(tmpBase, 'nomanifest-src');
     const targetGemini = path.join(tmpBase, 'nomanifest-dest', '.gemini');
@@ -673,12 +740,55 @@ test('gemini-dir-update unit tests', async (t) => {
     await fs.mkdir(path.join(targetGemini, 'lib'), { recursive: true });
     await fs.writeFile(path.join(targetGemini, 'lib', 'old.js'), 'old\n');
     await fs.writeFile(path.join(targetGemini, 'config'), 'file before\n');
+    await fs.writeFile(path.join(targetGemini, PLATFORM_MANIFEST), JSON.stringify({ files: ['config', 'lib/old.js'] }));
 
     const res = await copyGeminiDir(sourceGemini, targetGemini, { log: () => {} });
 
     assert.deepStrictEqual(res.typeConflicts.sort(), ['config', 'lib']);
     assert.strictEqual(await fs.readFile(path.join(targetGemini, 'lib'), 'utf8'), 'file now\n');
     assert.strictEqual(await fs.readFile(path.join(targetGemini, 'config', 'a.json'), 'utf8'), '{}\n');
+  });
+
+  await t.test('copyGeminiDir: refuses a type change that would delete unmanaged files', async () => {
+    const sourceGemini = path.join(tmpBase, 'typeswap-user-src');
+    const targetGemini = path.join(tmpBase, 'typeswap-user-dest', '.gemini');
+    await fs.mkdir(sourceGemini, { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'lib'), 'file now\n');
+    await fs.writeFile(path.join(sourceGemini, 'config'), 'file now\n');
+    await fs.mkdir(path.join(targetGemini, 'lib'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'lib', 'old.js'), 'old\n');
+    await fs.writeFile(path.join(targetGemini, 'lib', 'mine.js'), 'user file\n');
+    await fs.mkdir(path.join(targetGemini, 'config'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'config', 'a.json'), '{}\n');
+    await fs.writeFile(
+      path.join(targetGemini, PLATFORM_MANIFEST),
+      JSON.stringify({ files: ['lib/old.js', 'config/a.json'] }),
+    );
+
+    await assert.rejects(copyGeminiDir(sourceGemini, targetGemini, { log: () => {} }), /lib \(lib\/mine\.js\)/);
+
+    // Nothing was removed, including the fully managed conflict
+    assert.strictEqual(await fs.readFile(path.join(targetGemini, 'lib', 'mine.js'), 'utf8'), 'user file\n');
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'lib', 'old.js')), true);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'config', 'a.json')), true);
+  });
+
+  await t.test('pruneStaleEntries: removes emptied platform directories but keeps empty user directories', async () => {
+    const sourceGemini = path.join(tmpBase, 'emptydir-src');
+    const targetGemini = path.join(tmpBase, 'emptydir-dest');
+    await fs.mkdir(sourceGemini, { recursive: true });
+    await fs.mkdir(path.join(targetGemini, 'old-skill'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'old-skill', 'run.js'), 'x\n');
+    await fs.mkdir(path.join(targetGemini, 'my-empty-dir'), { recursive: true });
+
+    const res = await pruneStaleEntries(sourceGemini, targetGemini, '', {
+      log: () => {},
+      managed: new Set(['old-skill/run.js']),
+    });
+
+    assert.deepStrictEqual(res.pruned, ['old-skill/run.js']);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'old-skill')), false);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'my-empty-dir')), true);
   });
 
   await t.test('copyGeminiDir: dry run reports type conflicts and stale entries without changes', async () => {
@@ -689,7 +799,7 @@ test('gemini-dir-update unit tests', async (t) => {
     await fs.mkdir(path.join(targetGemini, 'lib'), { recursive: true });
     await fs.writeFile(path.join(targetGemini, 'lib', 'x.js'), 'x\n');
     await fs.writeFile(path.join(targetGemini, 'stale.js'), 'stale\n');
-    await fs.writeFile(path.join(targetGemini, PLATFORM_MANIFEST), JSON.stringify({ files: ['stale.js'] }));
+    await fs.writeFile(path.join(targetGemini, PLATFORM_MANIFEST), JSON.stringify({ files: ['stale.js', 'lib/x.js'] }));
 
     const res = await copyGeminiDir(sourceGemini, targetGemini, { dryRun: true, log: () => {} });
 
@@ -707,6 +817,47 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(await readPlatformManifest(targetGemini, { log: (m) => logs.push(m) }), null);
     assert.ok(logs.some((m) => m.includes('malformed')));
     assert.strictEqual(await readPlatformManifest(path.join(tmpBase, 'no-such-gemini')), null);
+  });
+
+  await t.test('pruneTypeConflicts: refuses to remove an empty directory no sync created', async () => {
+    const sourceGemini = path.join(tmpBase, 'tc-empty-src');
+    const targetGemini = path.join(tmpBase, 'tc-empty-dest');
+    await fs.mkdir(sourceGemini, { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'notes'), 'file now\n');
+    await fs.writeFile(path.join(sourceGemini, 'old'), 'file now\n');
+    await fs.mkdir(path.join(targetGemini, 'notes', 'nested'), { recursive: true });
+    await fs.mkdir(path.join(targetGemini, 'old'), { recursive: true });
+
+    // Unowned empty directories (even with empty subdirectories) block the swap.
+    await assert.rejects(
+      pruneTypeConflicts(sourceGemini, targetGemini, { log: () => {}, managed: new Set() }),
+      /notes \(notes\/ \(empty directory not created by a previous sync\)\)/,
+    );
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'notes', 'nested')), true);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'old')), true);
+
+    // Without a manifest the error says why nothing can be proven owned and how to recover
+    await assert.rejects(pruneTypeConflicts(sourceGemini, targetGemini, { log: () => {}, managed: null }), (err) => {
+      assert.match(err.message, /notes \(notes\/ /);
+      assert.match(err.message, new RegExp(`No \\${PLATFORM_MANIFEST} from a previous sync was found`));
+      assert.match(err.message, /Move or remove them by hand, then rerun the update\./);
+      return true;
+    });
+    await assert.rejects(
+      pruneTypeConflicts(sourceGemini, targetGemini, { log: () => {}, managed: new Set() }),
+      (err) => {
+        assert.doesNotMatch(err.message, /from a previous sync was found/);
+        return true;
+      },
+    );
+
+    // An empty directory a previous sync installed into (its files since deleted) is replaced.
+    const removed = await pruneTypeConflicts(sourceGemini, targetGemini, {
+      log: () => {},
+      managed: new Set(['notes/nested/a.md', 'old/b.md']),
+    });
+    assert.deepStrictEqual(removed.sort(), ['notes', 'old']);
+    assert.strictEqual(await pathExists(path.join(targetGemini, 'notes')), false);
   });
 
   await t.test('pruneTypeConflicts: leaves matching types and local entries alone', async () => {
@@ -1255,6 +1406,35 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(hasWrapper, true);
   });
 
+  await t.test('updateGemini: a type-conflict refusal leaves the nested .gemini/.gemini in place', async () => {
+    const sourceGemini = path.join(tmpBase, 'e2e-conflict-source', '.gemini');
+    const targetRepo = path.join(tmpBase, 'e2e-conflict-target');
+    const targetGemini = path.join(targetRepo, '.gemini');
+    await fs.mkdir(path.join(sourceGemini, 'orchestrator'), { recursive: true });
+    await fs.mkdir(path.join(sourceGemini, 'skills'), { recursive: true });
+    await fs.writeFile(path.join(sourceGemini, 'system.md'), '# System\n');
+    await fs.writeFile(path.join(sourceGemini, 'package.json'), '{"name":"conflict"}\n');
+    await fs.writeFile(path.join(sourceGemini, 'lib'), 'file now\n');
+    await fs.mkdir(path.join(targetGemini, 'lib'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, 'lib', 'mine.js'), 'user file\n');
+    await fs.mkdir(path.join(targetGemini, '.gemini', 'tmp'), { recursive: true });
+    await fs.writeFile(path.join(targetGemini, '.gemini', 'tmp', 'keep.txt'), 'nested\n');
+
+    await assert.rejects(
+      updateGemini(
+        { source: sourceGemini, target: targetRepo, skipInstall: true, skipValidation: true },
+        { log: () => {}, runCmd: async () => ({ stdout: '', stderr: '' }) },
+      ),
+      (err) => {
+        assert.match(err.message, /lib \(lib\/mine\.js\)/);
+        assert.ok(err.message.includes(`Paths are relative to ${targetGemini}.`), err.message);
+        return true;
+      },
+    );
+    assert.strictEqual(await fs.readFile(path.join(targetGemini, '.gemini', 'tmp', 'keep.txt'), 'utf8'), 'nested\n');
+    assert.strictEqual(await fs.readFile(path.join(targetGemini, 'lib', 'mine.js'), 'utf8'), 'user file\n');
+  });
+
   await t.test('updateGemini: executes installation and validation by default when not skipped', async () => {
     const sourceGemini = path.join(tmpBase, 'e2e-source-install', '.gemini');
     const targetRepo = path.join(tmpBase, 'e2e-target-install');
@@ -1608,6 +1788,87 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.ok(Array.isArray(summary.keptUnmanagedEntries));
   });
 
+  await t.test('updateGemini: dry-run reports a pruned obsolete file once', async () => {
+    const { gemini } = await makeSourceRepo('e2e-dry-prune-source');
+    const target = path.join(tmpBase, 'e2e-dry-prune-target');
+    await fs.mkdir(path.join(target, '.gemini', 'agents'), { recursive: true });
+    await fs.writeFile(path.join(target, '.gemini', 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+    await fs.writeFile(
+      path.join(target, '.gemini', PLATFORM_MANIFEST),
+      JSON.stringify({ files: ['agents/quality_assurance.toml'] }) + '\n',
+    );
+    const logs = [];
+    const result = await updateGemini(
+      { source: gemini, target, skipInstall: true, skipValidation: true, dryRun: true },
+      {
+        log: (m) => logs.push(m),
+        runCmd: async () => ({ stdout: '', stderr: '' }),
+        checkIgnore: async () => '',
+      },
+    );
+    assert.deepStrictEqual(result.summary.prunedEntries, ['agents/quality_assurance.toml']);
+    assert.ok(!result.summary.cleaned.includes('.gemini/agents/quality_assurance.toml'));
+    assert.strictEqual(logs.filter((m) => m.includes('quality_assurance.toml')).length, 1);
+    assert.strictEqual(await pathExists(path.join(target, '.gemini', 'agents', 'quality_assurance.toml')), true);
+  });
+
+  await t.test(
+    'cleanObsoleteFiles removes a shipped obsolete file without a manifest, keeps edited copies',
+    async () => {
+      const targetDir = path.join(tmpBase, 'clean-shipped-digest');
+      const rel = '.gemini/agents/quality_assurance.toml';
+      const full = path.join(targetDir, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      const shipped = 'name = "qa"\n';
+      const digest = crypto.createHash('sha256').update(shipped).digest('hex');
+      const shippedDigests = new Map([[rel, new Set([digest])]]);
+      const logs = [];
+      const opts = { log: (m) => logs.push(m), managed: null, shippedDigests };
+
+      // An edited copy may be the user's, so it is kept
+      await fs.writeFile(full, 'name = "qa"\n# mine\n');
+      assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), []);
+      assert.strictEqual(await pathExists(full), true);
+
+      // A byte-identical shipped copy is removed even without a manifest
+      await fs.writeFile(full, shipped);
+      assert.strictEqual(await matchesShippedContent(full, rel, shippedDigests), true);
+      assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, { ...opts, dryRun: true }), [rel]);
+      assert.strictEqual(await pathExists(full), true);
+      assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), [rel]);
+      assert.strictEqual(await pathExists(full), false);
+
+      // A symlink or directory never matches, and paths without digests never match
+      await fs.symlink('/elsewhere', full);
+      assert.strictEqual(await matchesShippedContent(full, rel, shippedDigests), false);
+      assert.strictEqual(await matchesShippedContent(full, '.gemini/other.toml', shippedDigests), false);
+    },
+  );
+
+  await t.test('SHIPPED_OBSOLETE_DIGESTS lists only obsolete .gemini files with SHA-256 digests', () => {
+    assert.ok(SHIPPED_OBSOLETE_DIGESTS.size > 0);
+    for (const [rel, digests] of SHIPPED_OBSOLETE_DIGESTS) {
+      assert.ok(OBSOLETE_TARGET_ARTIFACTS.includes(rel), rel);
+      assert.ok(rel.startsWith('.gemini/'), rel);
+      for (const d of digests) {
+        assert.match(d, /^[0-9a-f]{64}$/);
+      }
+    }
+  });
+
+  await t.test('cleanObsoleteFiles skips paths the sync already pruned', async () => {
+    const targetDir = path.join(tmpBase, 'clean-already-pruned');
+    await fs.mkdir(path.join(targetDir, '.gemini', 'agents'), { recursive: true });
+    await fs.writeFile(path.join(targetDir, '.gemini', 'agents', 'quality_assurance.toml'), 'name = "qa"\n');
+    const managed = new Set(['agents/quality_assurance.toml']);
+    const opts = { dryRun: true, log: () => {}, managed };
+    assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), ['.gemini/agents/quality_assurance.toml']);
+    assert.deepStrictEqual(
+      await cleanObsoleteFiles(targetDir, { ...opts, alreadyPruned: ['.gemini/agents/quality_assurance.toml'] }),
+      [],
+    );
+  });
+
   await t.test('updateGemini: dry-run reports nested .gemini and .agents without writing', async () => {
     const { gemini } = await makeSourceRepo('e2e-dry-source');
     const target = path.join(tmpBase, 'e2e-dry-target');
@@ -1627,4 +1888,31 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(await pathExists(path.join(target, '.agents')), false);
     assert.strictEqual(await pathExists(path.join(target, '.gemini', 'system.md')), false);
   });
+});
+
+test('isLocalOrExcluded keeps local env files but syncs env templates', () => {
+  for (const rel of ['.env', '.env.local', path.join('skills', '.env.prod'), 'x.log', path.join('tmp', 'a')]) {
+    assert.strictEqual(isLocalOrExcluded(rel), true, rel);
+  }
+  // The other local env spellings .gitignore and the hook treat as local
+  for (const rel of ['.env-prod', '.env_local', path.join('skills', '.env-prod.example'), '.env_example.bak']) {
+    assert.strictEqual(isLocalOrExcluded(rel), true, rel);
+  }
+  // Windows paths from the fs.cp filter, and POSIX paths from the walkers, on any platform
+  for (const rel of ['skills\\.env.prod', 'tmp\\a', 'node_modules\\x', 'skills/.env.prod', 'tmp/a']) {
+    assert.strictEqual(isLocalOrExcluded(rel), true, rel);
+  }
+  for (const rel of [
+    '.env.example',
+    '.env.sample',
+    '.env.template',
+    '.env-example',
+    '.env_sample',
+    '.env-template',
+    '.envrc.md',
+    'settings.json',
+    'environment.md',
+  ]) {
+    assert.strictEqual(isLocalOrExcluded(rel), false, rel);
+  }
 });

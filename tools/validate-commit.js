@@ -82,15 +82,68 @@ export function resolveAffectsProduct({ files = null, explicit = null, roots = D
   return explicit;
 }
 
+/** How long to wait for cspell's stdin to finish or fail after the process exits. */
+const STDIN_SETTLE_TIMEOUT_MS = 2000;
+
 /**
  * Executes cspell on the provided commit message text.
+ * .gemini/skills/git/scripts/commit.js has the same stdin handling (skills stay self-contained,
+ * so it is not shared); keep the two in step.
  * @param {string} message
  * @param {string} [repoRoot=REPO_ROOT]
+ * @param {Function} [execFileFn] - Injectable execFile (tests)
  * @returns {Promise<{valid: boolean, reason?: string}>}
  */
-export async function checkSpelling(message, repoRoot = REPO_ROOT) {
+export async function checkSpelling(message, repoRoot = REPO_ROOT, execFileFn = execFile) {
   return new Promise((resolve) => {
-    const child = execFile(
+    let stdinError = null;
+    let stdinBroken = false;
+    let stdinSettled = false;
+    let onStdinSettled = null;
+    const settleStdin = (err) => {
+      if (stdinSettled) {
+        return;
+      }
+      // cspell can exit before reading all input, e.g. after reporting a misspelling; that broken
+      // pipe is expected and its exit status is reported instead. Any other write error fails the check.
+      if (err && err.code === 'EPIPE') {
+        stdinBroken = true;
+      } else if (err) {
+        stdinError = err;
+      }
+      stdinSettled = true;
+      onStdinSettled?.();
+    };
+    const reportSpelling = (err, stdout, stderr) => {
+      if (stdinError) {
+        // cspell may not have received the whole message, so a clean exit proves nothing.
+        return resolve({ valid: false, reason: `Spellcheck input could not be written: ${stdinError.message}` });
+      }
+      if (!err) {
+        // A clean exit only proves the part cspell read, so unread input fails the check.
+        return resolve(stdinBroken ? { valid: false, reason: 'Spellcheck input was not fully read' } : { valid: true });
+      }
+      const output = (stdout || '') + '\n' + (stderr || '');
+      const issues = output
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.includes('Unknown word'));
+      const words = issues
+        .map((l) => {
+          const m = l.match(/Unknown word \(([^)]+)\)/);
+          return m ? m[1] : null;
+        })
+        .filter(Boolean);
+
+      if (words.length === 0) {
+        return resolve({ valid: false, reason: `Spellcheck execution failed: ${err.message}` });
+      }
+
+      const list = words.join(', ');
+      const reason = `Commit message contains spelling errors on: ${list}`;
+      return resolve({ valid: false, misspelled: list, reason });
+    };
+    const child = execFileFn(
       'cspell',
       ['stdin', '--no-summary', '--no-progress', '--config', path.join(repoRoot, 'cspell.json')],
       {
@@ -98,36 +151,32 @@ export async function checkSpelling(message, repoRoot = REPO_ROOT) {
         timeout: 10000,
       },
       (err, stdout, stderr) => {
-        if (!err) {
-          return resolve({ valid: true });
-        }
-        if (err.code === 'ENOENT') {
+        if (err?.code === 'ENOENT') {
           return resolve({ valid: true, skipped: true });
         }
-        const output = (stdout || '') + '\n' + (stderr || '');
-        const issues = output
-          .split('\n')
-          .map((l) => l.trim())
-          .filter((l) => l.includes('Unknown word'));
-        const words = issues
-          .map((l) => {
-            const m = l.match(/Unknown word \(([^)]+)\)/);
-            return m ? m[1] : null;
-          })
-          .filter(Boolean);
-
-        if (words.length === 0) {
-          return resolve({ valid: false, reason: `Spellcheck execution failed: ${err.message}` });
+        // The exit callback does not wait for stdin, so a write error can still be on its way.
+        // Decide only once stdin has finished, failed, or closed.
+        const timer = setTimeout(
+          () => settleStdin(new Error('stdin was still open after cspell exited')),
+          STDIN_SETTLE_TIMEOUT_MS,
+        );
+        onStdinSettled = () => {
+          clearTimeout(timer);
+          reportSpelling(err, stdout, stderr);
+        };
+        if (stdinSettled) {
+          onStdinSettled();
         }
-
-        const list = words.join(', ');
-        const reason = `Commit message contains spelling errors on: ${list}`;
-        return resolve({ valid: false, misspelled: list, reason });
       },
     );
 
     if (child.stdin) {
+      child.stdin.on('error', settleStdin);
+      child.stdin.on('finish', () => settleStdin(null));
+      child.stdin.on('close', () => settleStdin(null));
       child.stdin.end(message);
+    } else {
+      settleStdin(null);
     }
   });
 }

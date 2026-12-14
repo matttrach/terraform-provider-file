@@ -2,7 +2,15 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { getRepoRoot, isMainModule, makeTargetExists, runCommand } from './utils.js';
+import {
+  explainMissingTool,
+  fileExists,
+  getRepoRoot,
+  isMainModule,
+  makeTargetExists,
+  makeTargetStatus,
+  runCommand,
+} from './utils.js';
 
 export const SUPPORTED_MODES = [
   'unit',
@@ -39,7 +47,7 @@ export const MAKE_TARGET_FALLBACKS = {
  * Workflow tests may live directly in `.github/workflows/scripts/` or under its `tests/` subdirectory.
  */
 export const SCRIPT_SUITE_DIRS = {
-  'agent-scripts': ['.gemini/orchestrator', 'agent-scripts', 'tools/agent-guard', '.gemini/skills'],
+  'agent-scripts': ['.gemini/orchestrator', 'agent-scripts', '.gemini/hooks', 'tools/agent-guard', '.gemini/skills'],
   'workflow-scripts': ['.github/workflows/scripts'],
   'release-scripts': ['scripts'],
 };
@@ -244,8 +252,9 @@ async function runMakeMode(mode, { cwd, stdio, commandRunner }) {
       return commandRunner('make', [target], { cwd, stdio });
     }
   }
-  // Nothing matched: run the primary target so make reports the missing rule.
-  return commandRunner('make', [primary], { cwd, stdio });
+  // Nothing matched: run the primary target so make reports the missing rule (or, when make is
+  // not installed, the same actionable message the lint fallbacks give).
+  return explainMissingTool(await commandRunner('make', [primary], { cwd, stdio }), stdio);
 }
 
 /**
@@ -254,11 +263,20 @@ async function runMakeMode(mode, { cwd, stdio, commandRunner }) {
  */
 async function runComposite({ repoRoot, stdio, commandRunner }) {
   const steps = [];
-  if (
-    (await makeTargetExists('unit', { cwd: repoRoot, commandRunner })) ||
-    (await makeTargetExists('test', { cwd: repoRoot, commandRunner }))
-  ) {
+  const unitStatus = await makeTargetStatus('unit', { cwd: repoRoot, commandRunner });
+  if (unitStatus === 'exists' || (await makeTargetExists('test', { cwd: repoRoot, commandRunner }))) {
     steps.push({ name: 'unit', run: () => runMakeMode('unit', { cwd: repoRoot, stdio, commandRunner }) });
+  } else if (unitStatus === 'no-make' && (await hasMakefile(repoRoot))) {
+    // Without make the unit tests cannot run; report that instead of passing on the other suites
+    steps.push({
+      name: 'unit',
+      run: async () => ({
+        success: false,
+        code: 1,
+        stdout: '',
+        stderr: 'make is not installed, so the unit tests defined in the makefile could not run.',
+      }),
+    });
   }
   for (const suite of Object.keys(SCRIPT_SUITE_DIRS)) {
     if ((await findSuiteTestFiles(suite, repoRoot)).length > 0) {
@@ -284,6 +302,20 @@ async function runComposite({ repoRoot, stdio, commandRunner }) {
       .join('\n'),
     steps: outcomes.map((o) => ({ name: o.name, success: o.success, code: o.code })),
   };
+}
+
+/**
+ * Reports whether `dir` has a makefile that GNU make would read.
+ * @param {string} dir
+ * @returns {Promise<boolean>}
+ */
+async function hasMakefile(dir) {
+  for (const name of ['GNUmakefile', 'makefile', 'Makefile']) {
+    if (await fileExists(path.join(dir, name))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function main() {

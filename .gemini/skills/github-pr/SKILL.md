@@ -87,17 +87,32 @@ _Note: `remediate_pr.js` automatically invokes this operation upon closing threa
 
 ### 4. View and Find a PR
 
+Use `view_pr.js` (or its alias `find_pr.js`) instead of `gh pr view`. It prints the title, state, author, head and base branches, URL, labels, assignees, requested reviewers, milestone, mergeability, change counts, comment count, merge details (who merged it and the merge commit SHA), and description.
+
 To view the pull request for the current branch:
 
 ```bash
-node ./scripts/find_pr.js
+node ./scripts/view_pr.js
 ```
 
-To view a specific PR (e.g. PR #123) or branch:
+The current-branch lookup matches open PRs whose head is your branch on the repository you push it to: the branch's `pushRemote`, then `remote.pushDefault`, then the branch's tracking remote when it tracks a branch of the same name (as `git push -u` sets up), then `origin` (or `upstream` when there is no `origin`). A same-named branch of the target repository (as `switch-branch.js` tracks) does not count when `origin` is a fork, because `push.js` pushes there. A PR opened from a branch of the target repository itself is therefore not found; pass its number instead. When `origin` is the base repository (a `gh repo fork` setup), the branch's tracking remote is used if it points at a fork. If several open PRs match, the script warns and does not pick one, so pass the PR number explicitly.
+
+To view a specific PR by number, URL, or branch name, optionally in another repository (`-R`; a PR URL selects its repository automatically):
 
 ```bash
-node ./scripts/find_pr.js 123
+node ./scripts/view_pr.js 123
+node ./scripts/view_pr.js fix/my-branch
+node ./scripts/view_pr.js 2725 -R rancher/terraform-provider-rancher2
 ```
+
+To also list the changed files with per-file additions and deletions (instead of `gh pr view --json files` or `gh pr diff --name-only`), or to get JSON (instead of `gh pr view <n> --json url,title,state,mergeCommit,mergedAt`; the JSON includes `url`, `title`, `state` (`OPEN`, `CLOSED`, or `MERGED`, as in gh), `isDraft`, `createdAt`, `mergedAt`, `mergedBy`, and `mergeCommitSha`):
+
+```bash
+node ./scripts/view_pr.js 123 --files
+node ./scripts/view_pr.js 2725 --json
+```
+
+Related: `read_comments.js <pr>` shows the conversation and review threads (instead of `gh pr view --comments`), and the `github-ci` skill shows the branch's GitHub Actions workflow runs and their logs (`list_runs.js <branch>`, `view_run.js`). It does not cover checks reported by other services.
 
 ### 5. Read Comments and Review Threads
 

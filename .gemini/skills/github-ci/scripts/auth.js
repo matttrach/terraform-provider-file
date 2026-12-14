@@ -59,6 +59,75 @@ function isAuthError(err) {
 }
 
 /**
+ * Reports whether a GraphQL error response still carries data (some fields resolved).
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function hasPartialData(error) {
+  const data = error?.data;
+  return Boolean(data) && typeof data === 'object' && Object.values(data).some((v) => v !== null && v !== undefined);
+}
+
+/**
+ * Reports whether a failed GraphQL mutation may still have been applied: its response carried
+ * data, or an error points below a top-level field (`path: ['addComment', 'comment', 'body']`).
+ * GitHub nulls the whole payload when a nested non-null field fails, so `{ addComment: null }`
+ * with such a path means the mutation ran and only reading its result failed.
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function mutationMayHaveApplied(error) {
+  return (
+    hasPartialData(error) ||
+    (Array.isArray(error?.errors) && error.errors.some((e) => Array.isArray(e?.path) && e.path.length > 1))
+  );
+}
+
+/**
+ * Reports whether a GraphQL request may be a mutation. The check is conservative: any
+ * `mutation` word in the document, or a request whose document cannot be read (for example one
+ * supplied through `.defaults()`), counts as a mutation.
+ * @param {string|{query?: string}} query - Query string or Octokit request options
+ * @returns {boolean}
+ */
+export function isGraphqlMutation(query) {
+  const text = typeof query === 'string' ? query : typeof query?.query === 'string' ? query.query : null;
+  return text === null || /\bmutation\b/.test(text);
+}
+
+/**
+ * Wraps an Octokit `graphql` function so a failed call is retried once when
+ * `shouldRetry(error)` returns true, unless it is a mutation that may have been applied. Clients derived through `.defaults()` are
+ * wrapped as well, so they keep the same fallback instead of bypassing it.
+ * Other helpers (for example `paginate` and `endpoint`) are copied over.
+ * @param {Function} graphqlFn - Octokit graphql function
+ * @param {(error: any) => boolean} shouldRetry - Decides whether to retry (may switch tokens)
+ * @returns {Function}
+ */
+export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
+  const wrapped = async (query, parameters) => {
+    try {
+      return await graphqlFn(query, parameters);
+    } catch (error) {
+      // A mutation that may have been applied (see mutationMayHaveApplied) is not retried:
+      // running it again could apply the mutation twice. A read-only query is safe to retry, and the
+      // other token may be able to read the fields that failed. shouldRetry is still called first,
+      // so a token switch it makes applies to later calls even when this one is not retried.
+      const retry = shouldRetry(error);
+      if (retry && !(isGraphqlMutation(query) && mutationMayHaveApplied(error))) {
+        return await graphqlFn(query, parameters);
+      }
+      throw error;
+    }
+  };
+  Object.assign(wrapped, graphqlFn);
+  if (typeof graphqlFn.defaults === 'function') {
+    wrapped.defaults = (options) => wrapGraphqlWithFallback(graphqlFn.defaults(options), shouldRetry);
+  }
+  return wrapped;
+}
+
+/**
  * Returns an authenticated Octokit instance with automatic credential fallback.
  * @param {string} [tokenOverride] - Optional token override
  * @returns {Promise<Octokit>}
@@ -102,18 +171,16 @@ export async function getOctokit(tokenOverride) {
       throw error;
     });
 
-    const origGraphql = octokit.graphql.bind(octokit);
-    octokit.graphql = async (query, vars) => {
-      try {
-        return await origGraphql(query, vars);
-      } catch (err) {
-        if (isAuthError(err) && activeToken !== fallbackToken) {
-          activeToken = fallbackToken;
-          return await origGraphql(query, vars);
-        }
-        throw err;
+    // GraphQL can also reject a token inside a 200 response (e.g. FORBIDDEN), which the
+    // request hook never sees. Retry those once with the fallback token, including calls
+    // made through clients derived with graphql.defaults().
+    octokit.graphql = wrapGraphqlWithFallback(octokit.graphql, (err) => {
+      if (isAuthError(err) && activeToken !== fallbackToken) {
+        activeToken = fallbackToken;
+        return true;
       }
-    };
+      return false;
+    });
   }
 
   return octokit;
@@ -190,9 +257,19 @@ export async function getRepoFromRemote(remote) {
  * 3. Go workspace path convention (e.g. '.../github.com/<owner>/<repo>')
  * 4. Git remote 'origin'
  * Throws an error if owner and repo cannot be determined.
+ * An explicit repoOverride (e.g. from `-R/--repo`) takes precedence over all of the above.
+ * @param {string} [repoOverride] - Repository in 'owner/repo' format
  * @returns {Promise<{owner: string, repo: string}>}
  */
-export async function getRepoDetails() {
+export async function getRepoDetails(repoOverride) {
+  if (repoOverride !== undefined && repoOverride !== null) {
+    const explicit = parseRepoSpec(repoOverride);
+    if (!explicit) {
+      throw new Error(`Invalid --repo '${repoOverride}' (expected 'owner/repo')`);
+    }
+    return explicit;
+  }
+
   const envRepo = parseRepoSpec(process.env.GH_REPO || process.env.GITHUB_REPOSITORY);
   if (envRepo) {
     return envRepo;
@@ -272,5 +349,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

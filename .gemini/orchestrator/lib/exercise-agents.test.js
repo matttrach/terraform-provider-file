@@ -1,4 +1,5 @@
 import assert from 'node:assert';
+import path from 'node:path';
 import test from 'node:test';
 import {
   DEFAULT_EXERCISE_MODELS,
@@ -176,7 +177,8 @@ test('exercise-agents - exit code', async (t) => {
     t2.mock.method(console, 'error', () => {});
     t2.mock.method(process.stdout, 'write', () => true);
     const fsp = await import('node:fs/promises');
-    t2.mock.method(fsp.default, 'writeFile', async () => {});
+    t2.mock.method(fsp.default, 'mkdir', async () => {});
+    const writeFileMock = t2.mock.method(fsp.default, 'writeFile', async () => {});
     try {
       const summary = await main({
         models: ['a', 'b'],
@@ -186,6 +188,11 @@ test('exercise-agents - exit code', async (t) => {
       });
       assert.strictEqual(summary.failed.length, 2);
       assert.strictEqual(process.exitCode, 1);
+      const logPath = writeFileMock.mock.calls[0].arguments[0];
+      assert.ok(
+        logPath.endsWith(path.join('.gemini', 'tmp', 'exercise-agents.log')),
+        `log should be written under .gemini/tmp, got ${logPath}`,
+      );
 
       await main({ models: ['a', 'b'], exercise: async (m) => (m === 'a' ? 'ok' : Promise.reject(new Error('x'))) });
       assert.strictEqual(process.exitCode, 0);

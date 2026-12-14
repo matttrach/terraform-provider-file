@@ -6,6 +6,8 @@ terraform.tfplan
 terraform.tfstate
 bin/
 dist/
+# Output of a bare `go build` at the repository root
+/terraform-provider-file
 modules-dev/
 /pkg/
 .vagrant/
@@ -20,10 +22,21 @@ modules-dev/
 .idea
 *.iml
 *.test
-*.iml
 report.json
 rulecheck-report.json
 verification-summary.md
+
+# Local environment files may hold secrets. .envrc is tracked on purpose; agent settings
+# such as GEMINI_SYSTEM_MD come from .dev/variables.sh.
+.env
+.env.*
+.env-*
+.env_*
+!.env[._-]example
+!.env[._-]sample
+!.env[._-]template
+# Personal Gemini authentication (see .gemini/README.md)
+.dev/rc.local.sh
 
 .nix-script.sh
 .claude/settings.local.json
@@ -34,6 +47,7 @@ plans/*
 plans/current.md
 *.pdf
 agent-scripts/*.log
+# Older orchestrator versions wrote their logs here; they now go to .gemini/tmp
 .gemini/orchestrator/*.log
 PR_DESCRIPTION.md
 REVIEW_FINDINGS.md

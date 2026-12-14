@@ -14,29 +14,9 @@
           "maxTurns": 10
         }
       },
-      "generic_subagent": {
+      "generalist": {
         "runConfig": {
           "maxTurns": 10
-        }
-      },
-      "quality_assurance": {
-        "runConfig": {
-          "maxTurns": 5
-        }
-      },
-      "developer": {
-        "runConfig": {
-          "maxTurns": 10
-        }
-      },
-      "architect": {
-        "runConfig": {
-          "maxTurns": 10
-        }
-      },
-      "test_runner": {
-        "runConfig": {
-          "maxTurns": 5
         }
       }
     }
@@ -45,14 +25,50 @@
     "SessionStart": [],
     "BeforeTool": [
       {
-        "matcher": "run_shell_command|write_file|replace|read_file|read_many_files|glob|grep_search|search_file_content|list_directory|web_fetch",
+        "matcher": "^run_shell_command$",
         "hooks": [
           {
-            "name": "agent-guard",
+            "name": "block-restricted-commands",
             "type": "command",
-            "command": "node \"$GEMINI_PROJECT_DIR/tools/agent-guard/hook.js\" gemini",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
-            "description": "Blocks destructive commands, repository mutations, secret reads, and commands with a skill alternative (tools/agent-guard)."
+            "description": "Blocks destructive commands, mutating git/gh commands, command substitution, exec-injecting env/config, and protected paths."
+          }
+        ]
+      },
+      {
+        "matcher": "^(write_file|replace)$",
+        "hooks": [
+          {
+            "name": "block-restricted-commands",
+            "type": "command",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
+            "timeout": 5000,
+            "description": "Blocks writes to protected paths (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code)."
+          }
+        ]
+      },
+      {
+        "matcher": "^(read_file|read_many_files|list_directory|glob|grep_search|GrepSearch|search_file_content)$",
+        "hooks": [
+          {
+            "name": "block-restricted-commands",
+            "type": "command",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
+            "timeout": 5000,
+            "description": "Blocks reads that name a protected path or glob (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code). A broad glob or search over the repository is not filtered."
+          }
+        ]
+      },
+      {
+        "matcher": "^web_fetch$",
+        "hooks": [
+          {
+            "name": "block-restricted-commands",
+            "type": "command",
+            "command": "node .gemini/hooks/block-restricted-commands.mjs",
+            "timeout": 5000,
+            "description": "Blocks fetching GitHub pull request and issue pages; use the github-pr and github-issues skills instead."
           }
         ]
       }

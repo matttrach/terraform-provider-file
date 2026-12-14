@@ -2,7 +2,7 @@
 import { simpleGit } from 'simple-git';
 import { checkSpelling, getRepoRoot, listDiffPaths, parseCommitArgs, validateCommit } from './commit.js';
 import { fileAffectsProduct, resolveProductRoots } from './product-roots.js';
-import { PROTECTED_BRANCHES, pushBranch, validatePushTarget } from './push.js';
+import { getDefaultBranches, isProtectedBranch, protectedBranchHint, pushBranch, validatePushTarget } from './push.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
@@ -70,12 +70,21 @@ export function parseAmendArgs(args) {
       if (!branch) {
         error ??= `Option '${arg.slice(0, arg.indexOf('='))}' requires a value.`;
       }
+    } else if (arg === '-m' || arg === '--message') {
+      // Keep the value with its flag so a message such as '-p' is never read as an option.
+      remainingArgs.push(...args.slice(i, i + 2));
+      i++;
     } else {
       remainingArgs.push(arg);
     }
   }
 
-  const message = parseCommitArgs(remainingArgs);
+  let message = '';
+  try {
+    message = parseCommitArgs(remainingArgs);
+  } catch (err) {
+    error ??= err.message;
+  }
 
   const result = {
     message,
@@ -125,15 +134,11 @@ export async function amendCommit({
     throw new Error('Cannot amend on a detached HEAD.');
   }
 
-  const normalizedBranch = currentBranch.toLowerCase().trim();
-  const branchLeaf = normalizedBranch.split('/').pop();
-  if (
-    PROTECTED_BRANCHES.includes(normalizedBranch) ||
-    PROTECTED_BRANCHES.includes(branchLeaf) ||
-    normalizedBranch.endsWith('/main') ||
-    normalizedBranch.endsWith('/master')
-  ) {
-    throw new Error(`Amending commits directly on protected branch '${currentBranch}' is strictly prohibited.`);
+  const defaultBranches = await getDefaultBranches(git);
+  if (isProtectedBranch(currentBranch, defaultBranches)) {
+    throw new Error(
+      `Amending commits directly on protected branch '${currentBranch}' is strictly prohibited.${protectedBranchHint(currentBranch)}`,
+    );
   }
 
   if (branch && branch !== currentBranch) {
@@ -159,7 +164,7 @@ export async function amendCommit({
         "No configured git remotes found. Pushes must target your personal non-rancher fork remote ('origin').",
       );
     }
-    validatePushTarget({ remote, branch: targetBranch, remotesList });
+    validatePushTarget({ remote, branch: targetBranch, remotesList, defaultBranches });
   }
 
   const lastCommitLog = await git.log({ maxCount: 1 });
@@ -187,7 +192,7 @@ export async function amendCommit({
   }
 
   const repoRoot = await getRepoRoot(git);
-  const { roots, testFileSuffixes } = resolveProductRoots(repoRoot);
+  const { roots, testFileSuffixes } = await resolveProductRoots(repoRoot);
   const affectsProduct = diffFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
 
   const validation = await validateCommit({
@@ -278,7 +283,8 @@ Options:
   -h, --help             Show this help message
 
 Guardrails:
-  - Amending directly on 'main' or 'master' is strictly prohibited.
+  - Amending on protected branches is strictly prohibited: main, master, any branch whose last segment is main or master (fix/main), and the
+    default branch of any remote (origin/HEAD, upstream/HEAD).
   - Pushing amended commits to 'upstream' or canonical rancher repositories is strictly prohibited.
   - Force-pushes use '--force-with-lease --force-if-includes' without fetching first, so remote commits
     that were never integrated locally are not overwritten.

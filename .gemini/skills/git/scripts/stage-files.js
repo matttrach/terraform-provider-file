@@ -1,51 +1,12 @@
 #!/usr/bin/env node
-import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { simpleGit } from 'simple-git';
-import { isExcludedByAIExclude } from './read-ignored-file.js';
+import { chunkPaths } from './chunk-paths.js';
+import { findAIExcludedPaths } from './path-policy.js';
 import { isMainModule } from './is-main-module.js';
 
-/** Maximum number of paths passed to a single `git add` invocation. */
-export const STAGE_CHUNK_SIZE = 100;
-
-/**
- * Maximum argv bytes the paths of a single `git add` invocation may use. The OS limit
- * (ARG_MAX) covers argv plus the environment and is 1 MiB on macOS and usually 2 MiB on
- * Linux, so 64 KiB leaves ample headroom for the environment and the fixed git arguments.
- */
-export const STAGE_CHUNK_MAX_BYTES = 64 * 1024;
-
-/**
- * Splits paths into chunks bounded both by count and by argv byte size, so that deep or
- * unusually long paths cannot push a single `git add` past ARG_MAX (E2BIG). Each path
- * costs its UTF-8 length plus a NUL terminator and an argv pointer slot. A path that is
- * larger than the byte budget on its own still gets a chunk to itself.
- * @param {Array<string>} paths
- * @param {object} [options]
- * @param {number} [options.maxCount]
- * @param {number} [options.maxBytes]
- * @returns {Array<Array<string>>}
- */
-export function chunkPaths(paths, { maxCount = STAGE_CHUNK_SIZE, maxBytes = STAGE_CHUNK_MAX_BYTES } = {}) {
-  const chunks = [];
-  let current = [];
-  let bytes = 0;
-  for (const p of paths) {
-    const size = Buffer.byteLength(p) + 1 + 8;
-    if (current.length > 0 && (current.length >= maxCount || bytes + size > maxBytes)) {
-      chunks.push(current);
-      current = [];
-      bytes = 0;
-    }
-    current.push(p);
-    bytes += size;
-  }
-  if (current.length > 0) {
-    chunks.push(current);
-  }
-  return chunks;
-}
+export { chunkPaths, STAGE_CHUNK_MAX_BYTES, STAGE_CHUNK_SIZE } from './chunk-paths.js';
 
 /**
  * Paths are file names, never pathspecs: without this, a path such as 'x*.go' or ':foo' could glob-match
@@ -149,15 +110,16 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
     throw new Error('No files specified to stage.');
   }
 
-  await Promise.all(
-    targets.map(async (file) => {
-      const fullPath = path.isAbsolute(file) ? file : path.resolve(cwd, file);
-      const isBlocked = await isExcludedByAIExclude(fullPath, root);
-      if (isBlocked) {
-        throw new Error(`File '${file}' is blocked by .aiexclude policy. Staging aborted.`);
-      }
-    }),
+  // One `git ls-files -i` per chunk of paths, never one git process per path.
+  const blocked = await findAIExcludedPaths(
+    targets.map((file) => (path.isAbsolute(file) ? file : path.resolve(cwd, file))),
+    root,
   );
+  if (blocked.length > 0) {
+    const names = blocked.map((full) => `'${path.relative(cwd, full) || '.'}'`).join(', ');
+    const subject = blocked.length > 1 ? `Files ${names} are` : `File ${names} is`;
+    throw new Error(`${subject} blocked by .aiexclude policy. Staging aborted.`);
+  }
 
   // Stage in chunks bounded by count and argv bytes so large --all/--include-untracked
   // changesets never exceed the OS argument-size limit. Chunks run sequentially because git
@@ -171,6 +133,8 @@ export async function stageFiles({ git = simpleGit(), files = [], all = false, i
 /**
  * Parses stage-files.js CLI arguments. Everything after the first `--` is a
  * path, even when it looks like a flag (e.g. a file literally named `-A`).
+ * Before `--`, an unknown argument starting with '-' is rejected so a mistyped
+ * flag never becomes a path.
  * @param {Array<string>} args
  * @returns {{files: Array<string>, all: boolean, includeUntracked: boolean}}
  */
@@ -179,6 +143,10 @@ export function parseStageArgs(args = []) {
   const opts = sep === -1 ? args : args.slice(0, sep);
   const trailing = sep === -1 ? [] : args.slice(sep + 1);
   const flags = new Set(['--all', '-A', '--include-untracked', '-u']);
+  const unknown = opts.find((a) => a.startsWith('-') && !flags.has(a));
+  if (unknown) {
+    throw new Error(`Unknown option '${unknown}'. Put paths that start with '-' after '--'.`);
+  }
   return {
     all: opts.includes('--all') || opts.includes('-A'),
     includeUntracked: opts.includes('--include-untracked') || opts.includes('-u'),
@@ -220,7 +188,14 @@ async function main() {
     process.exit(1);
   }
 
-  const { files, all, includeUntracked } = parseStageArgs(args);
+  let parsed;
+  try {
+    parsed = parseStageArgs(args);
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
+  const { files, all, includeUntracked } = parsed;
 
   try {
     const staged = await stageFiles({ files, all, includeUntracked });

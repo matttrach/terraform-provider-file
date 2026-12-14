@@ -1,9 +1,11 @@
 import assert from 'node:assert';
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
@@ -175,6 +177,78 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
     const res = await checkSpelling('fix: update documntation and coments');
     assert.strictEqual(res.valid, false);
     assert.match(res.reason, /spelling errors/i);
+  });
+
+  /**
+   * Fake execFile: a stdin write error (by code), then cspell's exit result.
+   */
+  const fakeCspell =
+    ({ stdinErrorCode = null, exitErr = null, stdout = '', exitFirst = false } = {}) =>
+    (_cmd, _args, _opts, callback) => {
+      const stdin = new EventEmitter();
+      const settleStdin = () => {
+        if (stdinErrorCode) {
+          stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
+        } else {
+          stdin.emit('finish');
+        }
+        stdin.emit('close');
+      };
+      const exit = () => callback(exitErr, stdout, '');
+      stdin.end = () => {
+        setImmediate(() => {
+          (exitFirst ? exit : settleStdin)();
+          setImmediate(exitFirst ? settleStdin : exit);
+        });
+      };
+      return { stdin };
+    };
+
+  await t.test('a broken pipe never passes, and neither does any other write error', async () => {
+    // A clean exit after a broken pipe only covers the part cspell read.
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE' })), {
+      valid: false,
+      reason: 'Spellcheck input was not fully read',
+    });
+    const failedExit = Object.assign(new Error('exit 1'), { code: 1 });
+    const misspelled = await checkSpelling(
+      'fix: x',
+      '/repo',
+      fakeCspell({ stdinErrorCode: 'EPIPE', exitErr: failedExit, stdout: '1:6 - Unknown word (documntation)' }),
+    );
+    assert.strictEqual(misspelled.valid, false);
+    assert.strictEqual(misspelled.misspelled, 'documntation');
+    const broken = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET' }));
+    assert.strictEqual(broken.valid, false);
+    assert.match(broken.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    // cspell's exit callback can fire before the stdin write error arrives; the error still counts
+    const late = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET', exitFirst: true }));
+    assert.strictEqual(late.valid, false);
+    assert.match(late.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ exitFirst: true })), { valid: true });
+    assert.deepStrictEqual(
+      await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE', exitFirst: true })),
+      {
+        valid: false,
+        reason: 'Spellcheck input was not fully read',
+      },
+    );
+  });
+  await t.test('fails when cspell exits but its stdin never finishes, errors, or closes', async (tt) => {
+    tt.mock.timers.enable({ apis: ['setTimeout'] });
+    // stdin emits nothing, so only the settle timeout can end the check
+    const hungStdin = (_cmd, _args, _opts, callback) => {
+      const stdin = new EventEmitter();
+      stdin.end = () => setImmediate(() => callback(null, '', ''));
+      return { stdin };
+    };
+    const pending = checkSpelling('fix: x', '/repo', hungStdin);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    tt.mock.timers.tick(2000);
+    const res = await pending;
+    assert.strictEqual(res.valid, false);
+    assert.match(res.reason, /stdin was still open after cspell exited/);
   });
 });
 

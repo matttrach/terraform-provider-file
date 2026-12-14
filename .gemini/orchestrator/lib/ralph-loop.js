@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -72,6 +73,165 @@ const BINARY_EXTENSIONS = new Set([
 export const GIT_EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 /**
+ * Upper bound for git stdout captured by captureGitState. Large refactors can produce diffs well
+ * beyond the child_process default, and overflowing must fail loudly instead of silently
+ * degrading to a partial diff.
+ */
+export const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
+/**
+ * Reports whether a git error was caused by HEAD not existing yet (unborn branch / no commits).
+ * Only this error justifies falling back from `git diff HEAD` to diffing the index.
+ *
+ * @param {unknown} err - Error thrown by execFile
+ * @returns {boolean} True when the error indicates an unborn HEAD
+ */
+export function isUnbornHeadError(err) {
+  const text = `${err?.message ?? ''}\n${err?.stderr ?? ''}`;
+  return /ambiguous argument ['"]?HEAD['"]?|bad (?:default )?revision ['"]?HEAD['"]?|not a valid object name:? ['"]?HEAD\b|does not have any commits yet/i.test(
+    text,
+  );
+}
+
+/**
+ * Runs `git diff` against HEAD (or the index when stagedOnly). Falls back to diffing the index
+ * (and then the empty tree) only when HEAD is unborn; any other failure, including maxBuffer
+ * overflow, is rethrown so callers never mistake a failed diff for "no changes".
+ *
+ * @param {Function} runner - execFile-compatible runner
+ * @param {string} root - Repository root
+ * @param {Object} [options]
+ * @param {string[]} [options.extraArgs=[]] - Extra diff flags such as --name-only
+ * @param {string[]} [options.fileArgs=[]] - Pathspec arguments (including the leading '--')
+ * @param {boolean} [options.stagedOnly=false] - Diff the index instead of HEAD
+ * @param {boolean} [options.logFallback=false] - Log a debug notice when using the empty tree fallback
+ * @returns {Promise<string>} Diff stdout
+ */
+async function runGitDiffWithUnbornFallback(
+  runner,
+  root,
+  { extraArgs = [], fileArgs = [], stagedOnly = false, logFallback = false } = {},
+) {
+  const baseArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', ...extraArgs];
+  // isUnbornHeadError matches git's English messages, so keep git from translating them.
+  const execOptions = { cwd: root, maxBuffer: GIT_MAX_BUFFER, env: { ...process.env, LC_ALL: 'C' } };
+  const primaryRef = stagedOnly ? '--cached' : 'HEAD';
+
+  try {
+    const { stdout } = await runner('git', [...baseArgs, primaryRef, ...fileArgs], execOptions);
+    return stdout;
+  } catch (err) {
+    if (!isUnbornHeadError(err)) {
+      throw new Error(`Failed to capture repository diff (git diff ${primaryRef}): ${err?.message || err}`, {
+        cause: err,
+      });
+    }
+  }
+
+  // HEAD is unborn (no commits yet): diff the index instead
+  if (!stagedOnly) {
+    try {
+      const { stdout } = await runner('git', [...baseArgs, '--cached', ...fileArgs], execOptions);
+      return stdout;
+    } catch (err) {
+      console.debug(`[DEBUG] git diff --cached failed on unborn HEAD: ${err?.message || err}`);
+    }
+  }
+
+  // Further fallback: compare staged index against empty tree hash
+  try {
+    if (logFallback) {
+      console.debug(`[DEBUG] Comparing staged index against empty tree hash (${GIT_EMPTY_TREE_HASH}) as fallback.`);
+    }
+    const { stdout } = await runner('git', [...baseArgs, '--cached', GIT_EMPTY_TREE_HASH, ...fileArgs], execOptions);
+    return stdout;
+  } catch (err) {
+    throw new Error(`All git diff strategies failed to capture repository diff: ${err?.message || err}`, {
+      cause: err,
+    });
+  }
+}
+
+/**
+ * Reads the HEAD commit of a nested repository, which git lists as an untracked `dir/` and
+ * `git add` records as a gitlink at that commit.
+ * @param {Function} runner - execFile-like function
+ * @param {string} dir - Absolute path of the directory
+ * @returns {Promise<string|null>} The commit, '' for a repository without a commit, or null when
+ *   the directory has no .git of its own (so git would not resolve the enclosing repository)
+ */
+export async function nestedRepoHead(runner, dir) {
+  try {
+    await fs.lstat(path.join(dir, '.git'));
+  } catch {
+    return null;
+  }
+  try {
+    const { stdout } = await runner('git', ['-C', dir, 'rev-parse', '--verify', '-q', 'HEAD^{commit}'], {});
+    return String(stdout || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Hashes the paths and contents of untracked, non-ignored files, so that an edit to a file that
+ * was already untracked counts as a change. Files are streamed into the hash, never read whole.
+ * Returns '' when there are no untracked files. A file that disappears or cannot be read is
+ * hashed by its error code, so the result stays deterministic.
+ *
+ * @param {Function} runner - execFile-like function
+ * @param {string} root - Repository root
+ * @param {string[]} [fileArgs] - Optional '--' followed by pathspecs
+ * @returns {Promise<string>} Hex digest, or '' when nothing is untracked
+ */
+export async function hashUntrackedFiles(runner, root, fileArgs = []) {
+  let stdout;
+  try {
+    ({ stdout } = await runner('git', ['ls-files', '-z', '--others', '--exclude-standard', ...fileArgs], {
+      cwd: root,
+      maxBuffer: GIT_MAX_BUFFER,
+    }));
+  } catch (err) {
+    throw new Error(`Failed to list untracked files: ${err?.message || err}`, { cause: err });
+  }
+  const files = String(stdout || '')
+    .split('\0')
+    .filter(Boolean)
+    .sort();
+  if (files.length === 0) {
+    return '';
+  }
+  const hash = crypto.createHash('sha256');
+  for (const rel of files) {
+    hash.update(`${rel}\0`);
+    const full = path.join(root, rel);
+    try {
+      const stats = await fs.lstat(full);
+      if (stats.isSymbolicLink()) {
+        hash.update(`link:${await fs.readlink(full)}`);
+      } else if (stats.isFile()) {
+        const fileHash = crypto.createHash('sha256');
+        for await (const chunk of createReadStream(full)) {
+          fileHash.update(chunk);
+        }
+        hash.update(`file:${fileHash.digest('hex')}`);
+      } else if (stats.isDirectory()) {
+        // A nested repository: a new commit there changes what `git add` would record
+        const head = await nestedRepoHead(runner, full);
+        hash.update(head === null ? 'dir' : `repo:${head}`);
+      } else {
+        hash.update('other');
+      }
+    } catch (err) {
+      hash.update(`error:${err.code || 'unknown'}`);
+    }
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+/**
  * Captures repository state from git and workspace artifacts.
  *
  * Architectural Note on Skills-First Mandate:
@@ -108,7 +268,7 @@ export async function captureGitState({
 
   if (stageBeforeIteration) {
     const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-    await runner('node', [stageScript, '--all', '--include-untracked'], {
+    await runner(process.execPath, [stageScript, '--all', '--include-untracked'], {
       cwd: root,
       maxBuffer: 10 * 1024 * 1024,
     });
@@ -116,80 +276,31 @@ export async function captureGitState({
 
   const fileArgs = scopedFiles && Array.isArray(scopedFiles) && scopedFiles.length > 0 ? ['--', ...scopedFiles] : [];
 
-  // 1. Get git porcelain status
+  // 1. Get git porcelain status. A failure here must surface: an empty status would make the
+  // loop wrongly conclude that nothing changed.
   let status;
   try {
     const { stdout } = await runner('git', ['-c', 'core.quotepath=false', 'status', '--porcelain', ...fileArgs], {
       cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
+      maxBuffer: GIT_MAX_BUFFER,
     });
     status = stdout;
   } catch (err) {
-    console.debug(`[DEBUG] Failed to get git status: ${err.message}`);
-    status = '';
+    throw new Error(`Failed to capture git status: ${err?.message || err}`, { cause: err });
   }
 
-  // 2. Get git diff
-  let diff;
-  const baseDiffArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color'];
-  if (stagedOnly) {
-    baseDiffArgs.push('--cached');
-  } else {
-    baseDiffArgs.push('HEAD');
-  }
-
-  try {
-    const { stdout } = await runner('git', [...baseDiffArgs, ...fileArgs], {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    diff = stdout;
-  } catch {
-    // If HEAD is unborn or error occurs, fallback to diff against the index (--cached)
-    try {
-      const { stdout } = await runner(
-        'git',
-        ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', '--cached', ...fileArgs],
-        {
-          cwd: root,
-          maxBuffer: 10 * 1024 * 1024,
-        },
-      );
-      diff = stdout;
-    } catch {
-      // Further fallback: compare staged index against empty tree hash
-      try {
-        console.debug(`[DEBUG] Comparing staged index against empty tree hash (${GIT_EMPTY_TREE_HASH}) as fallback.`);
-        const { stdout } = await runner(
-          'git',
-          [
-            '-c',
-            'core.quotepath=false',
-            'diff',
-            '--no-ext-diff',
-            '--no-color',
-            '--cached',
-            GIT_EMPTY_TREE_HASH,
-            ...fileArgs,
-          ],
-          {
-            cwd: root,
-            maxBuffer: 10 * 1024 * 1024,
-          },
-        );
-        diff = stdout;
-      } catch (err) {
-        throw new Error(`All git diff strategies failed to capture repository diff: ${err?.message || err}`, {
-          cause: err,
-        });
-      }
-    }
-  }
+  // 2. Get git diff (falls back to the index only when HEAD is unborn)
+  const diff = await runGitDiffWithUnbornFallback(runner, root, { fileArgs, stagedOnly, logFallback: true });
 
   const sanitizedDiff = stripDiffMetadata(diff);
+  // Untracked files are not in the diff (unless they were staged above), and their status line
+  // stays '??' while their content changes, so their content is folded into the hash. A
+  // staged-only snapshot reviews the index alone, so untracked files are not part of it.
+  const untrackedDigest = stagedOnly ? '' : await hashUntrackedFiles(runner, root, fileArgs);
   const diffHash = crypto
     .createHash('sha256')
     .update(sanitizedDiff || '')
+    .update(untrackedDigest ? `\0untracked\0${untrackedDigest}` : '')
     .digest('hex');
 
   // Spillover diff artifact if diff is unusually large (> 50KB)
@@ -222,69 +333,16 @@ export async function captureGitState({
     }
   }
 
-  // 4. Retrieve modified file paths
-  let changedFiles;
-  const baseNameArgs = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', '--name-only'];
-  if (stagedOnly) {
-    baseNameArgs.push('--cached');
-  } else {
-    baseNameArgs.push('HEAD');
-  }
-
-  try {
-    const { stdout } = await runner('git', [...baseNameArgs, ...fileArgs], {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-    });
-    changedFiles = stdout
-      .split('\n')
-      .map((f) => f.trim())
-      .filter(Boolean);
-  } catch {
-    // If HEAD is unborn, fallback to --cached to list staged files
-    try {
-      const { stdout } = await runner(
-        'git',
-        ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-color', '--name-only', '--cached', ...fileArgs],
-        {
-          cwd: root,
-          maxBuffer: 10 * 1024 * 1024,
-        },
-      );
-      changedFiles = stdout
-        .split('\n')
-        .map((f) => f.trim())
-        .filter(Boolean);
-    } catch {
-      // Further fallback: compare staged index against empty tree hash
-      try {
-        const { stdout } = await runner(
-          'git',
-          [
-            '-c',
-            'core.quotepath=false',
-            'diff',
-            '--no-ext-diff',
-            '--no-color',
-            '--name-only',
-            '--cached',
-            GIT_EMPTY_TREE_HASH,
-            ...fileArgs,
-          ],
-          {
-            cwd: root,
-            maxBuffer: 10 * 1024 * 1024,
-          },
-        );
-        changedFiles = stdout
-          .split('\n')
-          .map((f) => f.trim())
-          .filter(Boolean);
-      } catch {
-        changedFiles = [];
-      }
-    }
-  }
+  // 4. Retrieve modified file paths (same unborn-HEAD-only fallback as the diff above)
+  const nameOnlyOutput = await runGitDiffWithUnbornFallback(runner, root, {
+    extraArgs: ['--name-only'],
+    fileArgs,
+    stagedOnly,
+  });
+  const changedFiles = nameOnlyOutput
+    .split('\n')
+    .map((f) => f.trim())
+    .filter(Boolean);
 
   // 5. Read contents of modified files for contextual visibility (capped to prevent token blowup)
   let totalContextBytes = 0;
@@ -666,10 +724,30 @@ export function buildReviewerPrompt({
   lastValidation = null,
   activePlan = '',
   skillsContext = '',
+  declinedSuggestions = [],
 } = {}) {
   const diff = stateBefore?.diff || '';
   const modifiedFiles = stateBefore?.modifiedFilesContext || '';
   const plan = activePlan || stateBefore?.plan || '';
+
+  let declinedBlock = '';
+  if (Array.isArray(declinedSuggestions) && declinedSuggestions.length > 0) {
+    const entries = declinedSuggestions
+      .map(
+        (d) =>
+          `- [${d.severity || 'unrated'}] ${String(d.text || '').trim()}\n  Declined because: ${String(d.reason || '').trim()}`,
+      )
+      .join('\n');
+    declinedBlock = `
+PREVIOUSLY DECLINED SUGGESTIONS:
+The implementer declined these earlier suggestions without changing the code, for the reasons given.
+Do not raise one again if its reason holds. If you raise one again, explain why the reason is wrong.
+
+<declined_suggestions>
+${entries}
+</declined_suggestions>
+`;
+  }
 
   let validationBlock = '';
   if (lastValidation && !lastValidation.success) {
@@ -703,7 +781,7 @@ Prioritize suggestions that directly address and resolve these failures.
 
 You are an expert principal software engineer performing a strict, constructive pull request (PR) review on the staged git diff against the approved plan (in plans/current.md).
 Your task is ONLY to review the code and output a numbered list of actionable suggestions within the scope of the plan.
-${validationBlock}
+${validationBlock}${declinedBlock}
 Review Focus & Principles:
 1. Analyze for Impact: Focus strictly on significant issues:
    - Bugs & Logic Flaws: Edge cases, off-by-one errors, state mutation risks, unhandled null/undefined values.
@@ -1029,6 +1107,94 @@ export function extractCompletedSuggestionIds(agentOutput = '', remainingSuggest
   return [];
 }
 
+/** Matches `<declined_suggestion id="N">reason</declined_suggestion>` tags. */
+const DECLINED_SUGGESTION_TAG =
+  /<declined_suggestion\b[^>]*\bid=["']?(\d+)["']?[^>]*>([\s\S]*?)<\/declined_suggestion>/gi;
+
+/** Placeholder reason shown in the implementer prompt; a decline that copies it is ignored. */
+export const DECLINE_REASON_PLACEHOLDER = 'Why no change is needed...';
+
+/**
+ * Adds declined suggestions to a running list, skipping any already in it. A reviewer may raise
+ * the same suggestion again in a later iteration (suggestion IDs restart each iteration), and
+ * listing it once keeps the reviewer prompt and the summary short. Suggestions are the same
+ * when their severity and text match, ignoring case and whitespace.
+ * @param {Array<{severity?: string, text?: string, reason?: string}>} list - Updated in place
+ * @param {Array<{severity?: string, text?: string, reason?: string}>} incoming
+ * @returns {Array<object>} The list
+ */
+export function mergeDeclined(list, incoming) {
+  const keyOf = (entry) =>
+    `${String(entry?.severity || '').toLowerCase()}|${String(entry?.text || entry?.reason || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()}`;
+  const seen = new Set(list.map(keyOf));
+  for (const entry of incoming) {
+    const key = keyOf(entry);
+    if (!seen.has(key)) {
+      seen.add(key);
+      list.push(entry);
+    }
+  }
+  return list;
+}
+
+/**
+ * Extracts the suggestions the implementer declined, each with its stated reason. A decline
+ * needs a non-empty reason that is not the prompt's placeholder text and an ID that is still
+ * pending; anything else is ignored.
+ *
+ * @param {string} [agentOutput='']
+ * @param {Array<{id: number}>} [remainingSuggestions=[]]
+ * @returns {Array<{id: number, reason: string}>}
+ */
+export function extractDeclinedSuggestions(agentOutput = '', remainingSuggestions = []) {
+  if (typeof agentOutput !== 'string') {
+    return [];
+  }
+  const declined = new Map();
+  for (const match of agentOutput.matchAll(DECLINED_SUGGESTION_TAG)) {
+    const id = parseInt(match[1], 10);
+    const reason = match[2].replace(/\s+/g, ' ').trim();
+    const isPlaceholder =
+      reason.replace(/[.\s]+$/, '').toLowerCase() === DECLINE_REASON_PLACEHOLDER.replace(/[.\s]+$/, '').toLowerCase();
+    if (reason && !isPlaceholder && !declined.has(id) && remainingSuggestions.some((s) => s.id === id)) {
+      declined.set(id, reason);
+    }
+  }
+  return [...declined].map(([id, reason]) => ({ id, reason }));
+}
+
+/**
+ * Removes declined-suggestion tags, so the words in a decline reason ("already fixed in
+ * suggestion 2") are not read as a completion claim.
+ * @param {string} agentOutput
+ * @returns {string}
+ */
+function stripDeclinedSuggestions(agentOutput) {
+  return typeof agentOutput === 'string' ? agentOutput.replace(DECLINED_SUGGESTION_TAG, '') : agentOutput;
+}
+
+/**
+ * Reports whether a change result shows a code change. Plan edits do not count: the implementer
+ * is told to append to the plan, so a plan-only change is no evidence that a suggestion was done.
+ * @param {boolean|{hasChanged?: boolean, diffChanged?: boolean, statusChanged?: boolean}} result
+ * @returns {boolean}
+ */
+export function hasCodeChange(result) {
+  if (typeof result === 'boolean') {
+    return result;
+  }
+  if (!result) {
+    return false;
+  }
+  if ('diffChanged' in result || 'statusChanged' in result) {
+    return Boolean(result.diffChanged || result.statusChanged);
+  }
+  return Boolean(result.hasChanged);
+}
+
 /**
  * Builds prompt for batch suggestion iteration within the implementation Ralph loop.
  *
@@ -1047,6 +1213,7 @@ export function buildBatchSuggestionImplementationPrompt({
     'node .gemini/skills/code-validation/scripts/test.js all',
   ],
   skillsContext = '',
+  heldDeclineIds = [],
 } = {}) {
   const diff = stateBefore?.diff || '';
   const modifiedFiles = stateBefore?.modifiedFilesContext || '';
@@ -1089,6 +1256,15 @@ Prioritize resolving these failures cleanly.
 `;
   }
 
+  // A decline is held when code changes from an earlier attempt are still unaccounted for;
+  // without saying so, the agent would repeat the same decline every attempt.
+  const heldDeclineBlock =
+    heldDeclineIds.length > 0
+      ? `
+NOTE: Your previous decline of suggestion(s) ${heldDeclineIds.map((id) => `#${id}`).join(', ')} was not accepted because code changes made since the last accepted suggestion are still in the workspace and are not accounted for. Either claim the suggestion those changes implement with a <completed_suggestion> tag, or revert those changes before declining again.
+`
+      : '';
+
   const formattedRemaining = remainingSuggestions
     .map((s, idx) => `${idx + 1}. [${s.severity}] (Original #${s.id}) ${s.text}`)
     .join('\n');
@@ -1100,7 +1276,7 @@ There are ${remainingSuggestions.length} remaining suggestion(s) to implement:
 <remaining_suggestions>
 ${formattedRemaining}
 </remaining_suggestions>
-${validationBlock}
+${validationBlock}${heldDeclineBlock}
 Instructions & Constraints:
 - On your first turn, call update_topic with a descriptive "title", "summary", and a granular "strategic_intent" (e.g. title: "Implement Suggestions ${currentSuggestionIndex}-${Math.min(currentSuggestionIndex + 2, totalSuggestions)}/${totalSuggestions}", strategic_intent: "Implement suggestion ${currentSuggestionIndex} in the affected file"). Update the topic with a new "strategic_intent" whenever your concrete objective changes.
 - You may implement UP TO 3 SUGGESTIONS in this single turn if they are related or straightforward. Do not overwhelm the turn budget.
@@ -1116,6 +1292,8 @@ Instructions & Constraints:
 ${validationClause}
 - When finished, include a tag indicating WHICH suggestions were implemented (comma-separated if multiple):
   <completed_suggestion id="${remainingSuggestions[0]?.id || 1}">Brief summary of the fixes...</completed_suggestion>
+- A completed suggestion must change the code; a claim with no code change stays pending. If a suggestion is already satisfied, does not apply, or would make the code worse, do NOT make a placeholder edit. Decline it instead, one tag per suggestion, where N is the suggestion's ID, with the specific reason:
+  <declined_suggestion id="N">${DECLINE_REASON_PLACEHOLDER}</declined_suggestion>
 ${skillsContext ? `\n${skillsContext}\n` : ''}
 <active_plan>
 ${plan}
@@ -1738,6 +1916,15 @@ export async function runRalphLoop(options = {}) {
     if (!isCompleted && consecutiveNoProgress >= noProgressLimit) {
       if (sessionError) {
         completionReason = `Agent session failed with error for ${consecutiveNoProgress} consecutive iteration(s): ${sessionError.message}`;
+      } else if (validationResult.success) {
+        // Reached only when implementation was requested but the agent changed nothing.
+        completionReason = `No progress made for ${consecutiveNoProgress} consecutive iterations: implementation was requested, but no repository changes were made.`;
+        // Repeated declines mean the reviewer and implementer disagree, not that the agent stalled.
+        const declinedLast = Array.isArray(iterationMeta?.declined) ? iterationMeta.declined : [];
+        if (declinedLast.length > 0) {
+          const titles = declinedLast.map((d) => `#${d.id} [${d.severity}] ${String(d.text || '').slice(0, 80)}`);
+          completionReason += ` The implementer declined ${declinedLast.length} suggestion(s) in the last iteration, so the reviewer and implementer disagree: ${titles.join('; ')}.`;
+        }
       } else {
         completionReason = `No progress made for ${consecutiveNoProgress} consecutive iterations while validation failed.`;
       }
@@ -1819,7 +2006,7 @@ export const DEFAULT_IMPLEMENTER_INSTRUCTIONS =
  * and staging the code before returning to the outer review loop.
  *
  * @param {Object} [options]
- * @returns {Promise<{success: boolean, completed: boolean, totalSuggestions: number, implementedCount: number, iterations: number}>}
+ * @returns {Promise<{success: boolean, completed: boolean, totalSuggestions: number, implementedCount: number, declined: Array<{id: number, severity: string, text: string, reason: string}>, iterations: number}>}
  */
 export async function runImplementationRalphLoop(options = {}) {
   const {
@@ -1872,6 +2059,7 @@ export async function runImplementationRalphLoop(options = {}) {
       completed: true,
       totalSuggestions: 0,
       implementedCount: 0,
+      declined: [],
       iterations: 0,
     };
   }
@@ -1879,6 +2067,7 @@ export async function runImplementationRalphLoop(options = {}) {
   let implementedCount = 0;
   let innerIteration = 0;
   let lastValidation = null;
+  const declined = [];
 
   logger(
     `\n🔄 [Inner Implementation Ralph Loop] Initiating incremental implementation of ${totalSuggestions} suggestion(s)...`,
@@ -1886,6 +2075,11 @@ export async function runImplementationRalphLoop(options = {}) {
 
   // maxIterations regular attempts + 1 final exhaustion fallback attempt using the Pro thinking model
   const maxTotalAttempts = maxIterations + 1;
+  // State when suggestions were last accepted (or the loop started). A change made in an
+  // attempt whose validation failed still counts as evidence when a later attempt claims it.
+  let acceptedBaseline = null;
+  // IDs whose decline was held back in the previous attempt, so the next prompt can explain why.
+  let heldDeclineIds = [];
 
   while (remaining.length > 0 && innerIteration < maxTotalAttempts) {
     innerIteration++;
@@ -1919,6 +2113,7 @@ export async function runImplementationRalphLoop(options = {}) {
       planPath: resolvedPlanPath,
       stageBeforeIteration: false,
     });
+    acceptedBaseline ??= attemptStateBefore;
 
     const prompt = buildBatchSuggestionImplementationPrompt({
       remainingSuggestions: remaining,
@@ -1929,7 +2124,9 @@ export async function runImplementationRalphLoop(options = {}) {
       totalSuggestions,
       validationCommands,
       skillsContext,
+      heldDeclineIds,
     });
+    heldDeclineIds = [];
 
     const instructions = implementerInstructions;
 
@@ -1955,8 +2152,11 @@ export async function runImplementationRalphLoop(options = {}) {
       agentOutput = `Error: ${err.message}`;
     }
 
-    const attemptedIds = extractCompletedSuggestionIds(agentOutput, remaining, logger);
-
+    const declinedNow = sessionError ? [] : extractDeclinedSuggestions(agentOutput, remaining);
+    const declinedIds = new Set(declinedNow.map((d) => d.id));
+    const attemptedIds = extractCompletedSuggestionIds(stripDeclinedSuggestions(agentOutput), remaining, logger).filter(
+      (id) => !declinedIds.has(id),
+    );
     // Capture state after implementer execution
     const stateAfter = await captureFn({
       repoRoot: root,
@@ -1965,6 +2165,10 @@ export async function runImplementationRalphLoop(options = {}) {
     });
     const changeResult = detectFn(attemptStateBefore, stateAfter);
     const stateChanged = typeof changeResult === 'boolean' ? changeResult : Boolean(changeResult?.hasChanged);
+    // Evidence for a claim is a code change since the last accepted suggestion; plan edits alone do not count.
+    // A change within this attempt alone is not enough: reverting an earlier failed attempt back to the
+    // accepted state changes the tree but implements nothing.
+    const changedSinceAccepted = hasCodeChange(detectFn(acceptedBaseline, stateAfter));
 
     // Deterministic Backpressure: validate after each suggestion
     let validationResult = sessionError
@@ -1997,7 +2201,14 @@ export async function runImplementationRalphLoop(options = {}) {
     lastValidation = validationResult;
 
     if (validationResult.success) {
-      if (attemptedIds.length > 0) {
+      if (attemptedIds.length > 0 && !changedSinceAccepted) {
+        // The agent's claim alone is not evidence: without a repository change the claimed
+        // suggestions stay pending so they are retried instead of silently dropped.
+        logger(
+          `⚠️ [Inner Loop] Implementer claimed suggestion ID(s) ${attemptedIds.join(', ')} but made no repository changes. Keeping them pending.`,
+        );
+      } else if (attemptedIds.length > 0) {
+        acceptedBaseline = stateAfter;
         for (const attemptedId of attemptedIds) {
           const completedIdx = remaining.findIndex((s) => s.id === attemptedId);
           if (completedIdx !== -1) {
@@ -2008,14 +2219,15 @@ export async function runImplementationRalphLoop(options = {}) {
             );
           }
         }
-      } else if (stateChanged && remaining.length > 0) {
-        // Fallback only if the repository state actually changed during this attempt and validation passed
+      } else if (changedSinceAccepted && remaining.length > 0 && declinedNow.length === 0) {
+        // Fallback only if the repository state changed since the last accepted suggestion and validation passed
+        acceptedBaseline = stateAfter;
         const removed = remaining.shift();
         implementedCount++;
         logger(
           `✅ [Inner Loop] Verified repository changes and deterministic validation for suggestion #${removed.id} [${removed.severity}]. (${remaining.length} remaining)`,
         );
-      } else {
+      } else if (declinedNow.length === 0) {
         logger(
           `⚠️ [Inner Loop] Implementer emitted no completion ID and made no code changes. Suggestion #${currentSuggestion.id} remains unaddressed.`,
         );
@@ -2025,21 +2237,51 @@ export async function runImplementationRalphLoop(options = {}) {
         `⚠️ [Inner Loop] Validation failed for suggestion ID(s) ${attemptedIds.join(', ')}. Retrying with automated backpressure...`,
       );
     }
+
+    // A decline needs no repository change, so it settles only when no code change since the
+    // last accepted suggestion is left over. Otherwise those edits (from this attempt or an
+    // earlier failed one) would be staged and committed under a "declined" label, so the
+    // suggestion stays pending until a claim accounts for the edits.
+    if (declinedNow.length > 0) {
+      const unacceptedChange = hasCodeChange(detectFn(acceptedBaseline, stateAfter));
+      if (unacceptedChange) {
+        heldDeclineIds = declinedNow.map((d) => d.id);
+        logger(
+          `⚠️ [Inner Loop] Implementer declined suggestion ID(s) ${declinedNow.map((d) => d.id).join(', ')}, but code changes since the last accepted suggestion are not accounted for. Keeping them pending.`,
+        );
+      } else {
+        for (const { id, reason } of declinedNow) {
+          const idx = remaining.findIndex((s) => s.id === id);
+          const [removed] = remaining.splice(idx, 1);
+          declined.push({ id, severity: removed.severity, text: removed.text, reason });
+          logger(
+            `🚫 [Inner Loop] Implementer declined suggestion #${id} [${removed.severity}]: ${reason} (${remaining.length} remaining)`,
+          );
+        }
+      }
+    }
   }
 
   // Only stage code if all suggestions were successfully implemented and last validation passed
+  let stagingError = null;
   if (remaining.length === 0 && (!lastValidation || lastValidation.success)) {
     logger(`\n📦 [Inner Loop] Staging all implemented changes...`);
-    if (typeof stageFn === 'function') {
-      await stageFn({ repoRoot: root });
-    } else {
-      try {
+    try {
+      if (typeof stageFn === 'function') {
+        await stageFn({ repoRoot: root });
+      } else {
         const stageScript = path.join(root, '.gemini/skills/git/scripts/stage-files.js');
-        await execFileAsync('node', [stageScript, '--all'], { cwd: root });
+        // --all only covers tracked files; --include-untracked also stages files the fixer created.
+        await execFileAsync(process.execPath, [stageScript, '--all', '--include-untracked'], { cwd: root });
         logger(`✅ Successfully staged code via git skill stage-files.js.`);
-      } catch (err) {
-        logger(`⚠️ Could not stage files via skill: ${err.message}`);
       }
+    } catch (err) {
+      if (isAbortError(err)) {
+        throw err;
+      }
+      // Unstaged fixes would be invisible to the next review pass, so a staging failure fails the iteration.
+      stagingError = err;
+      logger(`❌ [Inner Loop] Could not stage implemented changes: ${err?.message || err}`);
     }
   } else {
     logger(
@@ -2047,13 +2289,36 @@ export async function runImplementationRalphLoop(options = {}) {
     );
   }
 
+  // Declines leave `remaining` without a passing validation, so the result checks it too.
+  const validationFailed = Boolean(lastValidation) && !lastValidation.success;
+  const succeeded = remaining.length === 0 && !validationFailed && !stagingError;
   return {
-    success: remaining.length === 0,
-    completed: remaining.length === 0,
+    success: succeeded,
+    completed: succeeded,
     totalSuggestions,
     implementedCount,
+    declined,
     iterations: innerIteration,
+    ...(stagingError ? { stagingError } : {}),
+    ...(remaining.length === 0 && validationFailed ? { validationFailed: true } : {}),
   };
+}
+
+/**
+ * Builds the error message for a failed inner implementation loop. A staging failure, or a
+ * validation that still fails once every suggestion is implemented or declined, is reported
+ * as such, because the suggestion count alone would not explain it.
+ * @param {{implementedCount: number, totalSuggestions: number, stagingError?: Error, validationFailed?: boolean}} innerResult
+ * @returns {string}
+ */
+export function describeInnerLoopFailure(innerResult) {
+  if (innerResult?.stagingError) {
+    return `Inner implementation loop could not stage the implemented changes: ${innerResult.stagingError.message || innerResult.stagingError}`;
+  }
+  if (innerResult?.validationFailed) {
+    return 'Inner implementation loop failed: validation still fails after every suggestion was implemented or declined.';
+  }
+  return `Inner implementation loop failed: only ${innerResult?.implementedCount ?? 0}/${innerResult?.totalSuggestions ?? 0} suggestions implemented.`;
 }
 
 export const DEFAULT_REVIEWER_INSTRUCTIONS =
@@ -2071,7 +2336,8 @@ export const DEFAULT_REVIEWER_INSTRUCTIONS =
  * @param {string} [options.flashModel='gemini-3.8-flash'] - Flash model for implementing suggestions
  * @param {string} [options.flashLiteModel='gemini-3.1-flash-lite'] - Flash-Lite model for tallying counts
  * @param {Object} [options.models] - Models dictionary containing { pro, flash, flash_lite }
- * @returns {Promise<{success: boolean, completed: boolean, iterations: number, reason: string, finalState: Object, validationResult: Object, history: Array<Object>}>}
+ * @returns {Promise<{success: boolean, completed: boolean, iterations: number, reason: string, finalState: Object, validationResult: Object, history: Array<Object>, declined: Array<{id: number, severity: string, text: string, reason: string}>}>}
+ *   `declined` lists every suggestion the implementer declined, so callers can show them.
  */
 export async function runReviewRalphLoop(options = {}) {
   const {
@@ -2110,6 +2376,10 @@ export async function runReviewRalphLoop(options = {}) {
     skillsContext = '';
   }
 
+  // Suggestions the implementer declined in earlier iterations, shown to later reviewers so the
+  // same suggestion is not raised (and declined) again on every pass.
+  const declinedSoFar = [];
+
   const reviewIterationRunner = async ({
     iteration,
     maxIterations: totalIterations,
@@ -2130,6 +2400,7 @@ export async function runReviewRalphLoop(options = {}) {
       lastValidation,
       activePlan: stateBefore.plan,
       skillsContext,
+      declinedSuggestions: declinedSoFar,
     });
 
     const reviewerInstructions = DEFAULT_REVIEWER_INSTRUCTIONS;
@@ -2255,24 +2526,24 @@ export async function runReviewRalphLoop(options = {}) {
       implementerInstructions: restOptions.implementerInstructions || DEFAULT_IMPLEMENTER_INSTRUCTIONS,
     });
 
+    mergeDeclined(declinedSoFar, innerResult?.declined || []);
     const isSuccess = Boolean(innerResult?.success);
-    const failureMsg = !isSuccess
-      ? `Inner implementation loop failed: only ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented.`
-      : null;
+    const failureMsg = !isSuccess ? describeInnerLoopFailure(innerResult) : null;
 
     return {
-      agentOutput: `Inner Implementation Loop completed: ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented across ${innerResult.iterations} iteration(s).`,
+      agentOutput: `Inner Implementation Loop completed: ${innerResult.implementedCount}/${innerResult.totalSuggestions} suggestions implemented${innerResult.declined?.length ? `, ${innerResult.declined.length} declined (${innerResult.declined.map((d) => `#${d.id}: ${d.reason}`).join('; ')})` : ''} across ${innerResult.iterations} iteration(s).`,
       shouldImplement: true,
       tally,
       suggestionsText,
       innerResult,
+      declined: innerResult?.declined || [],
       ...(failureMsg ? { error: new Error(failureMsg) } : {}),
     };
   };
 
   const requireInitialDiff = options.requireInitialDiff !== undefined ? options.requireInitialDiff : true;
 
-  return runRalphLoop({
+  const loopResult = await runRalphLoop({
     iterationRunner: reviewIterationRunner,
     validator,
     repoRoot,
@@ -2285,4 +2556,6 @@ export async function runReviewRalphLoop(options = {}) {
     ...restOptions,
     requireInitialDiff,
   });
+  // Declines are otherwise only visible in one iteration's log, so return them for the summary
+  return { ...loopResult, declined: [...declinedSoFar] };
 }

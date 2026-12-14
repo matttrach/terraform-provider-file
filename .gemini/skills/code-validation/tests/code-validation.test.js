@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath, URL } from 'node:url';
 
@@ -15,7 +15,9 @@ import {
   parseRulePrerequisites,
   parseLintArgs,
   runLint,
+  fallbackReason,
   SUPPORTED_MODES as LINT_MODES,
+  listShellScripts,
 } from '../scripts/lint.js';
 import { parseReviewArgs, runReview } from '../scripts/review.js';
 import {
@@ -26,7 +28,15 @@ import {
   SUPPORTED_MODES as TEST_MODES,
   withIsolatedGitConfig,
 } from '../scripts/test.js';
-import { getRepoRoot, isMainModule, makeTargetExists, resolveNodeBin, runCommand } from '../scripts/utils.js';
+import {
+  explainMissingTool,
+  getRepoRoot,
+  isMainModule,
+  makeTargetExists,
+  makeTargetStatus,
+  resolveNodeBin,
+  runCommand,
+} from '../scripts/utils.js';
 import { formatSummary, parseValidateArgs, runValidate } from '../scripts/validate.js';
 import { parseOrchestratorArgs } from '../../../orchestrator/orchestrator.js';
 
@@ -544,6 +554,146 @@ test('code-validation skill - execution integration', async (t) => {
     assert.deepStrictEqual(executed[0].args, ['lint', '--no-progress', '**/*']);
   });
 
+  await t.test('runLint shellcheck and tests modes fall back when make targets are missing', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-lint-fallback-'));
+    try {
+      await fs.writeFile(path.join(dir, 'a.sh'), '#!/bin/sh\n');
+      await fs.writeFile(path.join(dir, '-b.sh'), '#!/bin/sh\n');
+      await fs.mkdir(path.join(dir, 'test'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'test', 'go.mod'), 'module test\n');
+      const executed = [];
+      const runner = async (cmd, args, opts) => {
+        executed.push({ cmd, args, cwd: opts?.cwd });
+        if (cmd === 'make') {
+          return { success: false, code: 2, stdout: '', stderr: `make: *** No rule to make target '${args[1]}'.` };
+        }
+        if (cmd === 'git') {
+          return { success: true, code: 0, stdout: 'a.sh\0-b.sh\0deleted.sh\0', stderr: '' };
+        }
+        if (cmd === 'gofmt') {
+          return { success: true, code: 0, stdout: 'x_test.go\n', stderr: '' };
+        }
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+
+      const sc = await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(sc.success, true);
+      const scCall = executed.find((e) => e.cmd === 'shellcheck');
+      // Deleted files are skipped and dash-prefixed paths cannot be parsed as options
+      assert.deepStrictEqual(scCall.args, ['-x', './-b.sh', 'a.sh']);
+      assert.match(sc.stdout, /lint-shellcheck' not found/);
+
+      const tl = await runLint({ mode: 'tests', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.ok(executed.some((e) => e.cmd === 'golangci-lint' && e.cwd === path.join(dir, 'test')));
+      // Unformatted files fail the run
+      assert.strictEqual(tl.success, false);
+      assert.match(tl.stderr, /need formatting/);
+
+      // A present make target is preferred
+      executed.length = 0;
+      const withTarget = async (cmd, args, opts) => {
+        executed.push({ cmd, args, cwd: opts?.cwd });
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+      await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: withTarget });
+      assert.deepStrictEqual(executed.at(-1).args, ['lint-shellcheck']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('runLint fallbacks report failures clearly', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-lint-fallback-fail-'));
+    const noMake = { success: false, code: 2, stdout: '', stderr: "make: *** No rule to make target 'x'." };
+    const enoent = (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    // Builds a runner where `make` reports a missing target and `overrides[cmd]` decides other results.
+    const runnerWith = (overrides) => async (cmd, args) => {
+      if (cmd === 'make') {
+        return noMake;
+      }
+      if (overrides[cmd]) {
+        return overrides[cmd](cmd, args);
+      }
+      return { success: true, code: 0, stdout: '', stderr: '' };
+    };
+    const run = (mode, overrides) => runLint({ mode, cwd: dir, stdio: 'pipe', commandRunner: runnerWith(overrides) });
+    try {
+      await fs.writeFile(path.join(dir, 'a.sh'), '#!/bin/sh\n');
+      const listed = () => ({ success: true, code: 0, stdout: 'a.sh\0', stderr: '' });
+
+      // shellcheck not installed: exit 127 with an actionable message, keeping the fallback note
+      const missingSc = await run('shellcheck', { git: listed, shellcheck: enoent });
+      assert.strictEqual(missingSc.success, false);
+      assert.strictEqual(missingSc.code, 127);
+      assert.match(missingSc.stderr, /'shellcheck' is not installed or not on PATH/);
+      assert.doesNotMatch(missingSc.stderr, /ENOENT/);
+      assert.match(missingSc.stdout, /lint-shellcheck' not found/);
+
+      // git ls-files failure
+      const gitFail = await run('shellcheck', {
+        git: () => ({ success: false, code: 128, stdout: '', stderr: 'fatal: not a git repository' }),
+      });
+      assert.strictEqual(gitFail.success, false);
+      assert.strictEqual(gitFail.code, 128);
+      assert.match(gitFail.stderr, /Could not list shell scripts with git: fatal: not a git repository/);
+
+      // git not installed
+      const gitMissing = await run('shellcheck', { git: enoent });
+      assert.strictEqual(gitMissing.code, 127);
+      assert.match(gitMissing.stderr, /'git' is not installed/);
+
+      // No shell scripts: success without running shellcheck
+      let scRan = false;
+      const none = await run('shellcheck', {
+        git: () => ({ success: true, code: 0, stdout: '', stderr: '' }),
+        shellcheck: () => {
+          scRan = true;
+          return { success: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.strictEqual(none.success, true);
+      assert.match(none.stdout, /No shell scripts found/);
+      assert.strictEqual(scRan, false);
+
+      // tests mode without test/go.mod is skipped
+      const skipped = await run('tests', {});
+      assert.strictEqual(skipped.success, true);
+      assert.match(skipped.stdout, /Skipping tests lint: no make target 'lint-tests' and no test\/go\.mod/);
+
+      await fs.mkdir(path.join(dir, 'test'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'test', 'go.mod'), 'module test\n');
+
+      // gofmt failure (not a formatting finding)
+      const fmtFail = await run('tests', {
+        gofmt: () => ({ success: false, code: 2, stdout: '', stderr: 'x.go:1:1: expected package' }),
+      });
+      assert.strictEqual(fmtFail.success, false);
+      assert.strictEqual(fmtFail.code, 2);
+      assert.match(fmtFail.stderr, /gofmt failed in test\/: x\.go:1:1: expected package/);
+
+      // golangci-lint not installed: its 127 takes precedence and gofmt still runs
+      let gofmtRan = false;
+      const lintMissing = await run('tests', {
+        'golangci-lint': enoent,
+        gofmt: () => {
+          gofmtRan = true;
+          return { success: true, code: 0, stdout: '', stderr: '' };
+        },
+      });
+      assert.strictEqual(lintMissing.success, false);
+      assert.strictEqual(lintMissing.code, 127);
+      assert.match(lintMissing.stderr, /'golangci-lint' is not installed/);
+      assert.strictEqual(gofmtRan, true);
+
+      // gofmt not installed
+      const gofmtMissing = await run('tests', { gofmt: enoent });
+      assert.strictEqual(gofmtMissing.code, 127);
+      assert.match(gofmtMissing.stderr, /'gofmt' is not installed/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('runLint mode all executes make lint', async () => {
     const executed = [];
     const mockRunner = async (cmd, args) => {
@@ -561,6 +711,33 @@ test('code-validation skill - execution integration', async (t) => {
       assert.deepStrictEqual(executed[0].args, ['lint']);
     } finally {
       await fs.rm(goDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  await t.test('runLint explains a missing make or tool in every mode', async () => {
+    const missing = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    const goDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-missing-go-'));
+    const plainDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-missing-plain-'));
+    await fs.writeFile(path.join(goDir, 'go.mod'), 'module test\n', 'utf8');
+    try {
+      const cases = [
+        { mode: 'all', cwd: goDir, fix: false, tool: 'make' },
+        { mode: 'all', cwd: goDir, fix: true, tool: 'make' },
+        { mode: 'all', cwd: plainDir, fix: false, tool: 'make' },
+        { mode: 'prettier', cwd: plainDir, fix: false, tool: 'prettier' },
+        { mode: 'custom', cwd: plainDir, fix: false, tool: 'make' },
+      ];
+      for (const { mode, cwd, fix, tool } of cases) {
+        const res = await runLint({ mode, cwd, fix, stdio: 'pipe', commandRunner: missing });
+        const label = `${mode} fix=${fix} in ${path.basename(cwd)}`;
+        assert.strictEqual(res.success, false, label);
+        assert.strictEqual(res.code, 127, label);
+        assert.match(res.stderr, new RegExp(`'${tool}' is not installed or not on PATH`), label);
+        assert.doesNotMatch(res.stderr, /spawn \S+ ENOENT/, label);
+      }
+    } finally {
+      await fs.rm(goDir, { recursive: true, force: true });
+      await fs.rm(plainDir, { recursive: true, force: true });
     }
   });
 
@@ -1338,8 +1515,117 @@ async function withTempRepo(files, fn) {
 test('code-validation skill - downstream layout support', async (t) => {
   await t.test('makeTargetExists distinguishes defined and missing targets', async () => {
     const { runner } = makeTargetRunner(['testacc']);
-    assert.strictEqual(await makeTargetExists('testacc', { cwd: '/x', commandRunner: runner }), true);
-    assert.strictEqual(await makeTargetExists('acc', { cwd: '/x', commandRunner: runner }), false);
+    assert.strictEqual(await makeTargetExists('testacc', { cwd: os.tmpdir(), commandRunner: runner }), true);
+    assert.strictEqual(await makeTargetExists('acc', { cwd: os.tmpdir(), commandRunner: runner }), false);
+  });
+
+  await t.test('makeTargetExists reports false when make is not installed', async () => {
+    const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    assert.strictEqual(
+      await makeTargetExists('lint-shellcheck', { cwd: os.tmpdir(), commandRunner: missingMake }),
+      false,
+    );
+    // An unrelated make failure (e.g. a recipe error under -n) still means the target exists
+    const recipeError = async () => ({ success: false, code: 2, stdout: '', stderr: 'make: *** [x] Error 1' });
+    assert.strictEqual(
+      await makeTargetExists('lint-shellcheck', { cwd: os.tmpdir(), commandRunner: recipeError }),
+      true,
+    );
+  });
+
+  await t.test('makeTargetStatus tells a missing make apart from a missing target', async () => {
+    const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: missingMake }), 'no-make');
+    const { runner } = makeTargetRunner(['unit']);
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: runner }), 'exists');
+    assert.strictEqual(await makeTargetStatus('test', { cwd: os.tmpdir(), commandRunner: runner }), 'missing');
+  });
+
+  await t.test('makeTargetStatus only treats a spawn error of make itself as a missing make', async () => {
+    // make's own output can name another program's spawn error; that is a recipe failure, not a missing make
+    const cmakeMissing = async () => ({
+      success: false,
+      code: 2,
+      stdout: '',
+      stderr: 'Error: spawn cmake ENOENT\nmake: *** [unit] Error 1',
+    });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: cmakeMissing }), 'exists');
+    const quoted = async () => ({ success: false, code: 2, stdout: '', stderr: 'tool: spawn make ENOENT (retrying)' });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: quoted }), 'exists');
+    const absolute = async () => ({ success: false, code: 1, stdout: '', stderr: 'spawn /usr/bin/make ENOENT' });
+    assert.strictEqual(await makeTargetStatus('unit', { cwd: os.tmpdir(), commandRunner: absolute }), 'no-make');
+  });
+
+  await t.test('makeTargetStatus reports a missing directory instead of a missing make', async () => {
+    const missingDir = path.join(os.tmpdir(), `no-such-dir-${process.pid}-${Date.now()}`);
+    // The real spawn fails with ENOENT for the missing cwd, the same error as a missing make
+    await assert.rejects(makeTargetStatus('unit', { cwd: missingDir }), /Directory not found: .*no-such-dir-/);
+  });
+
+  await t.test('test all fails instead of passing when the makefile cannot run without make', async () => {
+    const executed = [];
+    const runner = async (cmd, args) => {
+      executed.push([cmd, ...args]);
+      if (cmd === 'make') {
+        return { success: false, code: 1, stdout: '', stderr: 'spawn make ENOENT' };
+      }
+      return { success: true, code: 0, stdout: '', stderr: '' };
+    };
+    const files = { '.gemini/hooks/x.test.js': '' };
+    await withTempRepo({ ...files, GNUmakefile: 'unit:\n\tgo test ./...\n' }, async (dir) => {
+      const res = await runTest({ mode: 'all', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, false);
+      assert.match(res.stderr, /make is not installed, so the unit tests/);
+      assert.ok(
+        executed.some(([cmd]) => cmd === process.execPath),
+        'the script suites still run',
+      );
+    });
+    // Without a makefile there are no make-based tests to miss
+    await withTempRepo(files, async (dir) => {
+      const res = await runTest({ mode: 'all', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, true);
+    });
+  });
+
+  await t.test('runLint shellcheck falls back to shellcheck when make is not installed', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-no-make-'));
+    try {
+      await fs.writeFile(path.join(dir, 'a.sh'), '#!/bin/sh\n');
+      const executed = [];
+      const runner = async (cmd) => {
+        executed.push(cmd);
+        if (cmd === 'make') {
+          return { success: false, code: 1, stdout: '', stderr: 'spawn make ENOENT' };
+        }
+        if (cmd === 'git') {
+          return { success: true, code: 0, stdout: 'a.sh\0', stderr: '' };
+        }
+        return { success: true, code: 0, stdout: '', stderr: '' };
+      };
+      const res = await runLint({ mode: 'shellcheck', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, true);
+      assert.deepStrictEqual(executed, ['make', 'git', 'shellcheck']);
+      // The note names the real cause rather than a missing target
+      const output = `${res.stdout}\n${res.stderr}`;
+      assert.match(output, /'make' is not installed \(needed for target 'lint-shellcheck'\); running shellcheck/);
+      assert.doesNotMatch(output, /not found/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('runLint tests says make is missing, not the target, when it falls back', async () => {
+    await withTempRepo({ 'test/go.mod': 'module x\n' }, async (dir) => {
+      const runner = async (cmd) =>
+        cmd === 'make'
+          ? { success: false, code: 1, stdout: '', stderr: 'spawn make ENOENT' }
+          : { success: true, code: 0, stdout: '', stderr: '' };
+      const res = await runLint({ mode: 'tests', cwd: dir, stdio: 'pipe', commandRunner: runner });
+      assert.strictEqual(res.success, true);
+      assert.match(`${res.stdout}\n${res.stderr}`, /'make' is not installed \(needed for target 'lint-tests'\)/);
+    });
+    assert.strictEqual(fallbackReason('lint-tests', 'missing'), "make target 'lint-tests' not found");
   });
 
   await t.test('makeTargetExists works against a real makefile', async () => {
@@ -1357,6 +1643,15 @@ test('code-validation skill - downstream layout support', async (t) => {
       runs().map((c) => c.args),
       [['test']],
     );
+  });
+
+  await t.test('unit reports a missing make with an actionable message', async () => {
+    const missingMake = async (cmd) => ({ success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` });
+    const res = await runTest({ mode: 'unit', cwd: os.tmpdir(), stdio: 'pipe', commandRunner: missingMake });
+    assert.strictEqual(res.success, false);
+    assert.strictEqual(res.code, 127);
+    assert.match(res.stderr, /'make' is not installed or not on PATH/);
+    assert.doesNotMatch(res.stderr, /ENOENT/);
   });
 
   await t.test('acc falls back to make testacc when the acc target is missing', async () => {
@@ -1636,5 +1931,112 @@ test('code-validation skill - entry points', async (t) => {
         await fs.rm(tmp, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test('listShellScripts includes shebang scripts without a shell extension', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-shebang-'));
+  try {
+    const files = {
+      'a.sh': 'echo a\n',
+      '.envrc': '#!/usr/bin/env bash\nexport A=1\n',
+      'bin/tool': '#!/bin/sh -e\necho\n',
+      'scripts/env-split': '#!/usr/bin/env -S bash -e\necho\n',
+      'run.py': '#!/usr/bin/env python3\n',
+      'README.md': '#!/bin/sh\n',
+      'x.js': '#!/bin/sh\n',
+      'shell-like': '#!/bin/shell\n',
+      'late-shebang': 'text\n#!/bin/sh\n',
+      'tools/tool': '#!/bin/sh -e\necho\n',
+      // CI skips these top-level directories
+      '.terraform/modules/x.sh': 'echo x\n',
+      'node_modules/pkg/run.sh': 'echo x\n',
+      'bin/build.sh': 'echo x\n',
+    };
+    for (const [name, body] of Object.entries(files)) {
+      await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+      await fs.writeFile(path.join(dir, name), body);
+    }
+    const listed = [...Object.keys(files), 'deleted.sh', 'deleted-tool'];
+    const runner = async () => ({ success: true, code: 0, stdout: listed.join('\0') + '\0', stderr: '' });
+    const { files: found } = await listShellScripts(runner, dir);
+    assert.deepStrictEqual(found, ['.envrc', 'a.sh', 'scripts/env-split', 'tools/tool']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('listShellScripts checks new untracked scripts but not ignored ones', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-untracked-sh-'));
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    await fs.writeFile(path.join(dir, '.gitignore'), 'ignored.sh\nbuild/\n');
+    await fs.writeFile(path.join(dir, 'tracked.sh'), 'echo t\n');
+    execFileSync('git', ['add', '.gitignore', 'tracked.sh'], { cwd: dir });
+    await fs.writeFile(path.join(dir, 'new.sh'), 'echo n\n');
+    await fs.writeFile(path.join(dir, 'new-tool'), '#!/bin/sh\necho\n');
+    await fs.writeFile(path.join(dir, 'ignored.sh'), 'echo i\n');
+    await fs.mkdir(path.join(dir, 'build'));
+    await fs.writeFile(path.join(dir, 'build', 'gen.sh'), 'echo g\n');
+    const runner = async (cmd, args, opts) => {
+      try {
+        const stdout = execFileSync(cmd, args, { cwd: opts.cwd, encoding: 'utf8' });
+        return { success: true, code: 0, stdout, stderr: '' };
+      } catch (err) {
+        return { success: false, code: err.status ?? 1, stdout: '', stderr: String(err.stderr || err.message) };
+      }
+    };
+    const { files } = await listShellScripts(runner, dir);
+    assert.deepStrictEqual(files, ['new-tool', 'new.sh', 'tracked.sh']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('explainMissingTool only rewrites a bare spawn ENOENT error', () => {
+  const bare = explainMissingTool({ success: false, code: 1, stdout: '', stderr: 'spawn rga ENOENT' }, 'pipe');
+  assert.strictEqual(bare.code, 127);
+  assert.match(bare.stderr, /'rga' is not installed or not on PATH/);
+  // A tool's own output that mentions a spawn error is left alone
+  const mixed = {
+    success: false,
+    code: 1,
+    stdout: '',
+    stderr: 'In a.sh line 3:\nError: spawn rga ENOENT\n1 error found',
+  };
+  assert.deepStrictEqual(explainMissingTool(mixed, 'pipe'), mixed);
+  const ok = { success: true, code: 0, stdout: 'spawn rga ENOENT', stderr: '' };
+  assert.deepStrictEqual(explainMissingTool(ok, 'pipe'), ok);
+});
+
+test('listShellScripts skips non-regular files instead of blocking on them', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-fifo-sh-'));
+  try {
+    const fifo = path.join(dir, 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    await fs.symlink('pipe', path.join(dir, 'link-to-pipe'));
+    const runner = async () => ({ success: true, code: 0, stdout: 'link-to-pipe\0', stderr: '' });
+    let settled = false;
+    // Settle into a value right away so an early rejection is never reported as unhandled
+    const outcome = listShellScripts(runner, dir).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    );
+    outcome.then(() => {
+      settled = true;
+    });
+    // Without the check the open blocks on the FIFO; writing to it then unblocks it so the
+    // assertion below fails instead of hanging the test run.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const blocked = !settled;
+    if (blocked) {
+      await fs.writeFile(fifo, '#!/bin/sh\n');
+    }
+    const { value, error } = await outcome;
+    assert.strictEqual(blocked, false, 'listShellScripts blocked opening the FIFO');
+    assert.strictEqual(error, undefined);
+    assert.deepStrictEqual(value.files, []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

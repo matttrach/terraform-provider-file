@@ -52,18 +52,92 @@ export async function getAuthToken() {
  * @returns {Promise<string>} Stored gh token
  */
 export async function getGhCliToken() {
+  return (await readGhCliToken()).token;
+}
+
+/**
+ * Reads the stored GitHub CLI token and, when there is none, whether gh is missing entirely.
+ * @returns {Promise<{token: string, ghMissing: boolean}>} `ghMissing` is true when the gh executable was not found
+ */
+export async function readGhCliToken() {
   try {
     const { stdout } = await sys.execFileAsync('gh', ['auth', 'token'], {
       env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '' },
     });
-    if (stdout && stdout.trim()) {
-      return stdout.trim();
-    }
-  } catch {
-    // gh CLI might not be installed or logged in
+    return { token: stdout?.trim() || '', ghMissing: false };
+  } catch (err) {
+    // gh exits non-zero when it is not logged in; spawn fails with ENOENT when it is not installed.
+    return { token: '', ghMissing: err?.code === 'ENOENT' };
   }
+}
 
-  return '';
+/**
+ * Reports whether a GraphQL error response still carries data (some fields resolved).
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function hasPartialData(error) {
+  const data = error?.data;
+  return Boolean(data) && typeof data === 'object' && Object.values(data).some((v) => v !== null && v !== undefined);
+}
+
+/**
+ * Reports whether a failed GraphQL mutation may still have been applied: its response carried
+ * data, or an error points below a top-level field (`path: ['addComment', 'comment', 'body']`).
+ * GitHub nulls the whole payload when a nested non-null field fails, so `{ addComment: null }`
+ * with such a path means the mutation ran and only reading its result failed.
+ * @param {any} error
+ * @returns {boolean}
+ */
+export function mutationMayHaveApplied(error) {
+  return (
+    hasPartialData(error) ||
+    (Array.isArray(error?.errors) && error.errors.some((e) => Array.isArray(e?.path) && e.path.length > 1))
+  );
+}
+
+/**
+ * Reports whether a GraphQL request may be a mutation. The check is conservative: any
+ * `mutation` word in the document, or a request whose document cannot be read (for example one
+ * supplied through `.defaults()`), counts as a mutation.
+ * @param {string|{query?: string}} query - Query string or Octokit request options
+ * @returns {boolean}
+ */
+export function isGraphqlMutation(query) {
+  const text = typeof query === 'string' ? query : typeof query?.query === 'string' ? query.query : null;
+  return text === null || /\bmutation\b/.test(text);
+}
+
+/**
+ * Wraps an Octokit `graphql` function so a failed call is retried once when
+ * `shouldRetry(error)` returns true, unless it is a mutation that may have been applied. Clients derived through `.defaults()` are
+ * wrapped as well, so they keep the same fallback instead of bypassing it.
+ * Other helpers (for example `paginate` and `endpoint`) are copied over.
+ * @param {Function} graphqlFn - Octokit graphql function
+ * @param {(error: any) => boolean} shouldRetry - Decides whether to retry (may switch tokens)
+ * @returns {Function}
+ */
+export function wrapGraphqlWithFallback(graphqlFn, shouldRetry) {
+  const wrapped = async (query, parameters) => {
+    try {
+      return await graphqlFn(query, parameters);
+    } catch (error) {
+      // A mutation that may have been applied (see mutationMayHaveApplied) is not retried:
+      // running it again could apply the mutation twice. A read-only query is safe to retry, and the
+      // other token may be able to read the fields that failed. shouldRetry is still called first,
+      // so a token switch it makes applies to later calls even when this one is not retried.
+      const retry = shouldRetry(error);
+      if (retry && !(isGraphqlMutation(query) && mutationMayHaveApplied(error))) {
+        return await graphqlFn(query, parameters);
+      }
+      throw error;
+    }
+  };
+  Object.assign(wrapped, graphqlFn);
+  if (typeof graphqlFn.defaults === 'function') {
+    wrapped.defaults = (options) => wrapGraphqlWithFallback(graphqlFn.defaults(options), shouldRetry);
+  }
+  return wrapped;
 }
 
 /**
@@ -113,22 +187,39 @@ export async function getOctokit(tokenOverride) {
 
     // GraphQL can also reject a token inside a 200 response (e.g. FORBIDDEN for SAML
     // enforcement or missing scopes), which the request hook never sees. Retry those too.
-    const originalGraphql = octokit.graphql;
-    const graphqlWithFallback = async (query, parameters) => {
-      try {
-        return await originalGraphql(query, parameters);
-      } catch (error) {
-        if (activeToken !== fallbackToken && isGraphqlAuthError(error)) {
-          activeToken = fallbackToken;
-          return originalGraphql(query, parameters);
-        }
-        throw error;
+    // Clients derived with graphql.defaults() are wrapped too, so they keep the fallback.
+    octokit.graphql = wrapGraphqlWithFallback(octokit.graphql, (error) => {
+      if (activeToken !== fallbackToken && isGraphqlAuthError(error)) {
+        activeToken = fallbackToken;
+        return true;
       }
-    };
-    octokit.graphql = Object.assign(graphqlWithFallback, originalGraphql);
+      return false;
+    });
   }
 
   return octokit;
+}
+
+/**
+ * Returns an Octokit instance authenticated only with the token stored by the
+ * GitHub CLI login. `gh auth token` runs with GITHUB_TOKEN and GH_TOKEN set to
+ * "", so environment tokens (often fine-grained tokens without project access)
+ * are ignored. Used for GitHub Projects and ad-hoc GraphQL queries.
+ * @returns {Promise<Octokit>}
+ */
+export async function getGhCliOctokit() {
+  const { token, ghMissing } = await readGhCliToken();
+  if (ghMissing) {
+    throw new Error(
+      "The GitHub CLI (gh) is not installed or not on PATH. This script uses the gh login (GITHUB_TOKEN and GH_TOKEN are ignored); install gh, run 'gh auth login', and retry.",
+    );
+  }
+  if (!token) {
+    throw new Error(
+      "No GitHub CLI login found. This script uses the gh login (GITHUB_TOKEN and GH_TOKEN are ignored); run 'gh auth login' and retry.",
+    );
+  }
+  return new Octokit({ auth: token });
 }
 
 /**
@@ -143,6 +234,77 @@ export function isGraphqlAuthError(error) {
     error.errors.some((e) => e?.type === 'FORBIDDEN' || e?.type === 'UNAUTHORIZED')
   );
 }
+
+/**
+ * Describes a GitHub Projects (v2) GraphQL error. Projects need the
+ * `read:project` token scope, which `gh auth login` does not grant by default,
+ * so a missing scope gets a short, actionable message instead of GitHub's
+ * per-field error list.
+ * @param {Error & {errors?: Array<{type?: string, message?: string}>}} error
+ * @returns {string}
+ */
+export function describeProjectError(error) {
+  const message = error?.message || String(error);
+  const errorList = Array.isArray(error?.errors) ? error.errors : [];
+  const missingScope =
+    errorList.some((e) => e?.type === 'INSUFFICIENT_SCOPES') ||
+    /read:project|INSUFFICIENT_SCOPES|required scopes/i.test(message);
+  if (missingScope) {
+    const texts = [message, ...errorList.map((e) => e?.message)].filter(Boolean);
+    const named = texts.map(parseScopeMessage).find((p) => p.scope) || {};
+    const granted = texts.map(parseScopeMessage).find((p) => p.granted)?.granted;
+    const scope = named.scope || 'read:project';
+    const grantedNote = granted ? ` (it has: ${granted})` : '';
+    return `The gh CLI token lacks the '${scope}' scope${grantedNote}; ${projectAccessHint(scope)}`;
+  }
+  return message;
+}
+
+/**
+ * Pulls the scope GitHub asked for (the first entry of `following scopes: [...]`) and the
+ * scopes the token has (`granted the: [...]`) out of an INSUFFICIENT_SCOPES message.
+ * @param {string} message
+ * @returns {{scope: string, granted: string}} Empty strings when not named
+ */
+export function parseScopeMessage(message) {
+  const text = String(message || '');
+  const required = text.match(/following scopes: \[([^\]]*)\]/);
+  const granted = text.match(/granted the: \[([^\]]*)\]/);
+  return {
+    scope: required ? required[1].replace(/['"]/g, '').split(',')[0].trim() : '',
+    granted: granted ? granted[1].replace(/['"]/g, '') : '',
+  };
+}
+
+/**
+ * Builds the access hint for a missing scope; PROJECT_ACCESS_HINT is the read:project form.
+ * @param {string} scope
+ * @returns {string}
+ */
+export function projectAccessHint(scope) {
+  return (
+    `ask the user to run 'gh auth refresh -s ${scope}' (projects are read with the gh CLI login; ` +
+    'GITHUB_TOKEN and GH_TOKEN are ignored), then retry.'
+  );
+}
+
+/**
+ * How to grant the gh CLI login access to GitHub Projects (v2). Project scripts
+ * use the gh login (see getGhCliOctokit), so environment tokens do not apply.
+ * GitHub can also return `null` nodes (not an error) for projects a token cannot
+ * read, so callers use this hint when items are silently hidden.
+ */
+export const PROJECT_ACCESS_HINT = projectAccessHint('read:project');
+
+/**
+ * Hint for project items GitHub hid by returning `null` nodes. That happens both when the token
+ * lacks read:project and when the user cannot see the project at all (for example another
+ * organization's private project), and a scope refresh only fixes the first case.
+ */
+export const HIDDEN_PROJECT_HINT =
+  'the token may lack the read:project scope, or you may not have access to the project ' +
+  "(for example another organization's private project). If the scope is missing, " +
+  PROJECT_ACCESS_HINT;
 
 /**
  * Parses an `owner/repo` string.
@@ -352,5 +514,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

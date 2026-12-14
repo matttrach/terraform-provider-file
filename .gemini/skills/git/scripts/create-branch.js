@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { assertPlainBranchName, getDefaultBranches, isProtectedBranch, protectedBranchHint } from './push.js';
 
 export const PREFERRED_DEFAULT_BRANCHES = ['main', 'master', 'trunk', 'dev'];
 
@@ -19,6 +20,19 @@ export async function createBranch({ git = simpleGit(), branchName, baseBranch }
 
   if (branchName.startsWith('-')) {
     throw new Error('Branch name cannot start with a hyphen.');
+  }
+  assertPlainBranchName(branchName);
+  // The base reaches `git fetch <remote> <base>`, where `x:main` is a refspec that would
+  // update local `main`, so it must be a plain branch name too.
+  if (baseBranch) {
+    assertPlainBranchName(baseBranch);
+  }
+  // commit.js, push.js and the other scripts refuse a protected branch, so creating one
+  // would only leave the agent stuck one step later
+  if (isProtectedBranch(branchName, await getDefaultBranches(git))) {
+    throw new Error(
+      `Creating a branch with the protected name '${branchName}' is not allowed.${protectedBranchHint(branchName)}`,
+    );
   }
 
   // Determine base branch if not provided
@@ -88,6 +102,18 @@ export async function createBranch({ git = simpleGit(), branchName, baseBranch }
 export function parseCreateBranchArgs(args = []) {
   let branchName = '';
   let baseBranch = undefined;
+  // A second base (positional or flag) is an error rather than silently replacing the first
+  const setBase = (value) => {
+    if (baseBranch !== undefined) {
+      throw new Error(`Base branch given more than once ('${baseBranch}' and '${value}').`);
+    }
+    // An empty base would silently fall back to the default branch, and a dash value would
+    // reach git fetch as an option
+    if (!value || value.startsWith('-')) {
+      throw new Error(`Invalid base branch '${value}'.`);
+    }
+    baseBranch = value;
+  };
 
   let i = 0;
   while (i < args.length) {
@@ -96,22 +122,24 @@ export function parseCreateBranchArgs(args = []) {
       if (i + 1 >= args.length) {
         throw new Error(`Flag '${arg}' requires a value.`);
       }
-      baseBranch = args[i + 1];
+      setBase(args[i + 1]);
       i += 2;
     } else if (arg.startsWith('--base=')) {
-      baseBranch = arg.slice(7);
+      setBase(arg.slice(7));
       i++;
     } else if (arg.startsWith('-b=')) {
-      baseBranch = arg.slice(3);
+      setBase(arg.slice(3));
       i++;
     } else if (!branchName && !arg.startsWith('-')) {
       branchName = arg;
       i++;
-    } else if (!baseBranch && !arg.startsWith('-')) {
-      baseBranch = arg;
+    } else if (baseBranch === undefined && !arg.startsWith('-')) {
+      setBase(arg);
       i++;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option '${arg}'. Run with --help for usage.`);
     } else {
-      i++;
+      throw new Error(`Unexpected argument '${arg}'.`);
     }
   }
 
@@ -122,16 +150,25 @@ export function parseCreateBranchArgs(args = []) {
  * Prints help and usage information.
  */
 export function printHelp() {
-  console.log(`Usage: create-branch.js <branch-name> [--base <base-branch>]
+  console.log(`Usage: create-branch.js <branch-name> [base-branch] [--base <base-branch>]
 
 Creates and checks out a new branch, synchronizing base from upstream or origin.
+Replaces 'git switch -c <branch> [base]' and 'git checkout -b <branch> [base]'. Pass the new
+branch name first and without -b: here -b means --base, so '-b fix/x main' would use fix/x as
+the base of a new branch named main.
 
 Arguments:
   branch-name                  Name of the new branch to create
+  base-branch                  Base branch to branch off from (same as --base)
 
 Options:
   -b, --base <base-branch>     Base branch to branch off from (default: auto-detected default branch)
   -h, --help                   Show this help message
+
+Examples:
+  create-branch.js fix/rc-notify-qa-status
+  create-branch.js fix/rc-notify-qa-status main
+  create-branch.js fix/backport --base release/v2
 `);
 }
 
@@ -151,7 +188,7 @@ async function main() {
   const { branchName, baseBranch } = parsed;
 
   if (!branchName) {
-    console.error('Usage: create-branch.js <branch-name> [--base <base-branch>]');
+    console.error('Usage: create-branch.js <branch-name> [base-branch] [--base <base-branch>]');
     process.exit(1);
   }
 

@@ -49,19 +49,8 @@ function resolveHookScript(command, envVar, baseDir) {
   return path.resolve(baseDir, script);
 }
 
-test('gemini: BeforeTool runs the guard for every guarded tool', () => {
-  const settings = readJSON('.gemini/settings.json');
-  const hooks = guardHooks(settings.hooks?.BeforeTool);
-  assert.equal(hooks.length, 1, 'exactly one agent-guard BeforeTool hook');
-  const [{ matcher, hook }] = hooks;
-  assert.match(hook.command, /hook\.js"? gemini$/);
-  for (const tool of ['run_shell_command', 'write_file', 'replace', 'read_file', 'read_many_files', 'web_fetch']) {
-    assert.ok(matcherCovers(matcher, tool), `gemini matcher must cover ${tool}`);
-  }
-  // Gemini CLI hook timeouts are milliseconds.
-  assert.ok(hook.timeout >= 1000, 'gemini timeout is in ms and must be at least 1000');
-  assert.equal(resolveHookScript(hook.command, 'GEMINI_PROJECT_DIR', REPO_ROOT), HOOK_PATH);
-});
+// Gemini CLI runs .gemini/hooks/block-restricted-commands.mjs (synced from
+// upstream); its wiring is tested in .gemini/hooks/block-restricted-commands.test.js.
 
 test('claude: PreToolUse runs the guard for every guarded tool', () => {
   const settings = readJSON('.claude/settings.json');

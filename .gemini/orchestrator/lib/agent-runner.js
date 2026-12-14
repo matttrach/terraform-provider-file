@@ -99,6 +99,14 @@ let MODEL_FLASH_LITE = 'gemini-3.1-flash-lite';
 let MODEL_HIERARCHY = [MODEL_PRO, MODEL_FLASH, MODEL_FLASH_LITE];
 
 /**
+ * Returns the model names currently configured (settings-backed after `initializeAgentRunner`).
+ * @returns {{pro: string, flash: string, flashLite: string}}
+ */
+export function getConfiguredModels() {
+  return { pro: MODEL_PRO, flash: MODEL_FLASH, flashLite: MODEL_FLASH_LITE };
+}
+
+/**
  * Determines whether an error is an AbortError from an aborted stream or controller.
  * @param {any} err
  * @returns {boolean}
@@ -240,17 +248,18 @@ export async function initializeAgentRunner() {
 
     // Prevent unhandled AbortError from crashing Node process when Gemini SDK stream is aborted
     if (!activeAbortHandler) {
-      activeAbortHandler = (err, origin) => {
+      activeAbortHandler = (err) => {
         if (isAbortError(err)) {
+          return;
+        }
+        // Node already invokes every registered listener, so re-emitting would run them twice.
+        // Only reproduce the default crash when this is the sole handler.
+        if (process.listenerCount('uncaughtException') > 1) {
           return;
         }
         process.removeListener('uncaughtException', activeAbortHandler);
         activeAbortHandler = null;
-        if (process.listenerCount('uncaughtException') > 0) {
-          process.emit('uncaughtException', err, origin);
-        } else {
-          throw err;
-        }
+        throw err;
       };
       process.on('uncaughtException', activeAbortHandler);
     }
@@ -490,8 +499,228 @@ export {
   TurnTracker,
 };
 
-function isQuotaError(err) {
-  if (!err) {
+export const STREAM_IDLE_TIMEOUT_CODE = 'STREAM_IDLE_TIMEOUT';
+
+/**
+ * Builds the error thrown when the model stream stays idle past the timeout.
+ * The code lets isQuotaError tell it apart from quota errors, since its message contains "exceeded".
+ * @param {number} timeoutMs
+ * @param {unknown} [cause]
+ * @returns {Error}
+ */
+export function streamIdleTimeoutError(timeoutMs, cause) {
+  const timeoutSec = Math.round(timeoutMs / 1000);
+  const err = new Error(
+    `Stream idle timeout exceeded (${timeoutSec}s). No response from model.`,
+    cause === undefined ? undefined : { cause },
+  );
+  err.code = STREAM_IDLE_TIMEOUT_CODE;
+  return err;
+}
+
+export const TOOL_EXECUTION_TIMEOUT_CODE = 'TOOL_EXECUTION_TIMEOUT';
+
+/** Default ceiling for a single tool-execution phase (long commands such as `make testacc`). */
+export const DEFAULT_TOOL_TIMEOUT_MS = 60 * 60 * 1000;
+
+/**
+ * Builds the error thrown when a tool call runs past the tool-execution timeout.
+ * @param {number} timeoutMs
+ * @param {unknown} [cause]
+ * @returns {Error}
+ */
+export function toolExecutionTimeoutError(timeoutMs, cause) {
+  const timeoutSec = Math.round(timeoutMs / 1000);
+  const err = new Error(
+    `Tool execution timeout exceeded (${timeoutSec}s). A tool call did not return in time.`,
+    cause === undefined ? undefined : { cause },
+  );
+  err.code = TOOL_EXECUTION_TIMEOUT_CODE;
+  return err;
+}
+
+/**
+ * Watches an agent stream for inactivity without aborting long tool runs.
+ *
+ * The SDK yields `tool_call_request` chunks, ends the model response (with a `finished` chunk),
+ * and only then executes the requested tools. No chunks arrive while tools run, so a plain idle
+ * timer would abort a long `make testacc`. This watchdog counts tool calls in flight and, while
+ * any are in flight, arms the separate (longer) `toolTimeoutMs` instead of `idleTimeoutMs`.
+ *
+ * A tool call is complete when `onToolCompleted()` is called (runAgentSession wires it to the
+ * TurnTracker tool registry wrapper, which reports every executed or refused call), or when the
+ * next model response starts (a `tool_call_request`, `content`, or `thought` chunk after a
+ * `finished` chunk), which implies the SDK already ran the tools. `tool_call_result` and
+ * `tool_call_response` chunks are not counted: they report the same call as the registry wrapper,
+ * so counting both would end the tool window while another concurrent tool is still running.
+ * Missing completion signals only keep the longer timeout armed; they never cause an early abort.
+ *
+ * Only requests for tools that can run are counted (`isRunnableTool`): a call to an unknown or
+ * blocked (unregistered) tool is refused without reaching the registry wrapper, so it would never
+ * report completion and would keep the long tool timeout armed while the model is silent.
+ *
+ * The tool timeout is armed from the first `tool_call_request`, not from `finished`: the SDK runs
+ * the requested tools when the model stream ends, whether or not a `finished` chunk was yielded, so
+ * waiting for `finished` could abort a long tool run under the short idle timeout. The trade-off is
+ * that a model that stalls between a tool request and the end of its response is caught by the
+ * longer tool timeout.
+ */
+export class StreamIdleWatchdog {
+  #idleTimeoutMs;
+  #toolTimeoutMs;
+  #onTimeout;
+  #setTimer;
+  #clearTimer;
+  #isCancelled;
+  #isRunnableTool;
+  #timer = null;
+  #inFlight = 0;
+  #responseFinished = false;
+  #stopped = false;
+  #timeoutKind = null;
+  #firedTimeoutMs = 0;
+
+  /**
+   * @param {object} options
+   * @param {number} options.idleTimeoutMs - Max silence while waiting on the model (0 disables)
+   * @param {number} [options.toolTimeoutMs] - Max silence while tool calls are in flight (0 disables)
+   * @param {(info: {kind: 'stream'|'tool', timeoutMs: number}) => void} [options.onTimeout]
+   * @param {Function} [options.setTimer] - Injected setTimeout (tests)
+   * @param {Function} [options.clearTimer] - Injected clearTimeout (tests)
+   * @param {() => boolean} [options.isCancelled] - When true, the timer is not re-armed
+   * @param {(name: string|undefined) => boolean} [options.isRunnableTool] - Whether a requested
+   *   tool will actually execute; requests for other tools are not counted as in flight
+   */
+  constructor({
+    idleTimeoutMs,
+    toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
+    onTimeout = () => {},
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+    isCancelled = () => false,
+    isRunnableTool = () => true,
+  }) {
+    this.#idleTimeoutMs = idleTimeoutMs;
+    this.#toolTimeoutMs = toolTimeoutMs;
+    this.#onTimeout = onTimeout;
+    this.#setTimer = setTimer;
+    this.#clearTimer = clearTimer;
+    this.#isCancelled = isCancelled;
+    this.#isRunnableTool = isRunnableTool;
+  }
+
+  /** @returns {number} Tool calls requested but not yet known to be complete */
+  get toolsInFlight() {
+    return this.#inFlight;
+  }
+
+  /** @returns {boolean} Whether a timeout has fired */
+  get timedOut() {
+    return this.#timeoutKind !== null;
+  }
+
+  /** @returns {'stream'|'tool'|null} Which timeout fired, if any */
+  get timeoutKind() {
+    return this.#timeoutKind;
+  }
+
+  /** @returns {number} The timeout that the next silence will be measured against */
+  get activeTimeoutMs() {
+    return this.#inFlight > 0 ? this.#toolTimeoutMs : this.#idleTimeoutMs;
+  }
+
+  /** Arms the timer for the start of a stream. */
+  start() {
+    this.#arm();
+  }
+
+  /**
+   * Records a stream chunk and re-arms the timer for the resulting state.
+   * @param {{type?: string, value?: {name?: string}}} chunk
+   */
+  onChunk(chunk) {
+    const type = chunk?.type;
+    if (type === 'tool_call_request') {
+      if (this.#responseFinished) {
+        // A new model response started, so tools from the previous response have run.
+        this.#inFlight = 0;
+      }
+      this.#responseFinished = false;
+      if (this.#isRunnableTool(chunk.value?.name)) {
+        this.#inFlight += 1;
+      }
+    } else if (type === 'finished') {
+      this.#responseFinished = true;
+    } else if (type === 'content' || type === 'thought') {
+      if (this.#responseFinished) {
+        this.#inFlight = 0;
+      }
+      this.#responseFinished = false;
+    }
+    this.#arm();
+  }
+
+  /** Records that one tool call finished executing (called through TurnTracker onToolSettled). */
+  onToolCompleted() {
+    this.#inFlight = Math.max(0, this.#inFlight - 1);
+    this.#arm();
+  }
+
+  /** Clears the timer; the watchdog will not fire afterwards. */
+  stop() {
+    this.#stopped = true;
+    this.#clear();
+  }
+
+  /**
+   * Builds the error matching the timeout that fired.
+   * @param {unknown} [cause]
+   * @returns {Error}
+   */
+  timeoutError(cause) {
+    return this.#timeoutKind === 'tool'
+      ? toolExecutionTimeoutError(this.#firedTimeoutMs, cause)
+      : streamIdleTimeoutError(this.#firedTimeoutMs || this.#idleTimeoutMs, cause);
+  }
+
+  #clear() {
+    if (this.#timer) {
+      this.#clearTimer(this.#timer);
+      this.#timer = null;
+    }
+  }
+
+  #arm() {
+    this.#clear();
+    if (this.#stopped || this.timedOut || this.#isCancelled()) {
+      return;
+    }
+    const timeoutMs = this.activeTimeoutMs;
+    if (!(timeoutMs > 0)) {
+      return;
+    }
+    const kind = this.#inFlight > 0 ? 'tool' : 'stream';
+    this.#timer = this.#setTimer(() => {
+      this.#timer = null;
+      if (this.#stopped) {
+        return;
+      }
+      this.#timeoutKind = kind;
+      this.#firedTimeoutMs = timeoutMs;
+      this.#onTimeout({ kind, timeoutMs });
+    }, timeoutMs);
+    this.#timer?.unref?.();
+  }
+}
+
+/**
+ * Reports whether an error is a quota or capacity error that warrants retrying on a lesser model.
+ * A stream idle or tool timeout is not one: retrying would rerun a session that may already have edited files.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isQuotaError(err) {
+  if (!err || err.code === STREAM_IDLE_TIMEOUT_CODE || err.code === TOOL_EXECUTION_TIMEOUT_CODE) {
     return false;
   }
   const message = String(err.message || err).toLowerCase();
@@ -503,8 +732,7 @@ function isQuotaError(err) {
     message.includes('429') ||
     message.includes('rate limit') ||
     message.includes('capacity') ||
-    message.includes('exhausted') ||
-    message.includes('exceeded')
+    message.includes('exhausted')
   );
 }
 
@@ -573,6 +801,9 @@ function truncateDeep(val, maxLen = 2000, seen = new Set(), depth = 0) {
  * @param {boolean} [options.isolate] - Whether to isolate the agent session
  * @param {boolean} [options.standalone] - Whether to auto-flush logs upon session completion
  * @param {number} [options.maxTurns] - Maximum turn capacity override for the session
+ * @param {number} [options.streamIdleTimeoutMs=180000] - Max silence while waiting on the model (0 disables)
+ * @param {number} [options.toolTimeoutMs=DEFAULT_TOOL_TIMEOUT_MS] - Max silence while requested tool
+ *   calls are still running, so long commands such as `make testacc` are not cut off (0 disables)
  * @returns {Promise<string>} Accumulated text output from the agent
  */
 export async function runAgentSession({
@@ -591,6 +822,7 @@ export async function runAgentSession({
   validateIntent = false,
   requireTopic = !isolate,
   streamIdleTimeoutMs = 180000,
+  toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
 }) {
   await initializeAgentRunner();
 
@@ -695,6 +927,8 @@ export async function runAgentSession({
       const controller = new globalThis.AbortController();
       let accumulatedText = '';
       let turnTracker = null;
+      /** @type {StreamIdleWatchdog|null} The watchdog of the stream being read, if any. */
+      let activeWatchdog = null;
 
       try {
         const agent = new GeminiCliAgent({
@@ -817,6 +1051,10 @@ export async function runAgentSession({
           validateIntent,
           requireTopic,
           getTurnText: () => currentTurnText,
+          // The registry wrapper reports every finished or refused tool call, so the watchdog can
+          // return to the stream idle timeout as soon as the tools are done instead of waiting for
+          // the next model response.
+          onToolSettled: () => activeWatchdog?.onToolCompleted(),
           onToolExecution: ({ toolName, callId, args, result, error }) => {
             const argsStr = JSON.stringify(args || {});
             const pending =
@@ -841,28 +1079,32 @@ export async function runAgentSession({
             currentTurnText = '';
             let streamHaltedByBudget = false;
             let heartbeatInterval = null;
-            let idleTimeoutTimer = null;
             let streamTimedOut = false;
 
-            const resetIdleTimeout = () => {
-              if (idleTimeoutTimer) {
-                clearTimeout(idleTimeoutTimer);
-                idleTimeoutTimer = null;
-              }
-              if (streamIdleTimeoutMs > 0 && !controller.signal.aborted) {
-                idleTimeoutTimer = setTimeout(() => {
-                  streamTimedOut = true;
-                  const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                  const errMsg = `[Stream Timeout] No response received from ${currentModel || 'model'} for ${timeoutSec}s. Stream timed out.`;
-                  writeLogAsync(errMsg);
-                  console.warn(`\n⚠️ ${errMsg}`);
-                  controller.abort(new Error(errMsg));
-                }, streamIdleTimeoutMs);
-                if (idleTimeoutTimer.unref) {
-                  idleTimeoutTimer.unref();
-                }
-              }
-            };
+            // No chunks arrive while requested tools run, so the watchdog switches to the longer
+            // tool timeout while tool calls are in flight instead of aborting a long command.
+            const watchdog = new StreamIdleWatchdog({
+              idleTimeoutMs: streamIdleTimeoutMs,
+              toolTimeoutMs,
+              isCancelled: () => controller.signal.aborted,
+              // Blocked tools are unregistered and unknown tools never were; neither executes
+              isRunnableTool: (name) => {
+                const registry = session.config?.toolRegistry;
+                return typeof registry?.getTool !== 'function' || Boolean(registry.getTool(name));
+              },
+              onTimeout: ({ kind, timeoutMs }) => {
+                streamTimedOut = true;
+                const timeoutSec = Math.round(timeoutMs / 1000);
+                const errMsg =
+                  kind === 'tool'
+                    ? `[Tool Timeout] A tool call did not return within ${timeoutSec}s. Stream timed out.`
+                    : `[Stream Timeout] No response received from ${currentModel || 'model'} for ${timeoutSec}s. Stream timed out.`;
+                writeLogAsync(errMsg);
+                console.warn(`\n⚠️ ${errMsg}`);
+                controller.abort(new Error(errMsg));
+              },
+            });
+            activeWatchdog = watchdog;
 
             try {
               const streamStartTime = Date.now();
@@ -880,17 +1122,16 @@ export async function runAgentSession({
                 heartbeatInterval.unref();
               }
 
-              resetIdleTimeout();
+              watchdog.start();
 
               const stream = session.sendStream(currentPrompt, controller.signal);
 
               for await (const chunk of stream) {
                 if (streamTimedOut) {
-                  const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                  throw new Error(`Stream idle timeout exceeded (${timeoutSec}s). No response from model.`);
+                  throw watchdog.timeoutError();
                 }
 
-                resetIdleTimeout();
+                watchdog.onChunk(chunk);
 
                 if (!firstChunkReceived) {
                   firstChunkReceived = true;
@@ -1000,8 +1241,7 @@ export async function runAgentSession({
 
               flushProse();
               if (streamTimedOut) {
-                const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                throw new Error(`Stream idle timeout exceeded (${timeoutSec}s). No response from model.`);
+                throw watchdog.timeoutError();
               }
               for (const pending of pendingToolCalls) {
                 if (!pending.rendered) {
@@ -1013,10 +1253,7 @@ export async function runAgentSession({
             } catch (err) {
               flushProse();
               if (streamTimedOut) {
-                const timeoutSec = Math.round(streamIdleTimeoutMs / 1000);
-                throw new Error(`Stream idle timeout exceeded (${timeoutSec}s). No response from model.`, {
-                  cause: err,
-                });
+                throw watchdog.timeoutError(err);
               }
               if (isMaxTurnsError(err)) {
                 writeLogAsync(`[Turn Budget Reached] SDK threw max turns error during stream: ${err.message}`);
@@ -1029,9 +1266,8 @@ export async function runAgentSession({
               if (heartbeatInterval) {
                 clearInterval(heartbeatInterval);
               }
-              if (idleTimeoutTimer) {
-                clearTimeout(idleTimeoutTimer);
-              }
+              watchdog.stop();
+              activeWatchdog = null;
             }
 
             if (streamHaltedByBudget || turnTracker.isBudgetExhausted) {

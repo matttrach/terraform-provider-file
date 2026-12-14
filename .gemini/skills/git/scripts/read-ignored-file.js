@@ -1,54 +1,12 @@
 #!/usr/bin/env node
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { isExcludedByAIExclude, isOutsideRoot } from './path-policy.js';
 
-const execFileAsync = promisify(execFile);
-
-/**
- * Checks if a given path is excluded by .aiexclude policy.
- * @param {string} fullPath - Full absolute path to file
- * @param {string} repoRoot - Root of git repository
- * @returns {Promise<boolean>} True if blocked by .aiexclude
- */
-export async function isExcludedByAIExclude(fullPath, repoRoot) {
-  const aiexcludePath = path.join(repoRoot, '.aiexclude');
-  try {
-    await fs.access(aiexcludePath);
-  } catch (err) {
-    if (err.code === 'ENOENT') {
-      return false; // .aiexclude file does not exist
-    }
-    throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
-  }
-
-  const relPath = path.relative(repoRoot, fullPath);
-  try {
-    const { stdout } = await execFileAsync('git', [
-      '-C',
-      repoRoot,
-      '-c',
-      'core.quotepath=false',
-      'ls-files',
-      '-o',
-      '-c',
-      '-i',
-      '--exclude-from=.aiexclude',
-      '--',
-      relPath,
-    ]);
-    const lines = stdout
-      .split('\n')
-      .map((l) => l.trim().replace(/^"(.*)"$/, '$1'))
-      .filter(Boolean);
-    return lines.includes(relPath) || lines.length > 0;
-  } catch (err) {
-    throw new Error(`Failed to evaluate .aiexclude policy for '${relPath}': ${err.message}`, { cause: err });
-  }
-}
+// Re-exported for existing callers; the implementation lives in path-policy.js.
+export { isExcludedByAIExclude };
 
 /**
  * Reads a file that may be ignored by .gitignore, enforcing .aiexclude rules.
@@ -63,21 +21,21 @@ export async function readIgnoredFile({ targetPath, startLine, endLine, repoRoot
   const root = repoRoot || (await simpleGit().revparse(['--show-toplevel'])).trim();
   const fullPath = path.isAbsolute(targetPath) ? targetPath : path.resolve(root, targetPath);
 
-  const relativeFromRoot = path.relative(root, fullPath);
-  if (relativeFromRoot.startsWith('..') || path.isAbsolute(relativeFromRoot)) {
+  if (isOutsideRoot(path.relative(root, fullPath))) {
     throw new Error(`Cannot read file outside repository root: '${targetPath}'.`);
   }
 
+  let realPath;
+  let realRoot;
   try {
     const stat = await fs.stat(fullPath);
     if (stat.isDirectory()) {
       throw new Error(`Path '${targetPath}' is a directory, not a file.`);
     }
 
-    const realPath = await fs.realpath(fullPath);
-    const realRoot = await fs.realpath(root);
-    const realRel = path.relative(realRoot, realPath);
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    realPath = await fs.realpath(fullPath);
+    realRoot = await fs.realpath(root);
+    if (isOutsideRoot(path.relative(realRoot, realPath))) {
       throw new Error(`Cannot read file outside repository root: '${targetPath}'.`);
     }
   } catch (err) {
@@ -87,12 +45,13 @@ export async function readIgnoredFile({ targetPath, startLine, endLine, repoRoot
     throw err;
   }
 
-  const isBlocked = await isExcludedByAIExclude(fullPath, root);
+  // Check both the requested path and its symlink-resolved target so a link cannot bypass .aiexclude.
+  const isBlocked = (await isExcludedByAIExclude(fullPath, root)) || (await isExcludedByAIExclude(realPath, realRoot));
   if (isBlocked) {
     throw new Error(`Access to '${targetPath}' is blocked by .aiexclude policy.`);
   }
 
-  const rawContent = await fs.readFile(fullPath, 'utf8');
+  const rawContent = await fs.readFile(realPath, 'utf8');
   if (startLine === undefined && endLine === undefined) {
     return rawContent;
   }

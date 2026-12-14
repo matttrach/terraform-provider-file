@@ -1,8 +1,11 @@
 #!/usr/bin/env node
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { Command } from 'commander';
 import crypto from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { stdin as input, stdout as output } from 'node:process';
 import * as readline from 'node:readline/promises';
@@ -13,6 +16,7 @@ import { simpleGit } from 'simple-git';
 
 import { PREFERRED_DEFAULT_BRANCHES } from '../skills/git/scripts/create-branch.js';
 import { createCommit } from '../skills/git/scripts/commit.js';
+import { findAIExcludedPaths } from '../skills/git/scripts/path-policy.js';
 import { stageFiles } from '../skills/git/scripts/stage-files.js';
 
 // Import our deterministic modular libraries
@@ -21,17 +25,24 @@ import { stripDiffMetadata, validateMessage } from './lib/git-release.js';
 import { getPRComments } from './lib/github-context.js';
 import { DEFAULT_QA_COMMANDS, runQAPipeline } from './lib/qa-runner.js';
 import { isMainModule } from './lib/is-main-module.js';
-import { DEFAULT_IMPLEMENTER_INSTRUCTIONS, captureGitState, runReviewRalphLoop } from './lib/ralph-loop.js';
+import {
+  DEFAULT_IMPLEMENTER_INSTRUCTIONS,
+  captureGitState,
+  nestedRepoHead,
+  runReviewRalphLoop,
+} from './lib/ralph-loop.js';
 import { exists, getRepoRoot, loadAgentInstructions, savePlanFromJSON, validateAgentOutput } from './lib/utils.js';
 
 const execFileAsync = promisify(execFile);
 
 /**
- * Retrieves git diff relative to HEAD using the git skill script.
+ * Retrieves git diff relative to HEAD using the git skill script, followed by the
+ * untracked files that the commit will stage (see `getUntrackedSections`), so the
+ * displayed diff and its verification hash cover every reviewed path.
  * @param {string} [targetRepoRoot]
  * @returns {Promise<string>}
  */
-async function getGitDiff(targetRepoRoot) {
+export async function getGitDiff(targetRepoRoot) {
   const root = targetRepoRoot || (await getRepoRoot());
   const diffScript = path.join(root, '.gemini/skills/git/scripts/get_diff_to_review.js');
   const { stdout } = await execFileAsync(process.execPath, [diffScript, '--raw', '--head'], {
@@ -39,7 +50,143 @@ async function getGitDiff(targetRepoRoot) {
     maxBuffer: 10 * 1024 * 1024,
     timeout: 60000,
   });
-  return stdout ? stdout.trimEnd() : '';
+  const tracked = stdout ? stdout.trimEnd() : '';
+  const untracked = await getUntrackedSections(root);
+  return [tracked, untracked].filter(Boolean).join('\n\n');
+}
+
+const MAX_UNTRACKED_PREVIEW_BYTES = 256 * 1024;
+const MAX_UNTRACKED_TOTAL_PREVIEW_BYTES = 1024 * 1024;
+
+// Untracked-file digests are keyed with a per-process random key. A plain SHA-256 of a file
+// withheld by .aiexclude would let anyone who sees the prompt confirm a guess of its content
+// offline. The review and commit checks run in one process, so the digests stay comparable.
+const FINGERPRINT_KEY = crypto.randomBytes(32);
+
+/**
+ * Returns the keyed digest (HMAC-SHA-256 with a per-process key) of a string or buffer.
+ * @param {string | Buffer} data
+ * @returns {string} Hex digest
+ */
+export function untrackedFingerprint(data) {
+  return crypto.createHmac('sha256', FINGERPRINT_KEY).update(data).digest('hex');
+}
+
+/**
+ * Streams a file into the keyed digest so a large file is never held in memory.
+ * @param {string} fullPath
+ * @returns {Promise<string>} Hex digest
+ */
+async function fingerprintFile(fullPath) {
+  const hash = crypto.createHmac('sha256', FINGERPRINT_KEY);
+  for await (const chunk of createReadStream(fullPath)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Describes untracked, non-ignored files as `=== New untracked file: <path> ===` sections.
+ * `git diff HEAD` omits these files, but Phase 4 stages them, so they must be part of the
+ * reviewed snapshot. Text files are shown in full until `maxTotalBytes` of previews have been
+ * printed, with their fingerprint in the header. Binary files, files over `maxFileBytes` (256 KiB), files past the total budget, and
+ * files blocked by .aiexclude are shown as their size and fingerprint only, so any change still
+ * alters the verification hash without printing the content. A fingerprint is a keyed digest
+ * (see `untrackedFingerprint`), so it cannot be compared with a hash of guessed content.
+ * Digests are streamed, and only files under the per-file limit are read into memory.
+ * @param {string} root - Repository root
+ * @param {{git?: import('simple-git').SimpleGit, maxFileBytes?: number, maxTotalBytes?: number}} [options]
+ * @returns {Promise<string>} The sections joined by blank lines, or '' when there are none
+ */
+export async function getUntrackedSections(
+  root,
+  {
+    git = simpleGit(root),
+    maxFileBytes = MAX_UNTRACKED_PREVIEW_BYTES,
+    maxTotalBytes = MAX_UNTRACKED_TOTAL_PREVIEW_BYTES,
+  } = {},
+) {
+  const raw = await git.raw(['ls-files', '--others', '--exclude-standard', '-z']);
+  const files = raw
+    .split('\0')
+    .filter(Boolean)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (files.length === 0) {
+    return '';
+  }
+  const excluded = new Set(await findAIExcludedPaths(files, root));
+  const sections = [];
+  let previewBytes = 0;
+  for (const file of files) {
+    const fullPath = path.join(root, file);
+    let stat = null;
+    try {
+      stat = await fs.lstat(fullPath);
+      if (stat.isSymbolicLink()) {
+        const target = `symlink -> ${await fs.readlink(fullPath)}`;
+        const digest = untrackedFingerprint(target);
+        sections.push(
+          excluded.has(file)
+            ? `=== New untracked file: ${file} (content withheld by .aiexclude; fingerprint ${digest}) ===`
+            : `=== New untracked file: ${file} (fingerprint ${digest}) ===\n${target}`,
+        );
+        continue;
+      }
+      if (stat.isDirectory()) {
+        // A nested repository, which git lists as `dir/` and `git add` records as a gitlink at
+        // its HEAD, so the commit is part of the reviewed state
+        const head = await nestedRepoHead(execFileAsync, fullPath);
+        const kind = head
+          ? `nested repository at ${head}`
+          : head === ''
+            ? 'nested repository without a commit'
+            : 'directory';
+        sections.push(`=== New untracked entry: ${file} (${kind}) ===`);
+        continue;
+      }
+      if (!stat.isFile()) {
+        sections.push(`=== New untracked entry: ${file} (not a regular file) ===`);
+        continue;
+      }
+      if (excluded.has(file)) {
+        sections.push(
+          `=== New untracked file: ${file} (content withheld by .aiexclude; fingerprint ${await fingerprintFile(fullPath)}) ===`,
+        );
+        continue;
+      }
+      if (stat.size > maxFileBytes) {
+        sections.push(
+          `=== New untracked file: ${file} (large, ${stat.size} bytes; fingerprint ${await fingerprintFile(fullPath)}) ===`,
+        );
+        continue;
+      }
+      const content = await fs.readFile(fullPath);
+      const digest = untrackedFingerprint(content);
+      if (content.includes(0)) {
+        sections.push(`=== New untracked file: ${file} (binary, ${content.length} bytes; fingerprint ${digest}) ===`);
+      } else if (previewBytes + content.length > maxTotalBytes) {
+        sections.push(
+          `=== New untracked file: ${file} (preview budget used, ${content.length} bytes; fingerprint ${digest}) ===`,
+        );
+      } else {
+        previewBytes += content.length;
+        // The digest covers what the shown text cannot: trailing whitespace, line endings,
+        // invalid UTF-8, and lines the verification hash strips as diff metadata.
+        sections.push(
+          `=== New untracked file: ${file} (fingerprint ${digest}) ===\n${content.toString('utf8').trimEnd()}`,
+        );
+      }
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        continue;
+      }
+      // One unreadable file (for example EACCES) must not abort the review or commit. Size and
+      // mtime stand in for the content in the verification hash.
+      const meta = stat ? `; ${stat.size} bytes, mtime ${stat.mtimeMs}` : '';
+      sections.push(`=== New untracked file: ${file} (could not read: ${err.code || err.message}${meta}) ===`);
+    }
+  }
+  return sections.join('\n\n');
 }
 
 /**
@@ -203,6 +350,163 @@ export async function stageAndCommit(commitMessage, targetRepoRoot, filesToStage
 }
 
 /**
+ * Stages the reviewed paths again and returns the hash of the staged diff of the review scope.
+ * A scoped commit records the working-tree content of its paths, so an edit made after the
+ * review (for example while the commit message is generated) must show up in this hash, not
+ * only in the commit.
+ * @param {string} root - Repository root
+ * @param {Array<string>} reviewedPaths - The paths the commit will record
+ * @param {Array<string>} scopeFiles - The review scope the reviewed diff was taken over
+ * @param {{getDiff?: (root: string, scopeFiles: Array<string>) => Promise<string>}} [options]
+ * @returns {Promise<string>} SHA-256 hex digest of the staged diff, metadata stripped
+ */
+export async function restageAndHashReviewedDiff(root, reviewedPaths, scopeFiles, { getDiff = getStagedGitDiff } = {}) {
+  await stageReviewedFiles(root, reviewedPaths);
+  const diff = await getDiff(root, scopeFiles);
+  return crypto.createHash('sha256').update(stripDiffMetadata(diff)).digest('hex');
+}
+
+/**
+ * Builds the error shown when the diff hash changes after the reviewed paths were staged again.
+ * Staging again changes the index, so the message says so and names the paths, letting the
+ * user inspect the staged changes before committing by hand.
+ * @param {Array<string>} reviewedPaths - The paths that were staged again
+ * @returns {string} The error message
+ */
+export function restagedMismatchMessage(reviewedPaths) {
+  const list = reviewedPaths.map((p) => `  - ${p}`).join('\n');
+  return (
+    '❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!\n' +
+    'The reviewed paths were staged again for this check, so the index now holds their current content:\n' +
+    `${list}\n` +
+    'Review the staged changes (git diff --cached) before committing them by hand.'
+  );
+}
+
+/**
+ * Runs git in `root` and returns its trimmed stdout.
+ * @param {string} root - Repository root
+ * @param {Array<string>} args - git arguments
+ * @param {NodeJS.ProcessEnv} [env] - Environment for git (defaults to this process's)
+ * @returns {Promise<string>}
+ */
+async function gitOutput(root, args, env = process.env) {
+  const { stdout } = await execFileAsync('git', args, {
+    cwd: root,
+    env,
+    maxBuffer: 10 * 1024 * 1024,
+    timeout: 60000,
+  });
+  return stdout.trim();
+}
+
+/**
+ * Returns the commit HEAD points to, or null when the branch has no commits yet.
+ * @param {string} root - Repository root
+ * @returns {Promise<string|null>}
+ */
+async function resolveHeadCommit(root) {
+  try {
+    return await gitOutput(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the tree a scoped commit of `paths` would record right now, without touching the
+ * real index. A scoped commit (`git commit -- <paths>`, as createCommit runs it) records HEAD
+ * plus the working-tree content of those paths, so the same is built in a temporary index:
+ * HEAD's tree, then `git add -A` of the paths through the same NUL pathspec file.
+ * @param {string} root - Repository root
+ * @param {Array<string>} paths - The paths the commit will record
+ * @returns {Promise<string>} The tree object id
+ */
+export async function snapshotCommitTree(root, paths) {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orchestrator-snapshot-'));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(tmpDir, 'index') };
+    const pathspecFile = path.join(tmpDir, 'pathspec');
+    await fs.writeFile(pathspecFile, paths.map((p) => `${p}\0`).join(''));
+    const head = await resolveHeadCommit(root);
+    await gitOutput(root, head ? ['read-tree', head] : ['read-tree', '--empty'], env);
+    await gitOutput(root, ['add', '-A', `--pathspec-from-file=${pathspecFile}`, '--pathspec-file-nul'], env);
+    return await gitOutput(root, ['write-tree'], env);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Commits the reviewed paths only if what is committed is what was verified.
+ * The hash check alone runs before the commit, while the scoped commit records working-tree
+ * content later (after staging and the commit validation, which can be slow), so an edit in
+ * between would be committed unverified. This takes a snapshot of the tree the commit would
+ * record before and after `verify`, requires both to match, commits, and then compares the
+ * committed tree with that snapshot. A commit that differs is rolled back (the branch is moved
+ * back to its previous commit; the index keeps the committed content).
+ * @param {string} message - Commit message
+ * @param {string} root - Repository root
+ * @param {Array<string>} reviewedPaths - The paths to commit
+ * @param {() => Promise<boolean>} verify - Returns true when the diff still matches the review
+ * @param {{commit?: Function, snapshot?: Function}} [options] - Injectable for tests
+ * @returns {Promise<{committed: true, result: object}|{committed: false, reason: 'hash'|'changed'|'committed-differs'}>}
+ */
+export async function commitVerifiedPaths(
+  message,
+  root,
+  reviewedPaths,
+  verify,
+  { commit = stageAndCommit, snapshot = snapshotCommitTree } = {},
+) {
+  const before = await snapshot(root, reviewedPaths);
+  if (!(await verify())) {
+    return { committed: false, reason: 'hash' };
+  }
+  const verified = await snapshot(root, reviewedPaths);
+  if (verified !== before) {
+    return { committed: false, reason: 'changed' };
+  }
+  const parent = await resolveHeadCommit(root);
+  const result = await commit(message, root, reviewedPaths);
+  const head = await resolveHeadCommit(root);
+  if (!head || head === parent) {
+    throw new Error('The commit step returned without creating a commit.');
+  }
+  const committedTree = await gitOutput(root, ['rev-parse', `${head}^{tree}`]);
+  if (committedTree !== verified) {
+    // Compare-and-swap, so a ref that moved again in the meantime is left alone
+    const reason = 'orchestrator: roll back a commit that differs from the verified diff';
+    await gitOutput(
+      root,
+      parent ? ['update-ref', '-m', reason, 'HEAD', parent, head] : ['update-ref', '-d', 'HEAD', head],
+    );
+    return { committed: false, reason: 'committed-differs' };
+  }
+  return { committed: true, result };
+}
+
+/**
+ * Builds the error for a commitVerifiedPaths result that did not commit.
+ * @param {'hash'|'changed'|'committed-differs'} reason - From commitVerifiedPaths
+ * @param {string} hashMessage - The message for a diff hash that no longer matches
+ * @returns {string} The error message
+ */
+export function verifiedCommitFailureMessage(reason, hashMessage) {
+  if (reason === 'hash') {
+    return hashMessage;
+  }
+  if (reason === 'changed') {
+    return '❌ Cryptographic Verification Error: The reviewed files changed while the diff was verified. Nothing was committed.';
+  }
+  return (
+    '❌ Cryptographic Verification Error: The reviewed files changed while the commit ran, so the commit did not ' +
+    'match the verified diff and was rolled back. The index still holds the content that was committed; ' +
+    'review it (git diff --cached) before committing by hand.'
+  );
+}
+
+/**
  * Checks whether a given path is within the captured review scope.
  * Supports exact path matches as well as directory-prefix tokens.
  * @param {string} filePath
@@ -329,11 +633,114 @@ async function verifyTestScopeBoundaries(repoRoot) {
 
 let rl = null;
 
+/** Byte budget for the diff embedded in the commit-message prompt. */
+export const MAX_COMMIT_PROMPT_DIFF_BYTES = 64 * 1024;
+
+/**
+ * Cuts a diff at a line boundary once it exceeds `maxBytes` and appends a note saying so.
+ * @param {string} diffText
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function truncateDiffForPrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
+  const totalBytes = Buffer.byteLength(diffText, 'utf8');
+  if (totalBytes <= maxBytes) {
+    return diffText;
+  }
+  // Decoding a cut that splits a multi-byte character yields U+FFFD; dropping the partial last
+  // line avoids that and keeps whole diff lines.
+  const head = Buffer.from(diffText, 'utf8').subarray(0, maxBytes).toString('utf8');
+  const lastNewline = head.lastIndexOf('\n');
+  const body = lastNewline > 0 ? head.slice(0, lastNewline + 1) : head.replace(/\uFFFD+$/, '');
+  return `${body}\n[Diff truncated: showing the first ${Buffer.byteLength(body, 'utf8')} of ${totalBytes} bytes.]\n`;
+}
+
+/**
+ * Builds the review-loop prompt that asks for a summary, a commit message and a PR description.
+ * The diff is truncated like the commit-message prompt so a large diff cannot exceed the model's
+ * input limit.
+ * @param {string} diffText
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function buildSummaryPrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
+  return `Based on the following git diff, please generate a final summary of all changes made, a proposed single-line conventional commit message, and a PR description. Do NOT make any further code changes. Output the response clearly formatted:\n\n${truncateDiffForPrompt(diffText, maxBytes)}`;
+}
+
+/**
+ * Builds the prompt that asks the agent for a commit message. The diff is cut at a line boundary
+ * once it exceeds `maxBytes`, with a note saying so: large untracked previews or generated files can
+ * otherwise push the request past the model's input limit at the last step. The full diff is still
+ * what gets hashed and printed.
+ * @param {string} diffText
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function buildCommitMessagePrompt(diffText, maxBytes = MAX_COMMIT_PROMPT_DIFF_BYTES) {
+  const body = truncateDiffForPrompt(diffText, maxBytes);
+  return `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${body}`;
+}
+
 function getReadline() {
   if (!rl) {
     rl = readline.createInterface({ input, output });
   }
   return rl;
+}
+
+/**
+ * Formats the suggestions the implementer declined during the review loop, so they are shown
+ * before anything is committed. Returns an empty string when nothing was declined.
+ * @param {Array<{id: number, severity?: string, text?: string, reason?: string}>} [declined]
+ * @returns {string}
+ */
+export function formatDeclinedSuggestions(declined = []) {
+  if (!Array.isArray(declined) || declined.length === 0) {
+    return '';
+  }
+  const lines = declined.map(
+    (d) =>
+      `  - [${d.severity || 'unknown'}] ${d.text || `suggestion #${d.id}`}\n    Declined because: ${d.reason || '(no reason given)'}`,
+  );
+  const critical = declined.filter((d) => d.severity === 'critical').length;
+  const warning =
+    critical > 0 ? `\n⚠️ ${critical} declined suggestion(s) were rated critical. Check them before committing.` : '';
+  return `🚫 The implementer declined ${declined.length} suggestion(s) without changing the code:\n${lines.join('\n')}${warning}`;
+}
+
+/**
+ * Explains why --auto-commit must stop when the implementer declined a critical suggestion: an
+ * unattended run would otherwise commit it with no human looking at the decline.
+ * Every critical decline from the whole run counts, even one a later reviewer did not raise
+ * again: suggestion IDs and wording change between review passes, so a later pass cannot be
+ * shown to have resolved or accepted it, and an unattended run fails closed instead.
+ * Returns an empty string when auto-commit may proceed.
+ * @param {{declined?: Array<{id: number, severity?: string, text?: string}>}} [loopResult] - The review loop result
+ * @returns {string}
+ */
+export function autoCommitBlockReason(loopResult = {}) {
+  const declined = loopResult?.declined;
+  const critical = Array.isArray(declined) ? declined.filter((d) => d.severity === 'critical') : [];
+  if (critical.length === 0) {
+    return '';
+  }
+  // Suggestion IDs restart in each review pass, so the declines are named by their text
+  const items = critical.map((d) => `\n  - ${d.text || `suggestion #${d.id}`}`).join('');
+  return `❌ Auto-commit skipped: the implementer declined ${critical.length} critical suggestion(s):${items}\nA later review pass may have addressed them, but an unattended run cannot confirm that. The changes are left uncommitted; review the declines above, then commit manually.`;
+}
+
+/**
+ * Explains why the plan approval prompt cannot run: without a terminal on stdin, an unattended
+ * run (for example cron with only --auto-commit) would block on the prompt or end at EOF.
+ * Returns an empty string when the plan is approved by flag or the prompt can be shown.
+ * @param {{autoApproved: boolean, stdinIsTTY: boolean}} options
+ * @returns {string}
+ */
+export function planApprovalPromptError({ autoApproved, stdinIsTTY }) {
+  if (autoApproved || stdinIsTTY) {
+    return '';
+  }
+  return '❌ Plan approval needs an interactive terminal, and stdin is not one. For an unattended run, pass --approve-plan (or --yes) to approve the plan, or --non-interactive.';
 }
 
 export const USAGE = `
@@ -532,6 +939,15 @@ async function main() {
   try {
     const isNonInteractive = Boolean(cliOptions.nonInteractive);
 
+    // Checked before any model session runs, so an unattended run fails before it spends tokens
+    const autoApproved = Boolean(cliOptions.approvePlan || isNonInteractive);
+    const approvalError = planApprovalPromptError({ autoApproved, stdinIsTTY: Boolean(process.stdin.isTTY) });
+    if (approvalError) {
+      console.error(approvalError);
+      process.exitCode = 1;
+      return;
+    }
+
     if (!isNonInteractive) {
       getReadline();
     }
@@ -656,7 +1072,6 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        planApproved = true;
         console.log('✅ Generated deterministic implementation plan from PR Comments context.');
       } catch (err) {
         console.error(`❌ Failed to fetch PR comments: ${err?.message || err}`);
@@ -696,7 +1111,6 @@ async function main() {
         process.exitCode = 1;
         return;
       }
-      planApproved = true;
       console.log('✅ Generated deterministic Refactor implementation plan.');
     } else if (selection === '4') {
       // TEST: Generate a deterministic testing plan programmatically
@@ -731,12 +1145,10 @@ async function main() {
         process.exitCode = 1;
         return;
       }
-      planApproved = true;
       console.log('✅ Generated deterministic Testing implementation plan.');
     } else if (selection === '6') {
       // REVIEW LOOP: Preserve existing plans/current.md and proceed directly to review
       console.log('Review Loop workflow selected. Preserving existing plans/current.md...');
-      planApproved = true;
     } else {
       // BUGFIX & FEATURE: Run standard agent planning with user-interview capabilities
       console.log('Bugfix/Feature workflow selected. Invoking @planner agent...');
@@ -813,7 +1225,7 @@ Your final JSON response must strictly conform to this schema:
       return;
     }
 
-    if (cliOptions.approvePlan || isNonInteractive) {
+    if (autoApproved) {
       console.log('✅ Plan approved automatically via CLI flag.');
     } else {
       while (!planApproved) {
@@ -1086,6 +1498,10 @@ ${activePlanContent}
     }
 
     console.log(`\n🟢 Ralph Review Loop completed successfully (${loopResult.iterations} iteration(s)).`);
+    const declinedSummary = formatDeclinedSuggestions(loopResult.declined);
+    if (declinedSummary) {
+      console.log(`\n${declinedSummary}`);
+    }
 
     // For test use case, re-verify scope boundaries after review loop implementations
     if (selection === '4') {
@@ -1132,7 +1548,7 @@ ${activePlanContent}
       const initialDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(diffText)).digest('hex');
 
       console.log('Asking Gemini to generate a summary, commit message, and PR description...');
-      const summaryPrompt = `Based on the following git diff, please generate a final summary of all changes made, a proposed single-line conventional commit message, and a PR description. Do NOT make any further code changes. Output the response clearly formatted:\n\n${diffText}`;
+      const summaryPrompt = buildSummaryPrompt(diffText);
 
       const summaryMsg = await runAgentSession({
         initialPrompt: summaryPrompt,
@@ -1152,6 +1568,12 @@ ${activePlanContent}
       console.log('======================================\n');
 
       if (cliOptions.autoCommit) {
+        const blockReason = autoCommitBlockReason(loopResult);
+        if (blockReason) {
+          console.error(blockReason);
+          process.exitCode = 1;
+          return;
+        }
         console.log('Auto-committing changes from review loop...');
         const diffFiles = await getStagedDiffFiles(repoRoot);
         const reviewedPaths = reviewScopeFiles
@@ -1164,7 +1586,7 @@ ${activePlanContent}
           return;
         }
 
-        const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${diffText}`;
+        const commitPrompt = buildCommitMessagePrompt(diffText);
         const defaultMsgRaw = await runAgentSession({
           initialPrompt: commitPrompt,
           systemInstructions:
@@ -1178,17 +1600,17 @@ ${activePlanContent}
         const defaultMsg = defaultMsgRaw.trim().replace(/^['"`]+|['"`]+$/g, '');
         console.log(`Auto-committing: "${defaultMsg}"`);
 
-        const preCommitDiff = await getStagedGitDiff(repoRoot, Array.from(reviewScopeFiles));
-        const preCommitDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(preCommitDiff)).digest('hex');
-        if (preCommitDiffHash !== initialDiffHash) {
-          console.error('❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!');
-          process.exitCode = 1;
-          return;
-        }
-        console.log('🔒 Cryptographic diff hash successfully verified before auto-commit!');
-
         try {
-          await stageAndCommit(defaultMsg, repoRoot, reviewedPaths);
+          const verifyHash = async () =>
+            (await restageAndHashReviewedDiff(repoRoot, reviewedPaths, Array.from(reviewScopeFiles))) ===
+            initialDiffHash;
+          const outcome = await commitVerifiedPaths(defaultMsg, repoRoot, reviewedPaths, verifyHash);
+          if (!outcome.committed) {
+            console.error(verifiedCommitFailureMessage(outcome.reason, restagedMismatchMessage(reviewedPaths)));
+            process.exitCode = 1;
+            return;
+          }
+          console.log('🔒 Cryptographic diff hash verified, and the commit records exactly the verified diff.');
           console.log('🟢 Changes committed successfully!');
           return;
         } catch (err) {
@@ -1220,7 +1642,8 @@ ${activePlanContent}
     console.log('======================================');
     console.log(diffText);
     console.log('======================================\n');
-    console.log(`🔐 Cryptographic Diff Hash (SHA-256): ${initialDiffHash}\n`);
+    // Untracked-file fingerprints in the diff use a per-run key, so the hash is comparable only within this run
+    console.log(`🔐 Session Diff Hash (SHA-256, this run only): ${initialDiffHash}\n`);
 
     const workingTreePaths = await getWorkingTreePaths(repoRoot);
     const diffFiles = await getDiffFiles(repoRoot);
@@ -1236,9 +1659,21 @@ ${activePlanContent}
       return;
     }
 
+    const verifyWorkingTreeHash = async () =>
+      crypto
+        .createHash('sha256')
+        .update(stripDiffMetadata(await getGitDiff()))
+        .digest('hex') === initialDiffHash;
+
     if (cliOptions.autoCommit) {
+      const blockReason = autoCommitBlockReason(loopResult);
+      if (blockReason) {
+        console.error(blockReason);
+        process.exitCode = 1;
+        return;
+      }
       console.log('Asking Gemini to generate a commit message candidate...');
-      const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:\n\n${diffText}`;
+      const commitPrompt = buildCommitMessagePrompt(diffText);
 
       const defaultMsgRaw = await runAgentSession({
         initialPrompt: commitPrompt,
@@ -1254,17 +1689,19 @@ ${activePlanContent}
       const defaultMsg = defaultMsgRaw.trim().replace(/^['"`]+|['"`]+$/g, '');
       console.log(`Auto-committing: "${defaultMsg}"`);
 
-      const preCommitDiff = await getGitDiff();
-      const preCommitDiffHash = crypto.createHash('sha256').update(stripDiffMetadata(preCommitDiff)).digest('hex');
-      if (preCommitDiffHash !== initialDiffHash) {
-        console.error('❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!');
-        process.exitCode = 1;
-        return;
-      }
-      console.log('🔒 Cryptographic diff hash successfully verified before auto-commit!');
-
       try {
-        await stageAndCommit(defaultMsg, repoRoot, reviewedPaths);
+        const outcome = await commitVerifiedPaths(defaultMsg, repoRoot, reviewedPaths, verifyWorkingTreeHash);
+        if (!outcome.committed) {
+          console.error(
+            verifiedCommitFailureMessage(
+              outcome.reason,
+              '❌ Cryptographic Verification Error: Active diff hash changed before auto-commit!',
+            ),
+          );
+          process.exitCode = 1;
+          return;
+        }
+        console.log('🔒 Cryptographic diff hash verified, and the commit records exactly the verified diff.');
         console.log('🟢 Changes committed successfully!');
         return;
       } catch (err) {
@@ -1292,8 +1729,7 @@ ${activePlanContent}
     console.log('🔒 Cryptographic diff hash successfully verified!');
 
     console.log('Asking Gemini to generate a commit message candidate...');
-    const commitPrompt = `Generate a single-line, highly descriptive and concise git commit message conforming to Conventional Commits format (e.g., "feat: add feature X" or "fix: resolve bug Y") based strictly on this diff:
-\n\n${diffText}`;
+    const commitPrompt = buildCommitMessagePrompt(diffText);
 
     const defaultMsgRaw = await runAgentSession({
       initialPrompt: commitPrompt,
@@ -1340,9 +1776,21 @@ ${activePlanContent}
       commitApproved = true;
     }
 
+    // Re-verify after the message prompts: the working tree can change while waiting for input,
+    // and commitVerifiedPaths also checks that the commit records exactly the verified diff
     console.log(`Committing: ${finalMsg}`);
     try {
-      await stageAndCommit(finalMsg, repoRoot, reviewedPaths);
+      const outcome = await commitVerifiedPaths(finalMsg, repoRoot, reviewedPaths, verifyWorkingTreeHash);
+      if (!outcome.committed) {
+        console.error(
+          verifiedCommitFailureMessage(
+            outcome.reason,
+            '❌ Cryptographic Verification Error: Active diff hash changed before commit!',
+          ),
+        );
+        process.exitCode = 1;
+        return;
+      }
       console.log('🟢 Changes committed successfully!');
     } catch (err) {
       console.error(`❌ Commit failed:\n${err?.message || err}\n${err?.stderr || ''}`.trimEnd());

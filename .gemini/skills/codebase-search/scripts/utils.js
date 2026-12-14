@@ -153,7 +153,9 @@ export async function validateRepoPath(targetPath, repoRoot = null) {
 }
 
 /**
- * Checks if a given path is excluded by .aiexclude policy.
+ * Checks if a given path is excluded by .aiexclude policy. Both the path as given and its
+ * symlink-resolved target are checked, so a link inside the repository cannot expose an excluded
+ * file. A target that resolves outside the repository counts as excluded (fail closed).
  * @param {string} fullPath - Full absolute path to file
  * @param {string} repoRoot - Root of git repository
  * @returns {Promise<boolean>} True if blocked by .aiexclude
@@ -169,6 +171,46 @@ export async function isExcludedByAIExclude(fullPath, repoRoot) {
     throw new Error(`Failed to access .aiexclude policy: ${err.message}`, { cause: err });
   }
 
+  if (await matchesAIExclude(fullPath, repoRoot)) {
+    return true;
+  }
+
+  let realPath;
+  let realRoot;
+  try {
+    realPath = await fs.realpath(fullPath);
+    realRoot = await fs.realpath(repoRoot);
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      // Nothing exists at the path, so no link can lead to an excluded file.
+      return false;
+    }
+    throw new Error(`Failed to resolve '${fullPath}' for the .aiexclude policy: ${err.message}`, { cause: err });
+  }
+  const realRel = path.relative(realRoot, realPath).replace(/\/+$/, '');
+  if (escapesRoot(realRel)) {
+    return true;
+  }
+  if (realRel === '') {
+    // The root itself is not blocked as a whole (callers filter the entries beneath it). A link to
+    // the root is: entries reached through it carry the link's name as a prefix, so anchored
+    // .aiexclude patterns would no longer match them (fail closed).
+    return path.relative(repoRoot, fullPath).replace(/\/+$/, '') !== '';
+  }
+  if (realRel === path.relative(repoRoot, fullPath).replace(/\/+$/, '')) {
+    return false;
+  }
+  return matchesAIExclude(realPath, realRoot);
+}
+
+/**
+ * Asks git whether `fullPath` (or something under it) matches the repository's .aiexclude.
+ * The caller has already confirmed that .aiexclude exists.
+ * @param {string} fullPath
+ * @param {string} repoRoot
+ * @returns {Promise<boolean>}
+ */
+async function matchesAIExclude(fullPath, repoRoot) {
   const relPath = path.relative(repoRoot, fullPath).replace(/\/+$/, '');
   const res = await runCommand(
     'git',
@@ -177,7 +219,11 @@ export async function isExcludedByAIExclude(fullPath, repoRoot) {
       repoRoot,
       '-c',
       'core.quotepath=false',
+      // Literal pathspecs and NUL-separated output, so a name with quotes or glob
+      // characters is matched and read back exactly.
+      '--literal-pathspecs',
       'ls-files',
+      '-z',
       '-o',
       '-c',
       '-i',
@@ -196,13 +242,8 @@ export async function isExcludedByAIExclude(fullPath, repoRoot) {
   }
 
   const lines = (res.stdout || '')
-    .split('\n')
-    .map((l) =>
-      l
-        .trim()
-        .replace(/^"(.*)"$/, '$1')
-        .replace(/\/+$/, ''),
-    )
+    .split('\0')
+    .map((l) => l.replace(/\/+$/, ''))
     .filter(Boolean);
   return lines.includes(relPath) || lines.some((l) => l.startsWith(relPath + '/') || relPath.startsWith(l + '/'));
 }
@@ -236,6 +277,8 @@ export async function filterExcludedByAIExclude(filePaths, repoRoot) {
       '-c',
       'core.quotepath=false',
       'ls-files',
+      // NUL-separated output, so names that git would quote are read back exactly
+      '-z',
       '-o',
       '-c',
       '-i',
@@ -252,13 +295,8 @@ export async function filterExcludedByAIExclude(filePaths, repoRoot) {
   }
 
   const excludedEntries = (res.stdout || '')
-    .split('\n')
-    .map((l) =>
-      l
-        .trim()
-        .replace(/^"(.*)"$/, '$1')
-        .replace(/\/+$/, ''),
-    )
+    .split('\0')
+    .map((l) => l.replace(/\/+$/, ''))
     .filter(Boolean);
 
   const excludedSet = new Set(excludedEntries);

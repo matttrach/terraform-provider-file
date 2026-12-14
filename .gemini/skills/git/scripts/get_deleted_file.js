@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { isOutsideRoot } from './path-policy.js';
 
 /**
  * Retrieves the contents of a deleted or modified file from Git history.
@@ -21,9 +22,10 @@ export async function getDeletedFile({ git = simpleGit(), filePath, commit }) {
     try {
       const root = (await git.revparse(['--show-toplevel'])).trim();
       const fullPath = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
-      const computed = path.relative(root, fullPath).replace(/\\/g, '/');
-      if (!computed.startsWith('..') && !path.isAbsolute(computed)) {
-        relPath = computed;
+      const relative = path.relative(root, fullPath);
+      // Check containment on the native path first; on Windows a backslash rewrite first could hide '..'
+      if (!isOutsideRoot(relative)) {
+        relPath = relative.replace(/\\/g, '/');
       }
     } catch {
       // Ignore revparse failure
@@ -31,6 +33,10 @@ export async function getDeletedFile({ git = simpleGit(), filePath, commit }) {
   }
 
   if (commit) {
+    if (commit.trim().startsWith('-')) {
+      // git would read '<commit>:<path>' as an option (e.g. --output=<file> writes a file)
+      throw new Error(`Invalid commit '${commit}': a commit or ref cannot start with '-'.`);
+    }
     try {
       return await git.show([`${commit}:${relPath}`]);
     } catch {

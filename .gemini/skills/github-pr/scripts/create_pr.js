@@ -65,7 +65,7 @@ export async function createPR({
   let formattedHead = resolvedBranch.trim();
   // Format as headOwner:branch for cross-repository fork PRs if not already scoped
   if (!formattedHead.includes(':')) {
-    const effectiveHeadOwner = headOwner || (await getHeadOwner());
+    const effectiveHeadOwner = headOwner || (await getHeadOwner(formattedHead, { targetOwner: owner }));
     if (effectiveHeadOwner && effectiveHeadOwner.toLowerCase() !== owner.toLowerCase()) {
       formattedHead = `${effectiveHeadOwner}:${formattedHead}`;
     }
@@ -228,7 +228,7 @@ async function main() {
 
     const body = parsed.body !== undefined ? parsed.body : await getDefaultCommitBody();
     const head = parsed.head || (await getCurrentBranch());
-    const headOwner = await getHeadOwner();
+    const headOwner = head && !head.includes(':') ? await getHeadOwner(head.trim(), { targetOwner: owner }) : '';
 
     const pr = await createPR({
       octokit,
@@ -259,5 +259,8 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url)) {
-  main();
+  main().catch((err) => {
+    console.error(`❌ ${err?.message || err}`);
+    process.exitCode = 1;
+  });
 }

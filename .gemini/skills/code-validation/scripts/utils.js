@@ -73,23 +73,49 @@ export function isMainModule(metaUrl, argv1 = process.argv[1]) {
 }
 
 /**
- * Reports whether the makefile in `cwd` defines `target`.
+ * Reports whether the makefile in `cwd` defines `target`: `'exists'`, `'missing'` (no makefile or
+ * no such rule), or `'no-make'` (the `make` executable is not installed). Throws when `cwd` does
+ * not exist, since spawn reports that with the same ENOENT as a missing `make`.
  * Uses a dry run (`make -n`), which prints recipes instead of running them, except recipe lines
  * that reference `$(MAKE)` or start with `+`: make runs those even under `-n` (a recursive
- * `$(MAKE)` inherits `-n`). A missing makefile or rule reports false.
+ * `$(MAKE)` inherits `-n`).
+ * @param {string} target - Make target name
+ * @param {object} [options]
+ * @param {string} [options.cwd] - Directory containing the makefile
+ * @param {Function} [options.commandRunner=runCommand] - Custom command runner function
+ * @returns {Promise<'exists'|'missing'|'no-make'>}
+ */
+export async function makeTargetStatus(target, { cwd, commandRunner = runCommand } = {}) {
+  const res = await commandRunner('make', ['-n', target], { cwd, stdio: 'pipe' });
+  if (res.success) {
+    return 'exists';
+  }
+  const output = `${res.stderr || ''}\n${res.stdout || ''}`;
+  // runCommand reports a spawn failure as the error message alone, so match the whole stderr: make's
+  // own output can mention another program's spawn error (for example `spawn cmake ENOENT`).
+  if (/^spawn (?:\S*\/)?make ENOENT$/.test((res.stderr || '').trim())) {
+    if (cwd && !(await fileExists(cwd))) {
+      throw new Error(`Directory not found: ${cwd}`);
+    }
+    return 'no-make';
+  }
+  return /No rule to make target|No targets specified and no makefile found|No such file or directory/.test(output)
+    ? 'missing'
+    : 'exists';
+}
+
+/**
+ * Reports whether the makefile in `cwd` defines `target` (see makeTargetStatus). A missing
+ * `make` executable reports false, so callers with a direct-tool fallback use it. Callers that
+ * have no fallback must use makeTargetStatus so a missing `make` is not read as "nothing to run".
  * @param {string} target - Make target name
  * @param {object} [options]
  * @param {string} [options.cwd] - Directory containing the makefile
  * @param {Function} [options.commandRunner=runCommand] - Custom command runner function
  * @returns {Promise<boolean>}
  */
-export async function makeTargetExists(target, { cwd, commandRunner = runCommand } = {}) {
-  const res = await commandRunner('make', ['-n', target], { cwd, stdio: 'pipe' });
-  if (res.success) {
-    return true;
-  }
-  const output = `${res.stderr || ''}\n${res.stdout || ''}`;
-  return !/No rule to make target|No targets specified and no makefile found|No such file or directory/.test(output);
+export async function makeTargetExists(target, options = {}) {
+  return (await makeTargetStatus(target, options)) === 'exists';
 }
 
 /**
@@ -168,4 +194,27 @@ export function runCommand(command, args, { cwd, stdio = 'inherit', env = {} } =
       });
     });
   });
+}
+
+/**
+ * Replaces the raw spawn error of an executable that is not installed (`spawn <tool> ENOENT`,
+ * reported by runCommand) with an actionable message and exit code 127 (command not found).
+ * Other results are returned unchanged. Shared by lint.js and test.js.
+ * @param {{success: boolean, code?: number, stdout?: string, stderr?: string}} result
+ * @param {'inherit'|'pipe'} stdio
+ * @returns {object}
+ */
+export function explainMissingTool(result, stdio) {
+  // runCommand reports a spawn failure as the error message alone; anchoring keeps a tool's own
+  // output that merely mentions such an error from being relabeled.
+  const match = !result.success && /^spawn (\S+) ENOENT$/.exec((result.stderr || '').trim());
+  if (!match) {
+    return result;
+  }
+  const tool = path.basename(match[1]);
+  const message = `'${tool}' is not installed or not on PATH. Enter the repository dev shell (.dev/) or install '${tool}', then retry.`;
+  if (stdio === 'inherit') {
+    console.error(`❌ ${message}`);
+  }
+  return { success: false, code: 127, stdout: result.stdout || '', stderr: message };
 }

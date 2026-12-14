@@ -1,9 +1,27 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
+import { decodeGitPath } from './git-path.js';
 import { isMainModule } from './is-main-module.js';
 
 /**
- * Unstages files from the git index safely.
+ * Reports whether HEAD names a commit. It does not on an unborn branch (a repository with no
+ * commits yet), where `git reset HEAD` cannot work.
+ * @param {import('simple-git').SimpleGit} git
+ * @returns {Promise<boolean>}
+ */
+export async function headExists(git) {
+  try {
+    const out = await git.raw(['rev-parse', '--verify', '-q', 'HEAD']);
+    return Boolean(String(out ?? '').trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Unstages files from the git index safely. `git rm --cached` is used only on an unborn
+ * branch: anywhere else it would stage the deletion of tracked files, so a failed reset (an
+ * index.lock, for example) is reported instead.
  * @param {object} params
  * @param {import('simple-git').SimpleGit} [params.git]
  * @param {Array<string>} [params.files]
@@ -22,7 +40,7 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
           .split('\n')
           .map((l) => {
             const tabIdx = l.indexOf('\t');
-            return tabIdx !== -1 ? l.slice(tabIdx + 1).replace(/^"(.*)"$/, '$1') : '';
+            return tabIdx !== -1 ? l.slice(tabIdx + 1) : '';
           })
           .filter(Boolean)
           .join('\n');
@@ -32,7 +50,7 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
     }
     const stagedFiles = rawStaged
       .split('\n')
-      .map((l) => l.trim().replace(/^"(.*)"$/, '$1'))
+      .map((l) => decodeGitPath(l))
       .filter(Boolean);
 
     if (stagedFiles.length === 0) {
@@ -41,8 +59,12 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
 
     try {
       await git.reset(['HEAD', '--']);
-    } catch {
-      await git.raw(['rm', '--cached', '-r', '.']);
+    } catch (err) {
+      if (await headExists(git)) {
+        throw err;
+      }
+      // `:/` is the repository root, so a run from a subdirectory still unstages every file
+      await git.raw(['rm', '--cached', '-r', '-q', '--', ':/']);
     }
     return stagedFiles;
   }
@@ -51,10 +73,14 @@ export async function unstageFiles({ git = simpleGit(), files = [], all = false 
     throw new Error('No files specified to unstage.');
   }
 
+  // Paths are file names, not pathspecs, as in stage-files.js: '*.go' must not unstage every Go file
   try {
-    await git.reset(['HEAD', '--', ...files]);
-  } catch {
-    await git.raw(['rm', '--cached', '--', ...files]);
+    await git.raw(['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...files]);
+  } catch (err) {
+    if (await headExists(git)) {
+      throw err;
+    }
+    await git.raw(['--literal-pathspecs', 'rm', '--cached', '-q', '--', ...files]);
   }
   return files;
 }
@@ -73,6 +99,24 @@ Options:
 `);
 }
 
+/**
+ * Parses unstage-files.js CLI arguments. Before `--`, only -A/--all may start with '-', so a
+ * mistyped flag never becomes a path; everything after `--` is a path.
+ * @param {Array<string>} args
+ * @returns {{files: Array<string>, all: boolean}}
+ */
+export function parseUnstageArgs(args = []) {
+  const sep = args.indexOf('--');
+  const optionArgs = sep === -1 ? args : args.slice(0, sep);
+  const unknown = optionArgs.find((a) => a.startsWith('-') && a !== '--all' && a !== '-A');
+  if (unknown) {
+    throw new Error(`Unknown option '${unknown}'. Put paths that start with '-' after '--'.`);
+  }
+  const all = optionArgs.includes('--all') || optionArgs.includes('-A');
+  const files = [...optionArgs.filter((a) => a !== '--all' && a !== '-A'), ...(sep === -1 ? [] : args.slice(sep + 1))];
+  return { files, all };
+}
+
 async function main() {
   const rawArgs = process.argv.slice(2);
   if (rawArgs.includes('-h') || rawArgs.includes('--help')) {
@@ -86,8 +130,14 @@ async function main() {
     process.exit(1);
   }
 
-  const all = args.includes('--all') || args.includes('-A');
-  const files = args.filter((a) => a !== '--all' && a !== '-A' && a !== '--');
+  let files;
+  let all;
+  try {
+    ({ files, all } = parseUnstageArgs(args));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
 
   try {
     const unstaged = await unstageFiles({ files, all });

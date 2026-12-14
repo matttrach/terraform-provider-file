@@ -6,9 +6,10 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { DEFAULT_PRODUCT_ROOTS, fileAffectsProduct, resolveProductRoots } from './product-roots.js';
-import { pushBranch } from './push.js';
-import { chunkPaths } from './stage-files.js';
+import { getDefaultBranches, isProtectedBranch, protectedBranchHint, pushBranch } from './push.js';
+import { chunkPaths } from './chunk-paths.js';
 import { isMainModule } from './is-main-module.js';
+import { findAIExcludedPaths } from './path-policy.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,43 +39,92 @@ export async function getRepoRoot(git = simpleGit()) {
  * @returns {Promise<Array<string>>}
  */
 export async function getProductRoots(repoRoot = null) {
-  return resolveProductRoots(repoRoot || (await getRepoRoot())).roots;
+  return (await resolveProductRoots(repoRoot || (await getRepoRoot()))).roots;
 }
+
+/** How long to wait for cspell's stdin to finish or fail after the process exits. */
+const STDIN_SETTLE_TIMEOUT_MS = 2000;
 
 /**
  * Runs cspell check on text asynchronously.
+ * tools/validate-commit.js has the same stdin handling (skills stay self-contained, so it is
+ * not shared); keep the two in step.
  * @param {string} text - Text to check
  * @param {string} [repoRoot] - Repository root directory
+ * @param {Function} [execFileFn] - Injectable execFile (tests)
  * @returns {Promise<{valid: boolean, misspelled?: string, reason?: string, skipped?: boolean}>}
  */
-export function checkSpelling(text, repoRoot = process.cwd()) {
+export function checkSpelling(text, repoRoot = process.cwd(), execFileFn = execFile) {
   return new Promise((resolve) => {
-    const child = execFile(
+    let stdinError = null;
+    let stdinBroken = false;
+    let stdinSettled = false;
+    let onStdinSettled = null;
+    const settleStdin = (err) => {
+      if (stdinSettled) {
+        return;
+      }
+      // cspell can exit before reading all input, e.g. after reporting a misspelling; that broken
+      // pipe is expected and its exit status is reported instead. Any other write error fails the check.
+      if (err && err.code === 'EPIPE') {
+        stdinBroken = true;
+      } else if (err) {
+        stdinError = err;
+      }
+      stdinSettled = true;
+      onStdinSettled?.();
+    };
+    const reportSpelling = (err, stdout) => {
+      if (stdinError) {
+        // cspell may not have received the whole message, so a clean exit proves nothing.
+        return resolve({ valid: false, reason: `Spellcheck input could not be written: ${stdinError.message}` });
+      }
+      if (!err) {
+        // A clean exit only proves the part cspell read, so unread input fails the check.
+        return resolve(stdinBroken ? { valid: false, reason: 'Spellcheck input was not fully read' } : { valid: true });
+      }
+      const words = (stdout || '').trim();
+      if (words) {
+        const list = words.replace(/\r?\n/g, ', ');
+        return resolve({
+          valid: false,
+          misspelled: list,
+          reason: `Commit message contains spelling errors on: ${list}`,
+        });
+      }
+      resolve({ valid: false, reason: `Spellcheck execution failed: ${err.message}` });
+    };
+    const child = execFileFn(
       'cspell',
       ['stdin', '--quiet', '--words-only'],
       { cwd: repoRoot, timeout: 5000 },
       (err, stdout) => {
-        if (!err) {
-          return resolve({ valid: true });
-        }
-        if (err.code === 'ENOENT') {
+        if (err?.code === 'ENOENT') {
           return resolve({ valid: true, skipped: true });
         }
-        const words = (stdout || '').trim();
-        if (words) {
-          const list = words.replace(/\r?\n/g, ', ');
-          return resolve({
-            valid: false,
-            misspelled: list,
-            reason: `Commit message contains spelling errors on: ${list}`,
-          });
+        // The exit callback does not wait for stdin, so a write error can still be on its way.
+        // Decide only once stdin has finished, failed, or closed.
+        const timer = setTimeout(
+          () => settleStdin(new Error('stdin was still open after cspell exited')),
+          STDIN_SETTLE_TIMEOUT_MS,
+        );
+        onStdinSettled = () => {
+          clearTimeout(timer);
+          reportSpelling(err, stdout);
+        };
+        if (stdinSettled) {
+          onStdinSettled();
         }
-        resolve({ valid: false, reason: `Spellcheck execution failed: ${err.message}` });
       },
     );
 
     if (child.stdin) {
+      child.stdin.on('error', settleStdin);
+      child.stdin.on('finish', () => settleStdin(null));
+      child.stdin.on('close', () => settleStdin(null));
       child.stdin.end(text);
+    } else {
+      settleStdin(null);
     }
   });
 }
@@ -318,6 +368,8 @@ export async function listDiffPaths(git, baseArgs, files = null) {
     '-z',
     '--no-renames',
     '--no-ext-diff',
+    // diff.relative would hide changes outside the current directory from the policy checks.
+    '--no-relative',
     ...baseArgs,
   ];
   const outputs = [];
@@ -359,7 +411,8 @@ async function commitPaths({ git, message, files, gpgSign }) {
 }
 
 /**
- * Creates a validated commit, blocking main/master branch commits and enforcing all checks.
+ * Creates a validated commit, blocking commits on protected branches (see isProtectedBranch) and
+ * enforcing all checks.
  * Commits are signed off and GPG-signed by default; pass `gpgSign: false` to opt out.
  * @param {object} params
  * @param {import('simple-git').SimpleGit} [params.git]
@@ -387,14 +440,28 @@ export async function createCommit({
     throw new Error('Cannot commit on a detached HEAD.');
   }
 
-  if (currentBranch === 'main' || currentBranch === 'master') {
-    throw new Error(`Commits directly to the '${currentBranch}' branch are not allowed.`);
+  // The same policy push.js and amend.js enforce, so --push can never strand a commit on a
+  // branch that cannot be pushed or amended
+  if (isProtectedBranch(currentBranch, await getDefaultBranches(git))) {
+    throw new Error(
+      `Commits directly to the protected '${currentBranch}' branch are not allowed.${protectedBranchHint(currentBranch)}`,
+    );
   }
 
   const scoped = Array.isArray(files) && files.length > 0;
   const stagedFiles = await listDiffPaths(git, ['--cached'], scoped ? files : null);
-  if (stagedFiles.length === 0) {
-    const unstagedFiles = await listDiffPaths(git, [], scoped ? files : null);
+
+  // `git commit -- <paths>` (--only) records the working-tree content of the scoped paths, not
+  // just what is staged, so validation must cover unstaged changes to those paths as well.
+  let committedFiles = stagedFiles;
+  if (scoped) {
+    const unstagedScoped = await listDiffPaths(git, [], files);
+    committedFiles = [...new Set([...stagedFiles, ...unstagedScoped])];
+    if (committedFiles.length === 0) {
+      throw new Error('No changes to commit in the given paths.');
+    }
+  } else if (stagedFiles.length === 0) {
+    const unstagedFiles = await listDiffPaths(git, [], null);
     if (unstagedFiles.length === 0) {
       throw new Error('No changes to commit (working tree clean and staging area empty).');
     } else {
@@ -403,12 +470,22 @@ export async function createCommit({
   }
 
   const root = await getRepoRoot(git);
-  const { roots, testFileSuffixes } = resolveProductRoots(root);
-  const affectsProduct = stagedFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
+  if (scoped) {
+    // A scoped commit records working-tree content that never went through stage-files.js,
+    // so apply the same .aiexclude check here.
+    const blocked = await findAIExcludedPaths(committedFiles, root);
+    if (blocked.length > 0) {
+      throw new Error(
+        `File ${blocked.map((f) => `'${f}'`).join(', ')} is blocked by .aiexclude policy. Commit aborted.`,
+      );
+    }
+  }
+  const { roots, testFileSuffixes } = await resolveProductRoots(root);
+  const affectsProduct = committedFiles.some((f) => fileAffectsProduct(f, roots, { testFileSuffixes }));
   const validation = await validateCommit({
     message,
     affectsProduct,
-    files: stagedFiles,
+    files: committedFiles,
     checkSpellingFn,
     lintCommitFn,
     repoRoot: root,
@@ -457,7 +534,8 @@ export async function createCommit({
 /**
  * Parses commit message arguments from CLI tokens.
  * Multiple -m or --message flags are joined with double newlines (\n\n) as paragraphs.
- * Bare unflagged arguments are joined with a space.
+ * Bare unflagged arguments are joined with a space. Mixing the two forms, a message flag
+ * without a value, or an unrecognized option is an error rather than a silently odd message.
  * @param {Array<string>} args
  * @returns {string} Combined commit message
  */
@@ -471,16 +549,30 @@ export function parseCommitArgs(args) {
   let hasMessageFlag = false;
 
   for (let i = 0; i < args.length; i++) {
-    if ((args[i] === '-m' || args[i] === '--message') && i + 1 < args.length) {
+    const arg = args[i];
+    if (arg === '-m' || arg === '--message') {
+      if (i + 1 >= args.length) {
+        throw new Error(`Option '${arg}' requires a value.`);
+      }
       hasMessageFlag = true;
       paragraphs.push(args[i + 1]);
       i++;
-    } else if (args[i].startsWith('-m=') || args[i].startsWith('--message=')) {
+    } else if (arg.startsWith('-m=') || arg.startsWith('--message=')) {
       hasMessageFlag = true;
-      paragraphs.push(args[i].slice(args[i].indexOf('=') + 1));
+      paragraphs.push(arg.slice(arg.indexOf('=') + 1));
+    } else if (arg.startsWith('-') && arg !== '-') {
+      throw new Error(
+        `Unknown option '${arg}'. Run with --help for usage. A message with words that start with '-' must be passed with -m "<message>".`,
+      );
     } else {
-      positionalWords.push(args[i]);
+      positionalWords.push(arg);
     }
+  }
+
+  if (hasMessageFlag && positionalWords.length > 0) {
+    throw new Error(
+      `Unexpected argument '${positionalWords[0]}': pass every paragraph with -m, or give the message without -m.`,
+    );
   }
 
   if (hasMessageFlag) {
@@ -505,22 +597,33 @@ export function parseCommitOptions(args) {
   let force = false;
   let setUpstream = false;
   let gpgSign = true;
+  let help = false;
   const files = [];
   let inFiles = false;
+  let sawFilesFlag = false;
   const remainingArgs = [];
 
   // Everything after the first `--` is a file path, even when it looks like a flag
-  // (e.g. a file literally named `-A`).
-  const sep = args.indexOf('--');
-  const optionArgs = sep === -1 ? args : args.slice(0, sep);
-  if (sep !== -1) {
-    files.push(...args.slice(sep + 1));
+  // (e.g. a file literally named `-A`). A `--` that is the value of `-m`/`--message`
+  // is the commit message, not the separator.
+  let optionArgs = args;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-m' || args[i] === '--message') {
+      i++;
+      continue;
+    }
+    if (args[i] === '--') {
+      optionArgs = args.slice(0, i);
+      files.push(...args.slice(i + 1));
+      break;
+    }
   }
 
   for (let i = 0; i < optionArgs.length; i++) {
     const arg = optionArgs[i];
     if (arg === '--files') {
       inFiles = true;
+      sawFilesFlag = true;
       continue;
     }
     if (inFiles) {
@@ -532,7 +635,11 @@ export function parseCommitOptions(args) {
       files.push(arg);
       continue;
     }
-    if (arg === '-p' || arg === '--push') {
+    if (arg === '-m' || arg === '--message') {
+      // Keep the value with its flag so a message such as '-p' is never read as an option.
+      remainingArgs.push(...optionArgs.slice(i, i + 2));
+      i++;
+    } else if (arg === '-p' || arg === '--push') {
       push = true;
     } else if (arg === '-f' || arg === '--force' || arg === '--force-with-lease') {
       force = true;
@@ -542,9 +649,23 @@ export function parseCommitOptions(args) {
       gpgSign = true;
     } else if (arg === '--no-gpg-sign') {
       gpgSign = false;
+    } else if (arg === '-s' || arg === '--signoff') {
+      // Accepted like amend.js does; every commit is already signed off
+    } else if (arg === '-h' || arg === '--help') {
+      help = true;
     } else {
       remainingArgs.push(arg);
     }
+  }
+
+  // Checked here rather than by scanning argv, so a message such as `-m -h` is committed
+  // instead of printing help and exiting 0 without a commit
+  if (help) {
+    return { help: true, message: '', gpgSign, push, pushArgs: { force, setUpstream } };
+  }
+
+  if (sawFilesFlag && files.length === 0) {
+    throw new Error("Option '--files' requires at least one path.");
   }
 
   const message = parseCommitArgs(remainingArgs);
@@ -568,6 +689,7 @@ Creates a validated conventional commit with spellcheck and SemVer branch safety
 Options:
   -m, --message <text>   Specify commit message text (supports multiple flags)
   -S, --gpg-sign         Sign the commit (the default; kept for compatibility)
+  -s, --signoff          Add a Signed-off-by trailer (always done; accepted for compatibility)
   --no-gpg-sign          Do not sign the commit (passes --no-gpg-sign to git explicitly)
   -p, --push             Push commit to personal fork remote ('origin') immediately
   -f, --force            When used with --push, safe force-push with '--force-with-lease'
@@ -579,7 +701,7 @@ Options:
 Commits are always signed off (-s) and signed (-S) unless --no-gpg-sign is given.
 
 Validation: the message is checked by the repository's 'make lint-commit' target. COMMIT_MSG holds the
-message and COMMIT_FILES_FILE points at a NUL-separated list of the staged paths, relative to the repo root.
+message and COMMIT_FILES_FILE points at a NUL-separated list of the paths the commit will record, relative to the repo root.
 AFFECTS_PRODUCT=1 or NO_AFFECTS_PRODUCT=1 is added when product impact is known. When make is missing or
 the target does not exist, a warning is printed and the built-in checks are used instead.
 `);
@@ -587,14 +709,18 @@ the target does not exist, a warning is printed and the built-in checks are used
 
 async function main() {
   const rawArgs = process.argv.slice(2);
-  const sep = rawArgs.indexOf('--');
-  const optionArgs = sep === -1 ? rawArgs : rawArgs.slice(0, sep);
-  if (optionArgs.includes('-h') || optionArgs.includes('--help')) {
+
+  let parsed;
+  try {
+    parsed = parseCommitOptions(rawArgs);
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
+  if (parsed.help) {
     printHelp();
     process.exit(0);
   }
-
-  const parsed = parseCommitOptions(rawArgs);
 
   if (!parsed.message) {
     console.error('Usage: commit.js [options] [-m <message>] <message>');

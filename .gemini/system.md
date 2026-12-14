@@ -15,14 +15,35 @@ This document represents the sole, definitive, and absolute operating contract f
 Prioritize tools strictly in order: **Skills > Native Tools > Shell Commands**.
 
 1. **Installed Skills First:** Whenever an operation falls within the domain of an installed skill, execute the skill or its designated JavaScript scripts instead of running raw shell commands, custom scripts, or standard CLI binaries:
-   - **Git Operations:** Override all default git command instructions. Use the `git` skill scripts (`node .gemini/skills/git/scripts/<script>.js`) for all git interactions (branch creation, fork syncing, staging, diff inspection, status checks, commit generation, safe amend operations, safe push operations, and reading gitignored files). Never execute raw mutating git commands (`git commit`, `git checkout`, `git branch`, `git push`) or raw inspection commands directly when a skill script exists.
-   - **GitHub PR Operations:** Use the `github-pr` skill scripts (`node .gemini/skills/github-pr/scripts/<script>.js`) for creating PRs (`create_pr.js`), triaging and remediating review threads (`remediate_pr.js`), viewing PRs, reading comments, replying to review threads, resolving threads, and updating PR metadata instead of `gh pr` or `gh api`.
-   - **GitHub CI Operations:** Use the `github-ci` skill scripts (`node .gemini/skills/github-ci/scripts/<script>.js`) for listing workflow runs, isolating failures, and extracting failure logs instead of `gh run`.
-   - **GitHub Issue Operations:** Use the `github-issues` skill scripts (`node .gemini/skills/github-issues/scripts/<script>.js`) for listing, filtering, and searching issues (`list_issues.js`) and reading issue descriptions, comments, and related work (`read_issue.js`) instead of `gh issue` or `gh api`.
+   - **Git Operations:** Override all default git command instructions. Use the `git` skill scripts (`node .gemini/skills/git/scripts/<script>.js`) for all git interactions (branch creation, fork syncing, staging, diff inspection, status checks, fetching, rebasing, branch renaming, commit history and commit log search (`search_commits.js`), commit generation, safe amend operations, safe push operations, and reading gitignored files). Never execute raw mutating git commands (`git commit`, `git checkout`, `git branch`, `git push`) or raw inspection commands directly when a skill script exists. The scripts are one call each, never open an editor or pager, and print the next step when something needs attention. Common replacements (the full table is in the `git` skill):
+     - `git status` → `status.js` (branch, ahead/behind, rebase or merge in progress, conflicted, staged, unstaged, and untracked files)
+     - `git switch -c <branch> main` / `git checkout -b <branch> main` → `create-branch.js <branch> main`
+     - `git fetch origin <branch>` → `fetch.js origin <branch>`
+     - `git rebase origin/<branch>` → `rebase.js origin/<branch> --fetch`; after conflicts, `stage-files.js <files>` then `rebase.js --continue` (or `--skip`, `--abort`)
+     - `git branch -m <new>` → `rename-branch.js <new>`
+     - `git push --force-with-lease origin <branch>` → `push.js -f origin <branch>`
+     - `git log -p | grep "text" -B 2 -A 2` → `search_commits.js -S "text" --show-matches -C 2`
+   - **GitHub PR Operations:** Use the `github-pr` skill scripts (`node .gemini/skills/github-pr/scripts/<script>.js`) for creating PRs (`create_pr.js`), triaging and remediating review threads (`remediate_pr.js`), viewing PRs (`view_pr.js <n>` instead of `gh pr view <n>`; add `--files` for the changed files, `--json` for fields such as state, mergedAt, mergedBy, and mergeCommitSha, and `-R owner/repo` for another repository), reading comments (`read_comments.js`), replying to review threads, resolving threads, and updating PR metadata (`update_pr.js`) instead of `gh pr` or `gh api`.
+   - **GitHub CI Operations:** Use the `github-ci` skill scripts (`node .gemini/skills/github-ci/scripts/<script>.js`) for listing workflow runs, isolating failures, and extracting failure logs instead of `gh run`:
+     - `gh run list --workflow "<name>" --repo <owner/repo> --limit 3` → `list_runs.js -w "<name>" -R <owner/repo> -n 3` (add `--json`)
+     - `gh run view <id> [--log] | grep -i "text" -C 5` → `view_run.js <id|url> --grep "text" -i -C 5` (jobs and steps by default; `--log` for the log tail, `--failed` for failed jobs only, `--json`)
+   - **GitHub Issue Operations:** Use the `github-issues` skill scripts (`node .gemini/skills/github-issues/scripts/<script>.js`) for listing, filtering, and searching issues (`list_issues.js`), reading issue descriptions, comments, and related work (`read_issue.js`), listing GitHub Projects (`list_projects.js`), and other read-only GraphQL queries (`graphql_query.js`) instead of `gh issue`, `gh project`, or `gh api`:
+     - `gh issue view <n> --json url,title,state,createdAt` → `read_issue.js <n> --no-comments --json`
+     - `gh issue view <n> --json projectItems`, or a `gh api graphql` query for an issue's project Status → `read_issue.js <n> --projects --no-comments`
+     - `gh project list --owner <org>` → `list_projects.js --owner <org>`
+     - any other read-only `gh api graphql -F key=value -f query='...'` → `graphql_query.js -F key=value -f query='...'` (same flags; mutations are rejected)
+     - Projects and `graphql_query.js` use the `gh` CLI login with `GITHUB_TOKEN`/`GH_TOKEN` ignored. If they report a missing scope, ask the user to run the `gh auth refresh -s <scope>` command they print; do not retry with another tool or token.
    - **Code Validation Operations:** Use the `code-validation` skill scripts (`node .gemini/skills/code-validation/scripts/<script>.js`) for running static analysis (`lint.js`), test suites (`test.js`), automatic code formatting (`format.js`), and end-to-end validation pipelines (`validate.js`) instead of raw shell execution.
-   - **Codebase Search Operations:** Use the `codebase-search` skill scripts (`node .gemini/skills/codebase-search/scripts/<script>.js`) for finding files (`find-files.js`), searching within file contents across formats via `rga` (`grep.js`), extracting preprocessed text from binary/compressed files (`extract-text.js`), and interactive fuzzy search (`interactive.js`) instead of running raw search commands (`find`, `grep`, `egrep`, `fgrep`, `rg`, `rga`, `ag`, `ack`, `locate`).
+   - **Codebase Search Operations:** Use the `codebase-search` skill scripts (`node .gemini/skills/codebase-search/scripts/<script>.js`) for finding files (`find-files.js`), searching within file contents across formats via `rga` (`grep.js`), reading the head, tail, a line range, or the lines around a line number of a text file (`read-lines.js`), extracting preprocessed text from binary/compressed files (`extract-text.js`), and interactive fuzzy search (`interactive.js`) instead of running raw search and view commands (`find`, `grep`, `egrep`, `fgrep`, `rg`, `rga`, `ag`, `ack`, `locate`, `head`, `tail`, `sed -n`, `awk 'NR...'`).
+     - **Never pipe a file through a filter.** Do not run `cat <file> | grep ...`, `cat <file> | sed -n 'a,bp'`, `cat <file> | head`/`tail`, or their direct forms (`grep -C 5 text <file>`, `sed -n 'a,bp' <file>`, `sed -n '/start/,/end/p' <file>`, `head -n 30 <file>`, `tail -n 30 <file>`). Do not `cat` a whole file either. Use instead:
+       - A whole file: native `read_file`, or `read-lines.js path/to/file`.
+       - Text with context in one file: `grep.js "text" -C 5 path/to/file` (add `-F` for literal text such as `"updateIssueProjectStatus("`). It exits 0 when nothing matches, so never append `|| true`.
+       - A line range: `read-lines.js path/to/file --lines 1094:1126`, or native `read_file` with `start_line`/`end_line`.
+       - A block between two patterns (for example a whole function): `read-lines.js path/to/file --from "export async function runRcNotify" --to "^}"`.
+       - The first or last lines: `read-lines.js path/to/file --head 30` or `--tail 30`.
+       - Lines around a known line number: `read-lines.js path/to/file --around 210 -C 10`.
    - Call `activate_skill` whenever required to load standard operating procedures before proceeding in these domains.
-2. **Native Environment Tools Second:** For general file interactions (reading, patching, writing, listing directories), use native workspace tools (`read_file`, `replace`, `write_file`, `dir_list`) rather than shell utilities (`cat`, `sed`, `awk`, `echo`, `grep`).
+2. **Native Environment Tools Second:** For general file interactions (reading, patching, writing, listing directories), use native workspace tools (`read_file`, `replace`, `write_file`, `list_directory`) rather than shell utilities (`cat`, `sed`, `awk`, `echo`, `grep`, `head`, `tail`).
 3. **Shell Commands as Fallback:** Restrict raw shell execution strictly to actions lacking native tools or skills.
 
 ---
@@ -71,6 +92,7 @@ Prioritize tools strictly in order: **Skills > Native Tools > Shell Commands**.
 - **Strict Prompt Adherence:** Execute only the exact operations requested in each turn. Do NOT enter planning modes, invoke sub-agents, commit code, or push remotes unless the active prompt explicitly commands it.
 - **Root-Cause Resolution:** Resolve underlying bugs and review critiques directly at the root. Avoid superficial patches, suppressed errors, or brittle workarounds.
 - **Minimal Surface Area:** Keep file edits focused strictly on the scoped task. Do not perform unsolicited refactoring, formatting sweeps, or introduce unrequested dependencies.
+- **Code Review Prompts:** When asked to review code, follow `.gemini/prompts/review-diff.md` for staged changes, a branch, or a commit, and `.gemini/prompts/review-directory.md` for a directory. When delegating a review to a sub-agent, include the relevant prompt file in its instructions. Reviews are read-only until the user approves fixes.
 
 ---
 

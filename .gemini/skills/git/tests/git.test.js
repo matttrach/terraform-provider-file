@@ -1,9 +1,15 @@
 import assert from 'node:assert';
 import { Buffer } from 'node:buffer';
+import { execFile, execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { setImmediate } from 'node:timers';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { simpleGit } from 'simple-git';
 import { amendCommit, parseAmendArgs } from '../scripts/amend.js';
 import {
   checkSpelling,
@@ -11,6 +17,7 @@ import {
   DEFAULT_PRODUCT_ROOTS,
   fileAffectsProduct,
   getProductRoots,
+  listDiffPaths,
   parseCommitArgs,
   parseCommitOptions,
   validateCommit,
@@ -19,8 +26,13 @@ import {
 } from '../scripts/commit.js';
 import { createBranch, parseCreateBranchArgs } from '../scripts/create-branch.js';
 import { getBranchChanges, parseBranchChangesArgs } from '../scripts/get_branch_changes.js';
-import { getCommitFiles } from '../scripts/get_commit_files.js';
-import { getCommitLog, parseCommitLogArgs, parseCommitLogOptions } from '../scripts/get_commit_log.js';
+import { getCommitFiles, parseCommitFilesArgs } from '../scripts/get_commit_files.js';
+import {
+  getCommitLog,
+  parseCommitLogArgs,
+  parseCommitLogOptions,
+  resolveRefOrPath,
+} from '../scripts/get_commit_log.js';
 import { getDeletedFile } from '../scripts/get_deleted_file.js';
 import { getDiffToReview, parseDiffArgs } from '../scripts/get_diff_to_review.js';
 import { getFilesChanged, parseFilesChangedArgs } from '../scripts/get_files_changed.js';
@@ -34,6 +46,7 @@ import {
   assertPlainBranchName,
   pushBranch,
   validatePushTarget,
+  protectedBranchHint,
 } from '../scripts/push.js';
 import { detectProductRoots, readConfiguredProductRoots, resolveProductRoots } from '../scripts/product-roots.js';
 import { isExcludedByAIExclude, readIgnoredFile } from '../scripts/read-ignored-file.js';
@@ -45,7 +58,14 @@ import {
   stageFiles,
 } from '../scripts/stage-files.js';
 import { checkBranchExists, getCurrentBranch, switchBranch } from '../scripts/switch-branch.js';
-import { unstageFiles } from '../scripts/unstage-files.js';
+import { headExists, parseUnstageArgs, unstageFiles } from '../scripts/unstage-files.js';
+
+const execFileAsync = promisify(execFile);
+
+// An empty directory stands in for the repository root of mocked repos, so the .aiexclude and
+// product-root lookups never read the developer's checkout.
+const MOCK_REPO_ROOT = await fs.mkdtemp(path.join(os.tmpdir(), 'git-mock-root-'));
+after(() => fs.rm(MOCK_REPO_ROOT, { recursive: true, force: true }));
 
 /**
  * Builds a simple-git mock for createCommit, amendCommit, and pushBranch. `raw()` dispatches
@@ -62,6 +82,8 @@ function makeRepoMock({
   subject = '',
   hasParent = true,
   behind = '0',
+  root = MOCK_REPO_ROOT,
+  defaultBranch = null,
 } = {}) {
   const calls = { raw: [], diff: [], commit: [], gitCommit: [], push: [], fetch: [] };
   const nul = (list) => list.map((f) => `${f}\0`).join('');
@@ -69,7 +91,7 @@ function makeRepoMock({
     branch: async () => ({ current: branch }),
     getRemotes: async () => [{ name: 'origin', refs: { push: 'git@github.com:myuser/repo.git' } }],
     log: async () => ({ latest: { message: subject || body.split('\n')[0], hash: 'abc1234' } }),
-    revparse: async (args) => (args[0] === 'HEAD' ? 'fed4321\n' : process.cwd()),
+    revparse: async (args) => (args[0] === 'HEAD' ? 'fed4321\n' : root),
     fetch: async (...args) => {
       calls.fetch.push(args);
     },
@@ -101,6 +123,9 @@ function makeRepoMock({
       }
       if (args[0] === 'rev-list') {
         return behind;
+      }
+      if (args[0] === 'for-each-ref') {
+        return defaultBranch ? `refs/remotes/origin/HEAD\0refs/remotes/origin/${defaultBranch}\n` : '';
       }
       if (args[0] === 'commit') {
         calls.commit.push(args);
@@ -251,6 +276,42 @@ test('git skill - readIgnoredFile with line slicing', async (t) => {
       } catch {
         // cleanup
       }
+    }
+  });
+
+  await t.test('blocks a symlink whose target is excluded by .aiexclude', async () => {
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'read-ignored-aiexclude-'));
+    try {
+      await execFileAsync('git', ['init', '-q', tmpRepo]);
+      await fs.mkdir(path.join(tmpRepo, 'secrets'));
+      await fs.writeFile(path.join(tmpRepo, 'secrets', 'token.txt'), 'top-secret\n');
+      await fs.writeFile(path.join(tmpRepo, '.aiexclude'), 'secrets/\n');
+      await fs.symlink(path.join('secrets', 'token.txt'), path.join(tmpRepo, 'innocent.txt'));
+
+      await assert.rejects(
+        readIgnoredFile({ targetPath: 'secrets/token.txt', repoRoot: tmpRepo }),
+        /blocked by \.aiexclude policy/,
+      );
+      await assert.rejects(
+        readIgnoredFile({ targetPath: 'innocent.txt', repoRoot: tmpRepo }),
+        /blocked by \.aiexclude policy/,
+      );
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('allows in-repo names that merely start with ".."', async () => {
+    const tmpRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'read-ignored-dotdot-'));
+    try {
+      await execFileAsync('git', ['init', '-q', tmpRepo]);
+      await fs.mkdir(path.join(tmpRepo, '..cache'));
+      await fs.writeFile(path.join(tmpRepo, '..cache', 'file.txt'), 'cached\n');
+
+      const content = await readIgnoredFile({ targetPath: '..cache/file.txt', repoRoot: tmpRepo });
+      assert.strictEqual(content, 'cached\n');
+    } finally {
+      await fs.rm(tmpRepo, { recursive: true, force: true });
     }
   });
 });
@@ -593,6 +654,60 @@ test('git skill - stageFiles unit tests', async (t) => {
       files: ['x.txt', '-y.txt'],
     });
   });
+
+  await t.test('parseStageFilesArgs rejects unknown options before --', () => {
+    assert.throws(
+      () => parseStageFilesArgs(['-p', 'foo.go']),
+      /Unknown option '-p'\. Put paths that start with '-' after '--'/,
+    );
+    assert.throws(() => parseStageFilesArgs(['-n']), /Unknown option '-n'/);
+    assert.throws(() => parseStageFilesArgs(['a.txt', '--force']), /Unknown option '--force'/);
+    assert.deepStrictEqual(parseStageFilesArgs(['--', '-n']).files, ['-n']);
+  });
+});
+
+test('git skill - CLI parsers for unstage-files.js and get_commit_files.js', async (t) => {
+  await t.test('parseUnstageArgs accepts --all and paths, and rejects unknown options before --', () => {
+    assert.deepStrictEqual(parseUnstageArgs(['a.txt', 'b.txt']), { files: ['a.txt', 'b.txt'], all: false });
+    assert.deepStrictEqual(parseUnstageArgs(['-A']), { files: [], all: true });
+    assert.deepStrictEqual(parseUnstageArgs(['--all']), { files: [], all: true });
+    assert.deepStrictEqual(parseUnstageArgs(['x.txt', '--', '-y.txt', '--all']), {
+      files: ['x.txt', '-y.txt', '--all'],
+      all: false,
+    });
+    assert.throws(
+      () => parseUnstageArgs(['-p', 'a.txt']),
+      /Unknown option '-p'\. Put paths that start with '-' after '--'/,
+    );
+    assert.throws(() => parseUnstageArgs(['a.txt', '--staged']), /Unknown option '--staged'/);
+  });
+
+  await t.test('parseCommitFilesArgs takes one commit as a positional or with -c/--commit', () => {
+    assert.deepStrictEqual(parseCommitFilesArgs([]), { commit: 'HEAD', json: false });
+    assert.deepStrictEqual(parseCommitFilesArgs(['abc123', '--json']), { commit: 'abc123', json: true });
+    assert.deepStrictEqual(parseCommitFilesArgs(['-c', 'abc123']), { commit: 'abc123', json: false });
+    assert.deepStrictEqual(parseCommitFilesArgs(['--commit=abc123']), { commit: 'abc123', json: false });
+    assert.deepStrictEqual(parseCommitFilesArgs(['-c=HEAD~1']), { commit: 'HEAD~1', json: false });
+    assert.throws(() => parseCommitFilesArgs(['abc', 'def']), /Unexpected argument 'def': the commit is already 'abc'/);
+    assert.throws(() => parseCommitFilesArgs(['-c', 'abc', 'def']), /the commit is already 'abc'/);
+    assert.throws(() => parseCommitFilesArgs(['-c', '--output=/tmp/x']), /cannot start with '-'/);
+    assert.throws(() => parseCommitFilesArgs(['--commit=--output=/tmp/x']), /cannot start with '-'/);
+  });
+
+  await t.test('getCommitFiles never passes an option-like commit to git', async () => {
+    let called = false;
+    const git = {
+      raw: async () => {
+        called = true;
+        return '';
+      },
+    };
+    await assert.rejects(getCommitFiles({ git, commit: '--output=/tmp/x' }), /cannot start with '-'/);
+    assert.strictEqual(called, false);
+    assert.throws(() => parseCommitFilesArgs(['-c']), /Option '-c' requires a value/);
+    assert.throws(() => parseCommitFilesArgs(['--commit=']), /Option '--commit' requires a value/);
+    assert.throws(() => parseCommitFilesArgs(['--stat']), /Unknown option '--stat'/);
+  });
 });
 
 test('git skill - unstageFiles unit tests', async (t) => {
@@ -602,17 +717,35 @@ test('git skill - unstageFiles unit tests', async (t) => {
     }, /No files specified to unstage/);
   });
 
-  await t.test('unstages specified files with git.reset', async () => {
+  await t.test('unstages specified files with a literal-pathspec git reset', async () => {
     let capturedReset = null;
     const mockGit = {
-      reset: async (args) => {
+      raw: async (args) => {
         capturedReset = args;
       },
     };
 
     const unstaged = await unstageFiles({ git: mockGit, files: ['package.json'] });
     assert.deepStrictEqual(unstaged, ['package.json']);
-    assert.deepStrictEqual(capturedReset, ['HEAD', '--', 'package.json']);
+    assert.deepStrictEqual(capturedReset, ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', 'package.json']);
+  });
+
+  await t.test('treats a path that looks like a glob as a file name', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'unstage-literal-'));
+    try {
+      const run = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+      run('init', '-q');
+      run('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', 'init');
+      await fs.writeFile(path.join(dir, 'a.go'), 'a\n');
+      await fs.writeFile(path.join(dir, 'b.go'), 'b\n');
+      run('add', 'a.go', 'b.go');
+      await unstageFiles({ git: simpleGit(dir), files: ['*.go'] });
+      assert.deepStrictEqual(run('diff', '--cached', '--name-only').trim().split('\n'), ['a.go', 'b.go']);
+      await unstageFiles({ git: simpleGit(dir), files: ['a.go'] });
+      assert.deepStrictEqual(run('diff', '--cached', '--name-only').trim().split('\n'), ['b.go']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   await t.test('unstages all staged files when all is true', async () => {
@@ -643,17 +776,17 @@ test('git skill - unstageFiles unit tests', async (t) => {
   await t.test('falls back to git rm --cached when HEAD reset throws', async () => {
     let capturedRaw = null;
     const mockGit = {
-      reset: async () => {
-        throw new Error('fatal: ambiguous argument HEAD');
-      },
       raw: async (args) => {
+        if (args.includes('reset')) {
+          throw new Error('fatal: ambiguous argument HEAD');
+        }
         capturedRaw = args;
       },
     };
 
     const unstaged = await unstageFiles({ git: mockGit, files: ['package.json'] });
     assert.deepStrictEqual(unstaged, ['package.json']);
-    assert.deepStrictEqual(capturedRaw, ['rm', '--cached', '--', 'package.json']);
+    assert.deepStrictEqual(capturedRaw, ['--literal-pathspecs', 'rm', '--cached', '-q', '--', 'package.json']);
   });
 
   await t.test('falls back to ls-files when diff throws on unborn branch during unstage all', async () => {
@@ -677,6 +810,95 @@ test('git skill - unstageFiles unit tests', async (t) => {
     assert.deepStrictEqual(unstaged, ['unborn_file.js']);
     assert.deepStrictEqual(capturedReset, ['HEAD', '--']);
   });
+
+  await t.test('unstages from the repository root when reset fails on an unborn branch', async () => {
+    // Older git cannot reset to an unborn HEAD; the fallback must cover the whole repository
+    // (`:/`), not just the directory the script runs from.
+    const calls = [];
+    const mockGit = {
+      raw: async (args) => {
+        calls.push(args);
+        if (args[0] === 'rev-parse' || args.includes('diff')) {
+          throw new Error("fatal: ambiguous argument 'HEAD'");
+        }
+        if (args.includes('ls-files')) {
+          return '100644 abc 0\ta.txt\n';
+        }
+        return '';
+      },
+      reset: async () => {
+        throw new Error("fatal: ambiguous argument 'HEAD'");
+      },
+    };
+    assert.deepStrictEqual(await unstageFiles({ git: mockGit, all: true }), ['a.txt']);
+    assert.deepStrictEqual(calls.at(-1), ['rm', '--cached', '-r', '-q', '--', ':/']);
+  });
+
+  await t.test('reports a failed reset instead of git rm --cached when HEAD exists', async () => {
+    const calls = [];
+    const mockGit = {
+      raw: async (args) => {
+        calls.push(args);
+        if (args.includes('reset')) {
+          throw new Error("fatal: Unable to create '.git/index.lock': File exists.");
+        }
+        if (args[0] === 'rev-parse') {
+          return 'a'.repeat(40) + '\n';
+        }
+        if (args.includes('diff')) {
+          return 'main.go\n';
+        }
+        return '';
+      },
+      reset: async () => {
+        throw new Error("fatal: Unable to create '.git/index.lock': File exists.");
+      },
+    };
+    await assert.rejects(unstageFiles({ git: mockGit, files: ['main.go'] }), /index\.lock/);
+    await assert.rejects(unstageFiles({ git: mockGit, all: true }), /index\.lock/);
+    // rm --cached would stage the deletion of the tracked file
+    assert.ok(!calls.some((args) => args.includes('rm')));
+  });
+
+  await t.test('unstages files on an unborn branch and keeps a tracked file when reset fails', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'unstage-unborn-'));
+    try {
+      const run = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+      run('init', '-q');
+      await fs.writeFile(path.join(dir, 'a.txt'), 'a\n');
+      await fs.writeFile(path.join(dir, 'b.txt'), 'b\n');
+      run('add', 'a.txt', 'b.txt');
+      assert.strictEqual(await headExists(simpleGit(dir)), false);
+      await unstageFiles({ git: simpleGit(dir), files: ['a.txt'] });
+      assert.strictEqual(run('diff', '--cached', '--name-only').trim(), 'b.txt');
+      await unstageFiles({ git: simpleGit(dir), all: true });
+      assert.strictEqual(run('ls-files').trim(), '');
+
+      // Run from a subdirectory, --all still unstages files outside it
+      await fs.mkdir(path.join(dir, 'sub'));
+      await fs.writeFile(path.join(dir, 'sub', 'c.txt'), 'c\n');
+      run('add', 'a.txt', 'sub/c.txt');
+      assert.deepStrictEqual(await unstageFiles({ git: simpleGit(path.join(dir, 'sub')), all: true }), [
+        'a.txt',
+        'sub/c.txt',
+      ]);
+      assert.strictEqual(run('ls-files').trim(), '');
+
+      run('add', 'a.txt');
+      run('-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q', '--no-gpg-sign', '-m', 'init');
+      assert.strictEqual(await headExists(simpleGit(dir)), true);
+      await fs.writeFile(path.join(dir, 'a.txt'), 'changed\n');
+      run('add', 'a.txt');
+      // A held index lock makes the reset fail; the tracked file must stay in the index
+      await fs.writeFile(path.join(dir, '.git', 'index.lock'), '');
+      await assert.rejects(unstageFiles({ git: simpleGit(dir), files: ['a.txt'] }), /index\.lock/);
+      await assert.rejects(unstageFiles({ git: simpleGit(dir), all: true }), /index\.lock/);
+      await fs.rm(path.join(dir, '.git', 'index.lock'));
+      assert.strictEqual(run('ls-files').trim(), 'a.txt');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test('git skill - commit.js spell checking and validateCommit', async (t) => {
@@ -693,6 +915,75 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
       assert.strictEqual(res.valid, false);
       assert.match(res.reason, /Commit message contains spelling errors on:/);
     }
+  });
+
+  await t.test('checkSpelling never passes after a broken pipe and fails on any other stdin write error', async () => {
+    const fakeCspell =
+      ({ stdinErrorCode = null, exitErr = null, stdout = '', exitFirst = false } = {}) =>
+      (_cmd, _args, _opts, callback) => {
+        const stdin = new EventEmitter();
+        const settleStdin = () => {
+          if (stdinErrorCode) {
+            stdin.emit('error', Object.assign(new Error(`write ${stdinErrorCode}`), { code: stdinErrorCode }));
+          } else {
+            stdin.emit('finish');
+          }
+          stdin.emit('close');
+        };
+        const exit = () => callback(exitErr, stdout);
+        stdin.end = () => {
+          setImmediate(() => {
+            (exitFirst ? exit : settleStdin)();
+            setImmediate(exitFirst ? settleStdin : exit);
+          });
+        };
+        return { stdin };
+      };
+    // A clean exit after a broken pipe only covers the part cspell read.
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE' })), {
+      valid: false,
+      reason: 'Spellcheck input was not fully read',
+    });
+    const failedExit = Object.assign(new Error('exit 1'), { code: 1 });
+    const misspelled = await checkSpelling(
+      'fix: x',
+      '/repo',
+      fakeCspell({ stdinErrorCode: 'EPIPE', exitErr: failedExit, stdout: 'documntation\n' }),
+    );
+    assert.strictEqual(misspelled.valid, false);
+    assert.strictEqual(misspelled.misspelled, 'documntation');
+    const broken = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET' }));
+    assert.strictEqual(broken.valid, false);
+    assert.match(broken.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    // cspell's exit callback can fire before the stdin write error arrives; the error still counts
+    const late = await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'ECONNRESET', exitFirst: true }));
+    assert.strictEqual(late.valid, false);
+    assert.match(late.reason, /Spellcheck input could not be written: write ECONNRESET/);
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ exitFirst: true })), { valid: true });
+    assert.deepStrictEqual(
+      await checkSpelling('fix: x', '/repo', fakeCspell({ stdinErrorCode: 'EPIPE', exitFirst: true })),
+      {
+        valid: false,
+        reason: 'Spellcheck input was not fully read',
+      },
+    );
+  });
+
+  await t.test('fails when cspell exits but its stdin never finishes, errors, or closes', async (tt) => {
+    tt.mock.timers.enable({ apis: ['setTimeout'] });
+    // stdin emits nothing, so only the settle timeout can end the check
+    const hungStdin = (_cmd, _args, _opts, callback) => {
+      const stdin = new EventEmitter();
+      stdin.end = () => setImmediate(() => callback(null, '', ''));
+      return { stdin };
+    };
+    const pending = checkSpelling('fix: x', '/repo', hungStdin);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    tt.mock.timers.tick(2000);
+    const res = await pending;
+    assert.strictEqual(res.valid, false);
+    assert.match(res.reason, /stdin was still open after cspell exited/);
   });
 
   await t.test('validateCommit validates format and spell check together', async () => {
@@ -767,6 +1058,17 @@ test('git skill - parseCommitArgs unit tests', async (t) => {
     const msg = parseCommitArgs(['-m=fix: title', '--message=Paragraph 2']);
     assert.strictEqual(msg, 'fix: title\n\nParagraph 2');
   });
+
+  await t.test('rejects a message flag without a value, mixed forms, and unknown options', () => {
+    assert.throws(() => parseCommitArgs(['-m']), /Option '-m' requires a value/);
+    assert.throws(() => parseCommitArgs(['-m', 'fix: a', 'stray']), /Unexpected argument 'stray'/);
+    assert.throws(() => parseCommitArgs(['--amend', 'fix: a']), /Unknown option '--amend'/);
+    assert.throws(
+      () => parseCommitArgs(['fix:', 'handle', '-v', 'flag']),
+      /Unknown option '-v'[\s\S]*passed with -m "<message>"/,
+    );
+    assert.strictEqual(parseCommitArgs(['-m', 'fix: handle -v flag']), 'fix: handle -v flag');
+  });
 });
 
 test('git skill - get_staged_files unit tests', async (t) => {
@@ -810,10 +1112,53 @@ test('git skill - get_staged_files unit tests', async (t) => {
     assert.strictEqual(result.entries[1].status, 'U');
   });
 
+  await t.test('getStagedFiles reports a failing cached diff instead of returning nothing staged', async () => {
+    const mockGit = {
+      raw: async (args) => {
+        if (args.includes('ls-files')) {
+          return '100644 aabbcc 0\tfile1.js\n';
+        }
+        throw new Error('fatal: index corrupt');
+      },
+    };
+    await assert.rejects(getStagedFiles({ git: mockGit }), /Failed to read staged changes.*index corrupt/);
+  });
+
+  await t.test('getStagedFiles and unstageFiles decode names that git C-quotes', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-quoted-names-')));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: dir });
+      const names = ['a"b.txt', 'back\\slash.txt', 'tab\there.txt', 'café.txt', 'plain.txt'];
+      for (const name of names) {
+        await fs.writeFile(path.join(dir, name), 'x');
+      }
+      execFileSync('git', ['add', '--', ...names], { cwd: dir });
+      const git = simpleGit(dir);
+      // Unborn branch: unstage --all falls back to ls-files --stage
+      assert.deepStrictEqual((await getStagedFiles({ git })).paths.sort(), [...names].sort());
+      assert.deepStrictEqual((await unstageFiles({ git, all: true })).sort(), [...names].sort());
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('decodeGitPath decodes quoted names and leaves others as they are', async () => {
+    const { decodeGitPath } = await import('../scripts/git-path.js');
+    assert.strictEqual(decodeGitPath('"a\\"b.txt"'), 'a"b.txt');
+    assert.strictEqual(decodeGitPath('"caf\\303\\251"'), 'café');
+    assert.strictEqual(decodeGitPath('plain.txt'), 'plain.txt');
+    assert.strictEqual(decodeGitPath('"bad\\q"'), '"bad\\q"');
+  });
+
   await t.test('parseStageArgs extracts nameOnly flag', () => {
     assert.deepStrictEqual(parseStageArgs([]), { nameOnly: false });
     assert.deepStrictEqual(parseStageArgs(['--name-only']), { nameOnly: true });
     assert.deepStrictEqual(parseStageArgs(['-n']), { nameOnly: true });
+  });
+
+  await t.test('parseStageArgs rejects unknown arguments', () => {
+    assert.throws(() => parseStageArgs(['--name']), /Unknown argument '--name'/);
+    assert.throws(() => parseStageArgs(['file.js']), /Unknown argument 'file.js'/);
   });
 });
 
@@ -828,6 +1173,32 @@ test('git skill - createBranch unit tests', async (t) => {
     await assert.rejects(async () => {
       await createBranch({ branchName: '-b' });
     }, /Branch name cannot start with a hyphen/);
+  });
+
+  await t.test('rejects a refspec or invalid name as the branch or base before running git', async () => {
+    const calls = [];
+    const mockGit = new Proxy({}, { get: (_, name) => async () => calls.push(name) });
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: 'x:main' }), /refspecs/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: '+main' }), /refspecs/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat', baseBranch: 'a..b' }), /Invalid branch name/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'feat:main' }), /refspecs/);
+    assert.deepStrictEqual(calls, []);
+  });
+
+  await t.test('refuses a protected branch name before syncing the base', async () => {
+    const calls = [];
+    const mockGit = new Proxy(
+      {},
+      {
+        get: (_, name) => async () => {
+          calls.push(name);
+          return name === 'raw' ? 'refs/remotes/origin/HEAD\0refs/remotes/origin/develop\n' : undefined;
+        },
+      },
+    );
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'release/main' }), /protected name 'release\/main'/);
+    await assert.rejects(createBranch({ git: mockGit, branchName: 'develop' }), /protected name 'develop'/);
+    assert.deepStrictEqual([...new Set(calls)], ['raw']);
   });
 
   await t.test('throws when branch already exists', async () => {
@@ -1099,6 +1470,27 @@ test('git skill - parseCreateBranchArgs unit tests', async (t) => {
   await t.test('throws when --base or -b is provided as a trailing flag without a value', () => {
     assert.throws(() => parseCreateBranchArgs(['my-feature', '--base']), /Flag '--base' requires a value\./);
     assert.throws(() => parseCreateBranchArgs(['my-feature', '-b']), /Flag '-b' requires a value\./);
+    // An empty base must not fall back to the default branch, and a dash base is not a fetch option
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '--base=']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-x']), /Unknown option|Invalid base branch/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-b', '']), /Invalid base branch ''/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-b', '--all']), /Invalid base branch '--all'/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '-b=-x']), /Invalid base branch '-x'/);
+  });
+
+  await t.test('throws on unknown options and extra arguments', () => {
+    assert.throws(() => parseCreateBranchArgs(['my-feature', '--from', 'main']), /Unknown option '--from'/);
+    assert.throws(() => parseCreateBranchArgs(['my-feature', 'main', 'extra']), /Unexpected argument 'extra'/);
+  });
+
+  await t.test('throws when the base branch is given more than once', () => {
+    assert.throws(
+      () => parseCreateBranchArgs(['x', 'main', '--base', 'dev']),
+      /Base branch given more than once \('main' and 'dev'\)/,
+    );
+    assert.throws(() => parseCreateBranchArgs(['x', '-b=dev', '--base=main']), /Base branch given more than once/);
+    assert.throws(() => parseCreateBranchArgs(['x', '--base', 'dev', 'main']), /Unexpected argument 'main'/);
   });
 });
 
@@ -1302,13 +1694,18 @@ test('git skill - getBranchChanges unit tests', async (t) => {
       nameOnly: false,
     });
   });
+
+  await t.test('parseBranchChangesArgs rejects unknown options before --', () => {
+    assert.throws(() => parseBranchChangesArgs(['--stats']), /Unknown option '--stats'/);
+    assert.deepStrictEqual(parseBranchChangesArgs(['--', '--stats']).files, ['--stats']);
+  });
 });
 
 test('git skill - getCommitLog unit tests', async (t) => {
   await t.test('formats commit log with limit', async () => {
     let capturedLimit = null;
     const mockGit = {
-      log: async (opts) => {
+      log: async (_args, opts) => {
         capturedLimit = opts.maxCount;
         return {
           all: [
@@ -1326,7 +1723,7 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.strictEqual(commits[0].message, 'feat: add feature');
   });
 
-  await t.test('returns empty array when git log throws or repo has no commits', async () => {
+  await t.test('returns empty array only when the repo has no commits yet', async () => {
     const mockGit = {
       log: async () => {
         throw new Error('fatal: your current branch does not have any commits yet');
@@ -1337,6 +1734,34 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.deepStrictEqual(commits, []);
   });
 
+  await t.test('rethrows other git failures instead of reporting an empty history', async () => {
+    const mockGit = {
+      raw: async () => 'a'.repeat(40) + '\n',
+      log: async () => {
+        throw new Error('fatal: bad object');
+      },
+    };
+    await assert.rejects(getCommitLog({ git: mockGit, branch: 'nope' }), /bad object/);
+    await assert.rejects(getCommitLog({ git: mockGit, branch: '--output=x' }), /Invalid branch or ref/);
+  });
+
+  await t.test('reports an unknown branch before running git log', async () => {
+    let logCalled = false;
+    const mockGit = {
+      raw: async () => {
+        throw new Error('fatal: Needed a single revision');
+      },
+      log: async () => {
+        logCalled = true;
+        return { all: [] };
+      },
+    };
+    await assert.rejects(getCommitLog({ git: mockGit, branch: 'nope' }), /Unknown branch or ref 'nope'/);
+    const emptyGit = { raw: async () => '', log: mockGit.log };
+    await assert.rejects(getCommitLog({ git: emptyGit, branch: 'docs' }), /Unknown branch or ref 'docs'/);
+    assert.strictEqual(logCalled, false);
+  });
+
   await t.test('parseCommitLogArgs supports positional, -n, and --limit flags', () => {
     assert.strictEqual(parseCommitLogArgs([]), 5);
     assert.strictEqual(parseCommitLogArgs(['10']), 10);
@@ -1344,35 +1769,137 @@ test('git skill - getCommitLog unit tests', async (t) => {
     assert.strictEqual(parseCommitLogArgs(['--limit', '12']), 12);
     assert.strictEqual(parseCommitLogArgs(['-n=8']), 8);
     assert.strictEqual(parseCommitLogArgs(['--limit=15']), 15);
+    assert.strictEqual(parseCommitLogArgs(['-n3']), 3);
+    assert.throws(() => parseCommitLogArgs(['-nx']), /Unknown option: -nx/);
   });
 
-  await t.test('supports file and branch scoping in getCommitLog', async () => {
+  await t.test('passes the branch as a revision, not as a symmetric range', async () => {
+    let capturedArgs = null;
     let capturedOpts = null;
+    let capturedRaw = null;
+    const sha = 'b'.repeat(40);
     const mockGit = {
-      log: async (opts) => {
+      raw: async (args) => {
+        capturedRaw = args;
+        return `${sha}\n`;
+      },
+      log: async (args, opts) => {
+        capturedArgs = args;
         capturedOpts = opts;
         return { all: [{ hash: '1234567890', message: 'test', date: '2026-10-15' }] };
       },
     };
 
     await getCommitLog({ git: mockGit, limit: 3, file: 'main.go', branch: 'feat' });
+    assert.deepStrictEqual(capturedRaw, ['rev-parse', '--verify', '--quiet', 'feat^{commit}']);
+    assert.deepStrictEqual(capturedArgs, [sha]);
     assert.strictEqual(capturedOpts.maxCount, 3);
     assert.strictEqual(capturedOpts.file, 'main.go');
-    assert.strictEqual(capturedOpts.from, 'feat');
+    assert.strictEqual(capturedOpts.from, undefined);
   });
 
   await t.test('parseCommitLogOptions parses file and branch options', () => {
-    assert.deepStrictEqual(parseCommitLogOptions([]), { limit: 5, file: undefined, branch: undefined });
+    assert.deepStrictEqual(parseCommitLogOptions([]), { limit: 5, file: undefined, branch: undefined, help: false });
     assert.deepStrictEqual(parseCommitLogOptions(['-n', '10', '-f', 'file.go', '-b', 'main']), {
       limit: 10,
       file: 'file.go',
       branch: 'main',
+      help: false,
     });
     assert.deepStrictEqual(parseCommitLogOptions(['--file=main.go', '--branch=dev']), {
       limit: 5,
       file: 'main.go',
       branch: 'dev',
+      help: false,
     });
+  });
+
+  await t.test('parseCommitLogOptions leaves a lone positional for resolution against the repo', () => {
+    assert.strictEqual(parseCommitLogOptions(['release/v1.2']).refOrPath, 'release/v1.2');
+    assert.strictEqual(parseCommitLogOptions(['README']).refOrPath, 'README');
+    assert.deepStrictEqual(parseCommitLogOptions(['-b', 'dev', 'main.go']), {
+      limit: 5,
+      file: 'main.go',
+      branch: 'dev',
+      help: false,
+    });
+    assert.deepStrictEqual(parseCommitLogOptions(['-f', 'main.go', 'v1.2']), {
+      limit: 5,
+      file: 'main.go',
+      branch: 'v1.2',
+      help: false,
+    });
+    assert.deepStrictEqual(parseCommitLogOptions(['3', '--', 'main']), {
+      limit: 3,
+      file: 'main',
+      branch: undefined,
+      help: false,
+    });
+  });
+
+  await t.test('parseCommitLogOptions rejects missing values, bad limits, unknown flags, and extra positionals', () => {
+    assert.throws(() => parseCommitLogOptions(['-n']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['-f']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['10', '-b']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['--branch=']), /requires a value/);
+    assert.throws(() => parseCommitLogOptions(['-n', 'abc']), /positive integer/);
+    assert.throws(() => parseCommitLogOptions(['-n', '0']), /positive integer/);
+    assert.throws(() => parseCommitLogOptions(['--grep', 'foo']), /Unknown option: --grep/);
+    assert.throws(() => parseCommitLogOptions(['main', 'dev']), /Unexpected argument 'dev'/);
+    assert.throws(() => parseCommitLogOptions(['--', 'a', 'b']), /Only one file path/);
+    assert.strictEqual(parseCommitLogOptions(['-h', '--bogus']).help, true);
+  });
+
+  await t.test('resolveRefOrPath treats commit-ish values as branches and everything else as files', async () => {
+    const seen = [];
+    const mockGit = {
+      raw: async (args) => {
+        seen.push(args);
+        if (args.at(-1) === 'release/v1.2^{commit}' || args.at(-1) === 'face^{commit}') {
+          return 'abc\n';
+        }
+        if (args[1] === 'ls-files') {
+          return args.at(-1) === 'face' ? 'face\0' : '';
+        }
+        throw new Error('fatal: Needed a single revision');
+      },
+    };
+    assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'release/v1.2' }), { branch: 'release/v1.2' });
+    assert.deepStrictEqual(await resolveRefOrPath({ git: mockGit, value: 'main.go' }), { file: 'main.go' });
+    assert.deepStrictEqual(seen[0], ['rev-parse', '--verify', 'release/v1.2^{commit}']);
+    assert.deepStrictEqual(seen[1], ['--literal-pathspecs', 'ls-files', '-z', '--', 'release/v1.2']);
+  });
+
+  await t.test('SKILL.md documents the same get_commit_log.js usage as its help text', async () => {
+    const skillDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    const skill = await fs.readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+    const script = await fs.readFile(path.join(skillDir, 'scripts', 'get_commit_log.js'), 'utf8');
+    const usage = script.match(/Usage: get_commit_log\.js ([^\n`]+)/)[1].trim();
+    assert.ok(usage.includes('[-- file]'), usage);
+    assert.ok(skill.includes(`node ./scripts/get_commit_log.js ${usage}`), `SKILL.md should show: ${usage}`);
+  });
+
+  await t.test('resolveRefOrPath refuses a value that is both a commit and a tracked path', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gcl-ambiguous-'));
+    try {
+      const run = (...args) => execFileAsync('git', args, { cwd: dir });
+      await run('init', '-q');
+      await run('config', 'user.name', 'Test');
+      await run('config', 'user.email', 'test@example.com');
+      await fs.writeFile(path.join(dir, 'notes'), 'x\n');
+      await run('add', 'notes');
+      await run('commit', '-q', '--no-gpg-sign', '-m', 'docs: notes');
+      // A branch with the same name as a tracked file stands in for a hex-like file name.
+      await run('branch', 'notes');
+      await assert.rejects(
+        resolveRefOrPath({ git: simpleGit(dir), value: 'notes' }),
+        /'notes' is both a commit and a tracked path\. Use -b notes for the commit or -- notes for the path\./,
+      );
+      await run('branch', 'topic');
+      assert.deepStrictEqual(await resolveRefOrPath({ git: simpleGit(dir), value: 'topic' }), { branch: 'topic' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1418,6 +1945,24 @@ test('git skill - getDeletedFile unit tests', async (t) => {
     const content = await getDeletedFile({ git: mockGit, filePath: 'file.go', commit: 'abc1234' });
     assert.strictEqual(content, 'commit-specific content\n');
     assert.strictEqual(capturedArg, 'abc1234:file.go');
+  });
+
+  await t.test('rejects a commit that git would read as an option', async () => {
+    let showCalled = false;
+    const mockGit = {
+      show: async () => {
+        showCalled = true;
+        return '';
+      },
+    };
+
+    for (const commit of ['--output=/tmp/leak', ' -p']) {
+      await assert.rejects(
+        getDeletedFile({ git: mockGit, filePath: 'file.go', commit }),
+        /a commit or ref cannot start with '-'/,
+      );
+    }
+    assert.strictEqual(showCalled, false, 'git show must not run with an option-like commit');
   });
 });
 
@@ -1514,9 +2059,23 @@ test('git skill - getFilesChanged unit tests', async (t) => {
     assert.deepStrictEqual(parseFilesChangedArgs(['-b', 'upstream/main']), { baseBranch: 'upstream/main' });
     assert.deepStrictEqual(parseFilesChangedArgs(['--base=main']), { baseBranch: 'main' });
     assert.deepStrictEqual(parseFilesChangedArgs(['--base', 'origin/master']), { baseBranch: 'origin/master' });
-    assert.deepStrictEqual(parseFilesChangedArgs(['-b', 'main', 'extra_arg']), { baseBranch: 'main' });
-    assert.deepStrictEqual(parseFilesChangedArgs(['feature-branch']), { baseBranch: undefined });
-    assert.deepStrictEqual(parseFilesChangedArgs(['--', 'upstream/main']), { baseBranch: undefined });
+    assert.throws(() => parseFilesChangedArgs(['-b', 'main', 'extra_arg']), /Unexpected argument 'extra_arg'/);
+    assert.deepStrictEqual(parseFilesChangedArgs(['feature-branch']), { baseBranch: 'feature-branch' });
+    assert.deepStrictEqual(parseFilesChangedArgs(['--']), { baseBranch: undefined });
+    assert.throws(
+      () => parseFilesChangedArgs(['--', 'upstream/main']),
+      /Unexpected argument 'upstream\/main' after '--'/,
+    );
+    assert.throws(() => parseFilesChangedArgs(['main', '--', 'x']), /after '--': this script takes no paths/);
+  });
+
+  await t.test('parseFilesChangedArgs rejects unknown options and missing values', () => {
+    assert.throws(() => parseFilesChangedArgs(['--bsae', 'main']), /Unknown option '--bsae'/);
+    assert.throws(() => parseFilesChangedArgs(['-x']), /Unknown option '-x'/);
+    assert.throws(() => parseFilesChangedArgs(['-b']), /requires a value/);
+    assert.throws(() => parseFilesChangedArgs(['--base=']), /requires a value/);
+    assert.throws(() => parseFilesChangedArgs(['-b', '--output=x']), /Flag '-b' requires a ref, not '--output=x'/);
+    assert.throws(() => parseFilesChangedArgs(['--base=-p']), /Flag '--base' requires a ref, not '-p'/);
   });
 });
 
@@ -1727,14 +2286,30 @@ test('git skill - createCommit unit tests', async (t) => {
     };
     await assert.rejects(async () => {
       await createCommit({ git: mockGitMain, message: 'fix: test message' });
-    }, /Commits directly to the 'main' branch are not allowed/);
+    }, /Commits directly to the protected 'main' branch are not allowed/);
 
     const mockGitMaster = {
       branch: async () => ({ current: 'master' }),
     };
     await assert.rejects(async () => {
       await createCommit({ git: mockGitMaster, message: 'fix: test message' });
-    }, /Commits directly to the 'master' branch are not allowed/);
+    }, /Commits directly to the protected 'master' branch are not allowed/);
+
+    // Commit must refuse every branch push.js refuses, or --push strands the commit
+    const defaultRefs = 'refs/remotes/upstream/HEAD\0refs/remotes/upstream/develop\nrefs/remotes/upstream/develop\0\n';
+    const mockGitDevelop = {
+      branch: async () => ({ current: 'develop' }),
+      raw: async (args) => (args[0] === 'for-each-ref' ? defaultRefs : ''),
+    };
+    await assert.rejects(
+      createCommit({ git: mockGitDevelop, message: 'fix: test message' }),
+      /Commits directly to the protected 'develop' branch are not allowed\. 'develop' is protected because it is the default branch/,
+    );
+    const mockGitLeaf = { branch: async () => ({ current: 'fix/main' }), raw: async () => '' };
+    await assert.rejects(
+      createCommit({ git: mockGitLeaf, message: 'fix: test message' }),
+      /protected 'fix\/main' branch/,
+    );
   });
 
   await t.test('throws when staging area is empty', async () => {
@@ -1759,6 +2334,7 @@ test('git skill - createCommit unit tests', async (t) => {
       '-z',
       '--no-renames',
       '--no-ext-diff',
+      '--no-relative',
       '--cached',
     ]);
   });
@@ -1805,6 +2381,66 @@ test('git skill - createCommit unit tests', async (t) => {
     assert.strictEqual(calls.gitCommit.length, 1);
   });
 
+  await t.test('scoped commits validate unstaged changes to the scoped paths too', async () => {
+    const { git, calls } = makeRepoMock({ staged: ['docs/README.md'], unstaged: ['internal/provider.go'] });
+    const lintCalls = [];
+    await createCommit({
+      git,
+      message: 'feat: add an option',
+      files: ['docs/README.md', 'internal/provider.go'],
+      checkSpellingFn: async () => ({ valid: true }),
+      lintCommitFn: async (args) => {
+        lintCalls.push(args);
+        return { status: 'valid' };
+      },
+    });
+    assert.deepStrictEqual(lintCalls[0].files, ['docs/README.md', 'internal/provider.go']);
+    assert.strictEqual(lintCalls[0].affectsProduct, true);
+    assert.strictEqual(calls.commit.length, 1);
+  });
+
+  await t.test('scoped commits record unstaged changes to the scoped paths without staging first', async () => {
+    const { git, calls } = makeRepoMock({ staged: [], unstaged: ['docs/README.md'] });
+    await createCommit({
+      git,
+      message: 'docs: update the readme',
+      files: ['docs/README.md'],
+      checkSpellingFn: async () => ({ valid: true }),
+      lintCommitFn: async () => ({ status: 'valid' }),
+    });
+    assert.strictEqual(calls.commit.length, 1);
+    const empty = makeRepoMock({ staged: [], unstaged: [] });
+    await assert.rejects(
+      createCommit({ git: empty.git, message: 'docs: x', files: ['docs/README.md'] }),
+      /No changes to commit in the given paths/,
+    );
+  });
+
+  await t.test('scoped commits check .aiexclude in the mocked root, not the working directory', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'git-mock-aiexclude-'));
+    try {
+      await fs.writeFile(path.join(root, '.aiexclude'), 'internal/\n');
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      await fs.mkdir(path.join(root, 'internal'));
+      await fs.writeFile(path.join(root, 'internal/provider.go'), 'package internal\n');
+      const { git, calls } = makeRepoMock({ root, staged: ['docs/README.md'], unstaged: ['internal/provider.go'] });
+      await assert.rejects(
+        createCommit({
+          git,
+          message: 'feat: add an option',
+          files: ['docs/README.md', 'internal/provider.go'],
+          checkSpellingFn: async () => ({ valid: true }),
+          lintCommitFn: async () => ({ status: 'valid' }),
+        }),
+        /aiexclude/,
+      );
+      assert.strictEqual(calls.gitCommit.length, 0);
+      assert.strictEqual(calls.commit.length, 0);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   await t.test('refuses the commit when make lint-commit rejects the message', async () => {
     const { git, calls } = makeRepoMock({ staged: ['docs/README.md'] });
     await assert.rejects(
@@ -1840,7 +2476,7 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'product-roots-'));
     try {
       // Empty repo -> defaults.
-      assert.deepStrictEqual(resolveProductRoots(tmp), {
+      assert.deepStrictEqual(await resolveProductRoots(tmp), {
         roots: DEFAULT_PRODUCT_ROOTS,
         source: 'default',
         testFileSuffixes: ['_test.go'],
@@ -1855,8 +2491,8 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
       await fs.writeFile(path.join(tmp, 'docs', 'index.md'), '# docs\n');
       await fs.mkdir(path.join(tmp, '.hidden'), { recursive: true });
       await fs.writeFile(path.join(tmp, '.hidden', 'x.go'), 'package x\n');
-      assert.deepStrictEqual(detectProductRoots(tmp), ['rancher2/']);
-      assert.deepStrictEqual(resolveProductRoots(tmp), {
+      assert.deepStrictEqual(await detectProductRoots(tmp), ['rancher2/']);
+      assert.deepStrictEqual(await resolveProductRoots(tmp), {
         roots: ['rancher2/'],
         source: 'detected',
         testFileSuffixes: ['_test.go'],
@@ -1865,11 +2501,11 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
 
       // Root-level Go sources (e.g. a provider main.go) are product files matched exactly.
       await fs.writeFile(path.join(tmp, 'main.go'), 'package main\n');
-      assert.deepStrictEqual(detectProductRoots(tmp), ['main.go', 'rancher2/']);
-      assert.strictEqual(fileAffectsProduct('main.go', detectProductRoots(tmp)), true);
-      assert.strictEqual(fileAffectsProduct('./main.go', detectProductRoots(tmp)), true);
-      assert.strictEqual(fileAffectsProduct('main.go.bak', detectProductRoots(tmp)), false);
-      assert.strictEqual(fileAffectsProduct('examples/main.go', detectProductRoots(tmp)), false);
+      assert.deepStrictEqual(await detectProductRoots(tmp), ['main.go', 'rancher2/']);
+      assert.strictEqual(fileAffectsProduct('main.go', await detectProductRoots(tmp)), true);
+      assert.strictEqual(fileAffectsProduct('./main.go', await detectProductRoots(tmp)), true);
+      assert.strictEqual(fileAffectsProduct('main.go.bak', await detectProductRoots(tmp)), false);
+      assert.strictEqual(fileAffectsProduct('examples/main.go', await detectProductRoots(tmp)), false);
       await fs.rm(path.join(tmp, 'main.go'));
 
       // Configured project.productPaths wins over detection.
@@ -1879,8 +2515,8 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
         path.join(tmp, '.gemini', 'settings.json'),
         JSON.stringify({ project: { productPaths: configured } }),
       );
-      assert.deepStrictEqual(readConfiguredProductRoots(tmp), configured);
-      assert.deepStrictEqual(resolveProductRoots(tmp), {
+      assert.deepStrictEqual(await readConfiguredProductRoots(tmp), configured);
+      assert.deepStrictEqual(await resolveProductRoots(tmp), {
         roots: configured,
         source: 'settings',
         testFileSuffixes: ['_test.go'],
@@ -1889,8 +2525,8 @@ test('git skill - getProductRoots and fileAffectsProduct', async (t) => {
 
       // Invalid settings values are ignored in favour of detection.
       await fs.writeFile(path.join(tmp, '.gemini', 'settings.json'), JSON.stringify({ project: { productPaths: [] } }));
-      assert.strictEqual(readConfiguredProductRoots(tmp), null);
-      assert.strictEqual(resolveProductRoots(tmp).source, 'detected');
+      assert.strictEqual(await readConfiguredProductRoots(tmp), null);
+      assert.strictEqual((await resolveProductRoots(tmp)).source, 'detected');
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
@@ -1965,6 +2601,12 @@ test('git skill - parsePushArgs unit tests', async (t) => {
     assert.strictEqual(parsePushArgs(['--branch=']).error, "Option '--branch' requires a value.");
     assert.strictEqual(parsePushArgs(['-r=']).error, "Option '-r' requires a value.");
     assert.strictEqual(parsePushArgs(['-r', 'fork']).error, undefined);
+    assert.strictEqual(
+      parsePushArgs(['--force-push']).error,
+      "Unknown option '--force-push'. Run with --help for usage.",
+    );
+    assert.strictEqual(parseAmendArgs(['-m']).error, "Option '-m' requires a value.");
+    assert.strictEqual(parseAmendArgs(['-m', '-p']).push, false);
     assert.strictEqual(parseAmendArgs(['-p', '-b']).error, "Option '-b' requires a value.");
     assert.strictEqual(parseAmendArgs(['--remote=']).error, "Option '--remote' requires a value.");
     assert.strictEqual(parseAmendArgs(['-p', '-r', 'fork']).error, undefined);
@@ -2090,6 +2732,26 @@ test('git skill - validatePushTarget guardrails', async (t) => {
       });
     });
   });
+
+  await t.test('refuses a remote default branch that is not main or master', () => {
+    const remotesList = [{ name: 'origin', refs: { push: 'git@github.com:alice/provider.git' } }];
+    assert.throws(
+      () => validatePushTarget({ remote: 'origin', branch: 'develop', remotesList, defaultBranches: ['develop'] }),
+      /protected branch 'develop'.*default branch \(HEAD\) of a remote.*git remote set-head <remote> --auto/,
+    );
+    assert.doesNotThrow(() =>
+      validatePushTarget({ remote: 'origin', branch: 'develop', remotesList, defaultBranches: ['trunk'] }),
+    );
+  });
+
+  await t.test('protectedBranchHint explains only the remote-default protection', () => {
+    assert.strictEqual(protectedBranchHint('main'), '');
+    assert.strictEqual(protectedBranchHint('fix/Master'), '');
+    assert.match(
+      protectedBranchHint('develop'),
+      /'develop' is protected because it is the default branch \(HEAD\) of a remote/,
+    );
+  });
 });
 
 test('git skill - checkBranchAncestry unit tests', async (t) => {
@@ -2176,11 +2838,22 @@ test('git skill - pushBranch unit tests', async (t) => {
     assert.deepStrictEqual(calls.push, [
       { remote: 'origin', ref: 'refs/heads/feature/safe-branch:refs/heads/feature/safe-branch', flags: [] },
     ]);
-    assert.deepStrictEqual(calls.raw[0], ['check-ref-format', '--branch', 'feature/safe-branch']);
+    assert.deepStrictEqual(
+      calls.raw.find((a) => a[0] === 'check-ref-format'),
+      ['check-ref-format', '--branch', 'feature/safe-branch'],
+    );
     assert.deepStrictEqual(
       calls.raw.find((a) => a[0] === 'rev-list'),
       ['rev-list', '--count', 'refs/heads/feature/safe-branch..refs/remotes/origin/feature/safe-branch'],
     );
+  });
+
+  await t.test('refuses to push to a remote default branch, the same policy rename and rebase use', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'develop', defaultBranch: 'develop' });
+    await assert.rejects(pushBranch({ git }), /protected branch 'develop'/);
+    assert.deepStrictEqual(calls.push, []);
+    const other = makeRepoMock({ branch: 'feature/x', defaultBranch: 'develop' });
+    assert.strictEqual((await pushBranch({ git: other.git })).pushed, true);
   });
 
   await t.test('force pushes with a lease and --force-if-includes, without fetching first', async () => {
@@ -2285,6 +2958,41 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.strictEqual(parsed5.message, 'docs: x');
     assert.strictEqual(parsed5.push, false);
     assert.deepStrictEqual(parsed5.files, ['-A', '--amend', '-p', 'a.txt']);
+
+    // -s/--signoff (as with git commit -s and amend.js) is accepted; signoff is always added
+    for (const flag of ['-s', '--signoff']) {
+      const parsed = parseCommitOptions([flag, '-m', 'fix: signed']);
+      assert.strictEqual(parsed.message, 'fix: signed');
+      assert.ok(!parsed.help);
+    }
+  });
+
+  await t.test('parseCommitOptions keeps -m values literal and rejects empty --files', () => {
+    const parsed = parseCommitOptions(['-m', '-p', '-m', 'body']);
+    assert.strictEqual(parsed.push, false);
+    assert.strictEqual(parsed.message, '-p\n\nbody');
+    const dashes = parseCommitOptions(['-m', '--', '--', 'a.txt']);
+    assert.strictEqual(dashes.message, '--');
+    assert.deepStrictEqual(dashes.files, ['a.txt']);
+    const dashesOnly = parseCommitOptions(['--message', '--']);
+    assert.strictEqual(dashesOnly.message, '--');
+    assert.strictEqual(dashesOnly.files, undefined);
+    assert.throws(() => parseCommitOptions(['-m', 'docs: x', '--files']), /'--files' requires at least one path/);
+    assert.throws(() => parseCommitOptions(['-m', 'docs: x', '--files', '-p']), /'--files' requires at least one path/);
+    assert.throws(() => parseCommitOptions(['--push-it', '-m', 'docs: x']), /Unknown option '--push-it'/);
+  });
+
+  await t.test('parseCommitOptions reports help, but not for a -h message or file', () => {
+    assert.strictEqual(parseCommitOptions(['-h']).help, true);
+    assert.strictEqual(parseCommitOptions(['-m', 'x', '--help']).help, true);
+    // Help wins over later validation errors
+    assert.strictEqual(parseCommitOptions(['--help', '--files']).help, true);
+    const message = parseCommitOptions(['-m', '-h']);
+    assert.ok(!message.help);
+    assert.strictEqual(message.message, '-h');
+    const file = parseCommitOptions(['-m', 'docs: x', '--', '-h']);
+    assert.ok(!file.help);
+    assert.deepStrictEqual(file.files, ['-h']);
   });
 
   await t.test('parseCommitOptions signs by default and honors --no-gpg-sign', () => {
@@ -2323,13 +3031,17 @@ test('git skill - commit.js with --push unit tests', async (t) => {
     assert.ok(!rawArgs.some((a) => files.includes(a)), 'paths must not appear in argv');
     assert.deepStrictEqual(pathspecContents.split('\0').slice(0, -1), files);
     await assert.rejects(fs.access(pathspecFile), 'pathspec file is removed after the commit');
-    // The scoped diff is chunked (152 paths > 100 per chunk) and every chunk uses `--`.
-    assert.strictEqual(calls.diff.length, 2);
-    for (const args of calls.diff) {
-      assert.deepStrictEqual(args.slice(7, 9), ['--cached', '--']);
+    // The scoped diffs are chunked (152 paths > 100 per chunk) and every chunk uses `--`:
+    // two chunks for the staged diff, then two for the unstaged diff of the same paths.
+    assert.strictEqual(calls.diff.length, 4);
+    for (const args of calls.diff.slice(0, 2)) {
+      assert.deepStrictEqual(args.slice(7, 10), ['--no-relative', '--cached', '--']);
+    }
+    for (const args of calls.diff.slice(2)) {
+      assert.deepStrictEqual(args.slice(7, 9), ['--no-relative', '--']);
     }
     assert.deepStrictEqual(
-      calls.diff.flatMap((a) => a.slice(9)),
+      calls.diff.slice(0, 2).flatMap((a) => a.slice(10)),
       files,
     );
   });
@@ -2532,6 +3244,14 @@ test('git skill - amendCommit unit tests', async (t) => {
     }, /Amending commits directly on protected branch 'main' is strictly prohibited/);
   });
 
+  await t.test('throws on a remote default branch, the same policy push, rename, and rebase use', async () => {
+    const { git } = makeRepoMock({ branch: 'develop', defaultBranch: 'develop' });
+    await assert.rejects(
+      amendCommit({ git, ...builtinChecks }),
+      /protected branch 'develop'.*default branch \(HEAD\) of a remote/,
+    );
+  });
+
   await t.test('throws when branch argument does not match current checked out branch', async () => {
     const mockGit = {
       branch: async () => ({ current: 'feature/test-amend' }),
@@ -2692,4 +3412,22 @@ test('git skill - getCommitFiles unit tests', async (t) => {
     assert.deepStrictEqual(files, []);
     assert.strictEqual(capturedArgs[capturedArgs.length - 1], 'HEAD');
   });
+});
+
+test('git skill - listDiffPaths lists repository-wide paths from a subdirectory with diff.relative', async () => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-list-diff-')));
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+    git('init', '-q');
+    await fs.mkdir(path.join(dir, 'sub'));
+    await fs.mkdir(path.join(dir, 'other'));
+    await fs.writeFile(path.join(dir, 'sub', 'a.txt'), 'a\n');
+    await fs.writeFile(path.join(dir, 'other', 'secret.env'), 'k\n');
+    git('add', '--', 'sub/a.txt', 'other/secret.env');
+    git('config', 'diff.relative', 'true');
+    const paths = await listDiffPaths(simpleGit(path.join(dir, 'sub')), ['--cached']);
+    assert.deepStrictEqual(paths.sort(), ['other/secret.env', 'sub/a.txt']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
