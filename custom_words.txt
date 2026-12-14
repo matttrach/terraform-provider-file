@@ -188,5 +188,6 @@ testmedium
 dedup
 kubeconfigs
 pytest
+pydantic
 usecase
 topsecret
