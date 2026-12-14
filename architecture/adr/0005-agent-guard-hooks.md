@@ -1,6 +1,6 @@
 # 0005. Guard agent tool calls with one hook engine
 
-- Status: Accepted
+- Status: Accepted; the guard's location is superseded by 0009 (it moved to `.gemini/hooks/`)
 - Date: 2026-12-10
 
 ## Context
