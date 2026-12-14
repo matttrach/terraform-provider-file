@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 antigravity-orchestrator = "antigravity_orchestrator.cli:main"
+model-reliability = "antigravity_orchestrator.reliability:main"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
@@ -36,6 +37,7 @@ addopts = [
 ]
 markers = [
     "live: calls real model backends; runs only when ORCH_LIVE=1",
+    "reliability: records whether agent models answer; runs only in the local dev shell",
 ]
 
 [tool.coverage.run]

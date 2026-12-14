@@ -273,6 +273,11 @@ def test_agy_command_and_success(tmp_path: Path) -> None:
         (_done('{"status": "error", "response": 5}', 1), "status error, exit 1"),
         (_done('{"status": "ERROR", "response": 5}'), "status ERROR, exit 0"),
         (_done('{"status": 1}'), "status 1, exit 0"),
+        (
+            _done('{"status": "ERROR", "error": " Access requires billing. "}', 3),
+            "status ERROR, exit 3: Access requires billing.",
+        ),
+        (_done('{"status": "ERROR", "error": "  "}', 3), "status ERROR, exit 3"),
     ],
 )
 def test_agy_failures_never_raise(tmp_path: Path, outcome: Any, error: str) -> None:

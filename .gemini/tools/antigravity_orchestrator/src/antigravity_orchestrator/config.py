@@ -21,11 +21,11 @@ DEFAULT_PROJECT = "vertex-ai-206179"
 class Models(BaseModel):
     """Model per role. Vertex roles take Vertex model IDs; agent roles take agy model names.
 
-    Gemini costs less per token here, so every role starts on Gemini. The Vertex roles are many
-    small parallel calls, so they stay on models this project has quota for (Gemini 4 on Vertex
-    returned 429 or 403 for most of 8 parallel calls). The agent roles run through agy, where
-    Gemini 4 Neon is available. Claude takes the retries of the agent roles, so a problem Gemini
-    could not solve gets a look from a different model family.
+    Gemini costs less per token here, so the Vertex roles run on Gemini. They are many small
+    parallel calls, so they stay on models this project has quota for (Gemini 4 on Vertex returned
+    429 or 403 for most of 8 parallel calls). The agent roles run on Claude through agy until
+    Gemini 4 Neon answers reliably: on 2026-12-14 it returned 403 for 11 of 12 agy calls. Track it
+    with `uv run model-reliability`, which says when Neon has become reliable enough to switch to.
     """
 
     review: str = "gemini-3.8-flash"
@@ -34,11 +34,11 @@ class Models(BaseModel):
     verify: str = "gemini-3.1-pro-preview"
     rating: str = "gemini-3.8-flash"
     red_check: str = "gemini-3.8-flash"
-    test_writer: str = "gemini-4-neon-high"
-    test_writer_retry: str = "claude-sonnet-5-5-high"
+    test_writer: str = "claude-sonnet-5-5-high"
+    test_writer_retry: str = "claude-opus-5-5-high"
     """Model for the test writer's attempts after the first; empty reuses test_writer."""
-    fixer: str = "gemini-4-neon-high"
-    fixer_retry: str = "claude-opus-5-5-high"
+    fixer: str = "claude-opus-5-5-high"
+    fixer_retry: str = ""
     """Model for the fixer's attempts after the first; empty reuses fixer."""
 
     def for_attempt(self, role: Literal["test_writer", "fixer"], attempt: int) -> str:

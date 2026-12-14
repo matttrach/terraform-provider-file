@@ -90,12 +90,17 @@ large: testlarge
 acc: testacc
 
 test-scripts:
-	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
+	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
 
 test-python:
 	cd $(ORCHESTRATOR_DIR) && uv run pytest -q
 
 test-all: test test-scripts test-python
+
+# Records whether the tracked agy models (Gemini 4 Neon) answer and prints their history
+# (.gemini/tools/antigravity_orchestrator/README.md#model-reliability). ARGS adds flags.
+model-reliability:
+	uv run --project $(ORCHESTRATOR_DIR) model-reliability $(ARGS)
 
 # Static rule checks (tools/rulecheck): fails on findings that are not in rulecheck.baseline.json
 # and on baseline entries that no longer occur.
@@ -160,4 +165,4 @@ local-review:
 local-review-fix:
 	uv run --project $(ORCHESTRATOR_DIR) antigravity-orchestrator --fix $(if $(BASE),--branch $(BASE)) $(ARGS)
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix model-reliability

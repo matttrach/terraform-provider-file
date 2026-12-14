@@ -150,19 +150,31 @@ never overwrites them.
 | `verify`            | Vertex  | `gemini-3.1-pro-preview` | `medium` |
 | `rating`            | Vertex  | `gemini-3.8-flash`       | `low`    |
 | `red_check`         | Vertex  | `gemini-3.8-flash`       | `low`    |
-| `test_writer`       | agy     | `gemini-4-neon-high`     |          |
-| `test_writer_retry` | agy     | `claude-sonnet-5-5-high` |          |
-| `fixer`             | agy     | `gemini-4-neon-high`     |          |
-| `fixer_retry`       | agy     | `claude-opus-5-5-high`   |          |
+| `test_writer`       | agy     | `claude-sonnet-5-5-high` |          |
+| `test_writer_retry` | agy     | `claude-opus-5-5-high`   |          |
+| `fixer`             | agy     | `claude-opus-5-5-high`   |          |
+| `fixer_retry`       | agy     | `""` (reuse `fixer`)     |          |
 
-Gemini costs less per token on this project, so every role starts on Gemini. The Vertex roles are
-many small parallel calls, so they stay on models with quota here: in a probe of 8 parallel
-review-sized calls (2026-12-14), `gemini-4-hydrogen` answered 2 and returned 429 for the rest, and
-`gemini-4-neon` answered 2 of 16 and returned 403 (billing eligibility) for the rest, taking 20 to
-32 seconds at `low`. The agent roles run through `agy`, where Gemini 4 Neon is available. Each
-attempt after the first by the test writer or fixer uses the `_retry` model instead, so a problem
-Gemini could not solve gets a look from a different model family; set a `_retry` model to `""` to
-reuse the first.
+Gemini costs less per token on this project, so the Vertex roles run on Gemini. They are many small
+parallel calls, so they stay on models with quota here: in a probe of 8 parallel review-sized calls
+(2026-12-14), `gemini-4-hydrogen` answered 3 and returned 429 for the rest, and `gemini-4-neon`
+answered 3 of 16 and returned 403 (billing eligibility) for the rest, taking 20 to 64 seconds.
+
+The agent roles run on Claude until Gemini 4 Neon answers reliably through `agy`: on 2026-12-14 it
+returned 403 for 11 of 12 single calls. Each attempt after the first by the test writer or fixer
+uses the `_retry` model; set a `_retry` model to `""` to reuse the first.
+
+### Model reliability
+
+`uv run model-reliability` (or `make model-reliability` from the repository root) sends a one-line prompt through `agy` to each tracked model (Gemini 4
+Neon by default; `--model` to pick others, `--calls` for more than one call each), appends each
+outcome to `.gemini/tmp/model-reliability.jsonl`, and prints the success rate per model. A model is
+reported as reliable once its last 20 calls include at least 19 successes; switch the agent roles to
+it then. `--summary` prints the summary without calling anything.
+
+`make test-python` also records one call per tracked model when it runs in the local dev shell
+(`IN_NIX_SHELL` set, `CI` unset, `agy` on `PATH`), so the history grows as you work. The test never
+fails because a model is unavailable. Set `ORCH_RELIABILITY=0` to skip it.
 
 Vertex roles make one small structured-output call each (JSON schema enforced). Claude is not
 available through Vertex on this project, so Claude roles go through `agy`, which adds about 6K
