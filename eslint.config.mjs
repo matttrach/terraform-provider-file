@@ -16,6 +16,7 @@ export default [
         setInterval: 'readonly',
         clearInterval: 'readonly',
         clearTimeout: 'readonly',
+        URL: 'readonly',
       },
     },
     rules: {
@@ -51,7 +52,7 @@ export default [
   // Non-restricted rules for local utility, hooks, and test files
   {
     files: [
-      'tools/agent-guard/**/*.js',
+      '.gemini/hooks/**/*.{js,mjs}',
       '.gemini/skills/**/*.js',
       '.gemini/orchestrator/**/*.js',
       'test/**/*.js',

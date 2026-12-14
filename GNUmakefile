@@ -16,7 +16,7 @@ lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
-	eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/skills/ .gemini/tools/productmap/ .gemini/features/ tools/
+	eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/hooks/ .gemini/skills/ .gemini/tools/productmap/ .gemini/features/ tools/
 
 # Python tools under .gemini/tools (each is a uv project): ruff lint and format check, pyright.
 ORCHESTRATOR_DIR := .gemini/tools/antigravity_orchestrator

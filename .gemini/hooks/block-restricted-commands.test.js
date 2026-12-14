@@ -42,14 +42,29 @@ function runHook(inputPayload, spawnOptions = {}) {
   });
 }
 
+/** Matches the reason of a deny that only redirects a command to a repository skill. */
+const SKILL_REDIRECT_REASON = /a repository skill replaces this command \(use the [\w-]+ skill: /;
+
+/**
+ * Parses the hook's response from its stdout. The vectors in this file assert the security rules, so a deny that
+ * only redirects a command to a repository skill reads as an allow here, marked `skillRedirect`. The security rules
+ * are checked before the redirect, so a command they deny never gets the redirect reason. The redirect itself is
+ * covered in protocol.test.js.
+ */
 function parseJSON(stdout) {
   const lines = stdout.trim().split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
+    let parsed;
     try {
-      return JSON.parse(lines[i]);
+      parsed = JSON.parse(lines[i]);
     } catch {
       // Continue scanning upward
+      continue;
     }
+    if (parsed.decision === 'deny' && SKILL_REDIRECT_REASON.test(parsed.reason)) {
+      return { decision: 'allow', skillRedirect: true };
+    }
+    return parsed;
   }
   throw new Error(`Failed to parse JSON from stdout:\n${stdout}`);
 }
@@ -1415,23 +1430,26 @@ test('block-restricted-commands.mjs answers a file-tool call with many costly gl
 
 test('evaluateWithTimeout denies when the rules have not answered within the budget', async () => {
   const { evaluateWithTimeout } = await import('./block-restricted-commands.mjs');
-  assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }), 'allow');
-  assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'cat .env' }), 'deny');
-  assert.strictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }, 0), 'deny');
+  assert.deepStrictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }), { decision: 'allow' });
+  assert.strictEqual((await evaluateWithTimeout('run_shell_command', { command: 'cat .env' })).decision, 'deny');
+  assert.deepStrictEqual(await evaluateWithTimeout('run_shell_command', { command: 'ls' }, 0), {
+    decision: 'deny',
+    rule: 'timeout',
+  });
 });
 
 test('evaluateWithTimeout does not pass the parent process flags to its worker', async () => {
   // A worker that inherited `--input-type=module` would fail to start and deny every call.
   const hookUrl = new URL('./block-restricted-commands.mjs', import.meta.url).href;
   const script = `const { evaluateWithTimeout } = await import(${JSON.stringify(hookUrl)});
-console.log(await evaluateWithTimeout('run_shell_command', { command: 'ls' }));`;
+console.log(JSON.stringify(await evaluateWithTimeout('run_shell_command', { command: 'ls' })));`;
   const child = spawn('node', ['--input-type=module', '-e', script]);
   let stdout = '';
   child.stdout.on('data', (data) => {
     stdout += data.toString();
   });
   await new Promise((resolve) => child.on('close', resolve));
-  assert.strictEqual(stdout.trim(), 'allow');
+  assert.strictEqual(stdout.trim(), '{"decision":"allow"}');
 });
 
 test('block-restricted-commands.mjs counts the time before its input arrives against the budget', async () => {

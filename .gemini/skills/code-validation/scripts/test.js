@@ -51,7 +51,6 @@ export const SCRIPT_SUITE_DIRS = {
     '.gemini/orchestrator',
     'agent-scripts',
     '.gemini/hooks',
-    'tools/agent-guard',
     '.gemini/skills',
     '.gemini/tools/productmap',
   ],

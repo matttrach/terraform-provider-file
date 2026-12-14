@@ -81,12 +81,13 @@ export class PlatformWorld {
     this.git('commit', '-q', '-m', `add ${rel}`);
   }
 
-  /** Runs a command and records its result for the Then steps. */
-  run(command, args, { cwd = this.repo, env = {} } = {}) {
+  /** Runs a command, with optional stdin `input`, and records its result for the Then steps. */
+  run(command, args, { cwd = this.repo, env = {}, input } = {}) {
     const result = spawnSync(command, args, {
       cwd,
       encoding: 'utf8',
       env: { ...process.env, ...GIT_ENV, NO_COLOR: '1', ...env },
+      input,
       timeout: 170_000,
     });
     if (result.error) {

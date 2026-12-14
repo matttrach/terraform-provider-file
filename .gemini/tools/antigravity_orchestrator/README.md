@@ -25,7 +25,7 @@ for people, `report.json` for scripts and `ledger.json` with every finding and i
 - Vertex AI credentials: `gcloud auth application-default login`, then
   `gcloud auth application-default set-quota-project vertex-ai-206179`.
 - For `--fix`: the `agy` CLI, signed in. The test writer and fixer run through it, so they run
-  under the repository's agent-guard hooks.
+  under the repository's block-restricted-commands hook (.gemini/hooks/).
 
 ## Pipeline
 

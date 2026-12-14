@@ -90,9 +90,6 @@ run_agent_script_tests() {
   if [[ -d "agent-scripts" ]]; then
     test_dirs+=("agent-scripts")
   fi
-  if [[ -d "tools/agent-guard" ]]; then
-    test_dirs+=("tools/agent-guard")
-  fi
   if [[ -d ".gemini/hooks" ]]; then
     test_dirs+=(".gemini/hooks")
   fi

@@ -60,7 +60,7 @@ change is ready for human review only when the lower layers pass.
 ```mermaid
 flowchart TD
   L1["1. Deterministic checks: tests by tier, rulecheck, product map, linters"]
-  L2["2. Agent hooks: agent-guard blocks unsafe or unapproved tool calls"]
+  L2["2. Agent hooks: the block-restricted-commands hook blocks unsafe or unapproved tool calls"]
   L3["3. Independent review: contextless agent review, Copilot audit statistics"]
   L4["4. Human review: PR template, verification summary, these docs"]
   L1 --> L2 --> L3 --> L4
@@ -85,9 +85,12 @@ described in [tools/rulecheck/README.md](../tools/rulecheck/README.md), and the 
 
 ### 2. Agent hooks
 
-[agent-guard](../tools/agent-guard/README.md) runs before every tool call of the coding agents used
-locally. It blocks destructive commands, git and GitHub mutations, reads of secret files and
-environment variables, and commands that have a repository skill alternative.
+The [block-restricted-commands hook](../.gemini/README.md#what-the-block-restricted-commands-hook-covers)
+(`.gemini/hooks/`) runs before every tool call of the coding agents used locally: Gemini CLI,
+Claude Code and agy. It blocks destructive commands, git and GitHub mutations, reads of secret
+files and environment variables, edits to the hooks and their configuration, and commands that have
+a repository skill alternative. It fails closed: a crash, a timeout or a payload it cannot read is a
+deny.
 
 ### 3. Independent review
 

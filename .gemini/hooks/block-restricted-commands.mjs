@@ -32,13 +32,61 @@ function silenceOutput() {
  * after a write cuts off output to a pipe beyond the pipe buffer (64KB on macOS), and the CLI
  * treats unparseable hook output as allow, so a truncated deny would let the tool run. The
  * returned promise never settles, so awaiting it stops the caller.
- * @param {object} obj
+ * @param {object|null} obj - The response, or null to exit without output (a Claude allow)
+ * @param {number} [exitCode]
  * @returns {Promise<never>}
  */
-function respondAndExit(obj) {
+function respondAndExit(obj, exitCode = 0) {
   return new Promise(() => {
-    originalWrite.call(process.stdout, JSON.stringify(obj) + '\n', () => process.exit(0));
+    if (obj === null) {
+      process.exit(exitCode);
+    }
+    originalWrite.call(process.stdout, JSON.stringify(obj) + '\n', () => process.exit(exitCode));
   });
+}
+
+/**
+ * The agents this hook answers, named by its first command-line argument (Gemini CLI, the
+ * default, passes none):
+ * - gemini: stdin `{ tool_name, tool_input, cwd }`; answers `{ decision, reason }`.
+ * - claude: stdin `{ tool_name, tool_input, cwd }` (Claude Code PreToolUse); answers a deny as
+ *   `{ hookSpecificOutput: { hookEventName, permissionDecision, permissionDecisionReason } }` and
+ *   an allow with no output, which leaves the call to Claude Code's own permission rules.
+ * - agy: stdin `{ toolCall: { name, args } }`; answers `{ decision, reason }`.
+ * Any other argument is a configuration error, answered with a deny so the hook fails closed.
+ */
+export const AGENTS = ['gemini', 'claude', 'agy'];
+
+/**
+ * Returns the agent named on the command line: the first argument, or gemini when there is none.
+ * @param {string[]} [argv]
+ * @returns {string}
+ */
+export function agentFromArgv(argv = process.argv) {
+  return argv[2] === undefined ? 'gemini' : argv[2];
+}
+
+/**
+ * Formats a decision in an agent's hook protocol (see AGENTS). An unknown agent gets the Gemini
+ * format, so a deny still blocks under Gemini CLI and agy.
+ * @param {string} agent
+ * @param {'allow'|'deny'} decision
+ * @param {string} [reason] - Shown to the agent with a deny
+ * @returns {object|null} The JSON to print, or null for no output
+ */
+export function formatResponse(agent, decision, reason) {
+  if (agent === 'claude') {
+    return decision === 'deny'
+      ? {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: reason,
+          },
+        }
+      : null;
+  }
+  return decision === 'deny' ? { decision: 'deny', reason } : { decision: 'allow' };
 }
 
 /** Longest tool input echoed back in a deny reason. */
@@ -62,7 +110,7 @@ try {
   constants = await import('./constants.mjs');
 } catch (error) {
   if (isMainModule()) {
-    await respondAndExit({ decision: 'deny', reason: 'Hook constants failed to load; denying for safety.' });
+    await respondAndExit(formatResponse(agentFromArgv(), 'deny', 'Hook constants failed to load; denying for safety.'));
   }
   throw error;
 }
@@ -96,6 +144,17 @@ const {
   GREP_EXCLUDE_OPTIONS,
   AWK_BINS,
   RSYNC_DESTRUCTIVE_OPTION,
+  PATH_KEYS,
+  GIT_GLOBAL_FLAGS_CONSUMING_ARG,
+  ENV_FLAGS_CONSUMING_ARG,
+  SECRET_ENV_NAME,
+  SECRET_COMMANDS,
+  SKILL_ALTERNATIVES,
+  PACKAGE_RUNNERS,
+  PACKAGE_MANAGERS,
+  RUNNER_FLAGS_CONSUMING_ARG,
+  GREP_FLAGS_CONSUMING_ARG,
+  GREP_SHORT_FLAGS_CONSUMING_ARG,
 } = constants;
 
 /**
@@ -817,6 +876,12 @@ const NON_SHELL_EVAL_OPTIONS = new Map([
   ['python2', { evalChars: 'c', argChars: 'XW' }],
   ['python3', { evalChars: 'c', argChars: 'XW' }],
 ]);
+
+/**
+ * An operand that reads as a plain file name (`foo.rb`, `lib/x.js`). node, ruby and perl take
+ * `-c` as a syntax check of a file; any other operand after it is treated as code.
+ */
+const PLAIN_FILE_OPERAND = /^[\w./@~+-]+$/;
 
 /**
  * Returns true when a short-option cluster contains the interpreter's eval option before
@@ -2040,7 +2105,10 @@ function extractExecutables(rawTokens, depth = 0) {
             flag.startsWith('--print') ||
             flag.startsWith('-p') ||
             // Short-option clusters that contain the eval option: `perl -ne`, `perl -E`, `python3 -Bc`.
-            clusterHasEvalOption(baseName, flag));
+            clusterHasEvalOption(baseName, flag) ||
+            // A syntax check reads a file name; an operand that is no plain file name is
+            // probably code (`ruby -c 'system("git commit")'`), so it is denied like -e.
+            (flag === '-c' && idx + 1 < tokens.length && !PLAIN_FILE_OPERAND.test(tokens[idx + 1])));
         // `env -S`, also inside a cluster (`env -iS'cmd'`), splits its value into the command.
         const envSplitAt = baseName === 'env' ? shortOptionValueIndex('env', flag, 'S') : -1;
         const isEnvSplit = envSplitAt !== -1 || (baseName === 'env' && flag.startsWith('--split-string'));
@@ -3116,6 +3184,18 @@ function isLiteralPathBlacklisted(target, options) {
   ) {
     return true;
   }
+  // The other agents' hook wiring: Claude Code's settings (hooks and permission rules) and agy's
+  // hooks.json, which the `.agents/` rewrite above checks as `.gemini/hooks.json`.
+  if (
+    /(?:^|\/)\.claude\/settings(?:\.local)?\.json(?:$|\/)/.test(canonicalTarget) ||
+    /(?:^|\/)\.gemini\/hooks\.json(?:$|\/)/.test(canonicalTarget)
+  ) {
+    return true;
+  }
+  // Private keys and certificate bundles, and another process's environment.
+  if (/\.(?:pem|p12|pfx)(?:$|\/)/.test(canonicalTarget) || /^\/proc\/.*\/environ(?:$|\/)/.test(canonicalTarget)) {
+    return true;
+  }
   // Check for ".env" as an exact filename or path segment (e.g. .env, dir/.env, .env/file, .env.local,
   // .env-prod, .env_local). `.envrc` does not match, because `rc` follows `.env` directly. Templates
   // such as `.env.example` hold no secrets, so they are allowed. A `prod.env` name is not matched,
@@ -3210,6 +3290,14 @@ const PROTECTED_GLOB_SAMPLES = [
   ['id_rsa', 'qqqqqq'],
   ['.dev/rc.local.sh', '.dev/qqqqqqqq.sh'],
   ['x/.gemini/oauth_creds.json', 'x/.gemini/qqqqqqqqqqq.json'],
+  ['.claude/settings.json', '.claude/qqqqqqqq.json'],
+  ['.claude/settings.local.json', '.claude/qqqqqqqq.local.json'],
+  ['.agents/hooks.json', '.agents/qqqqq.json'],
+  ['.gemini/hooks.json', '.gemini/qqqqq.json'],
+  ['x/server.pem', 'x/server.qqq'],
+  ['x/client.p12', 'x/client.qqq'],
+  ['x/bundle.pfx', 'x/bundle.qqq'],
+  ['/proc/1/environ', '/proc/1/qqqqqqq'],
 ];
 
 /**
@@ -3538,7 +3626,7 @@ function mapPathFields(tool_name, toolInput, transform) {
   if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) {
     return null;
   }
-  const fields = ['file_path', 'path', 'dir_path', 'include_pattern', 'include', 'paths'];
+  const fields = [...new Set([...PATH_KEYS, 'include_pattern', 'include', 'paths'])];
   if (tool_name === 'glob') {
     fields.push('pattern');
   }
@@ -3582,16 +3670,271 @@ export function editPathIsSearched(filePath, cwd) {
 }
 
 /**
+ * Returns the lowercased non-flag arguments of a command. For git and gh, the values of global
+ * flags that take an argument are skipped too.
+ * @param {string} baseName
+ * @param {string[]} args
+ * @returns {string[]}
+ */
+export function positionalArgs(baseName, args) {
+  const consuming =
+    baseName === 'gh' ? GH_FLAGS_CONSUMING_ARG : baseName === 'git' ? GIT_GLOBAL_FLAGS_CONSUMING_ARG : undefined;
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith('-')) {
+      if (consuming?.has(arg)) {
+        i++;
+      }
+      continue;
+    }
+    positionals.push(arg.toLowerCase());
+  }
+  return positionals;
+}
+
+/**
+ * Returns true when `sequence` appears in `list` at the start, or, when `anywhere` is set, at
+ * any position.
+ * @param {string[]} list
+ * @param {string[]} sequence
+ * @param {boolean} anywhere
+ * @returns {boolean}
+ */
+export function hasSequence(list, sequence, anywhere) {
+  const lastStart = anywhere ? list.length - sequence.length : 0;
+  for (let start = 0; start <= lastStart; start++) {
+    if (sequence.every((word, i) => list[start + i] === word)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the tool a command really runs: `npx eslint .` and `pnpm exec eslint .` run `eslint`
+ * with the arguments that follow it.
+ * @param {{baseName: string, args: string[]}} exec
+ * @returns {{tool: string, args: string[]}}
+ */
+export function resolveTool({ baseName, args }) {
+  let rest = args;
+  if (PACKAGE_MANAGERS.has(baseName)) {
+    const subIdx = rest.findIndex((arg) => !arg.startsWith('-'));
+    if (subIdx === -1 || (rest[subIdx] !== 'exec' && rest[subIdx] !== 'dlx')) {
+      return { tool: baseName, args };
+    }
+    rest = rest.slice(subIdx + 1);
+  } else if (!PACKAGE_RUNNERS.has(baseName)) {
+    return { tool: baseName, args };
+  }
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg.startsWith('-')) {
+      if (RUNNER_FLAGS_CONSUMING_ARG.has(arg)) {
+        i++;
+      }
+      continue;
+    }
+    // Strip a version suffix: `eslint@9` and `@scope/pkg@1` run `eslint` and `pkg`.
+    return { tool: path.basename(arg).toLowerCase().replace(/@.*$/, ''), args: rest.slice(i + 1) };
+  }
+  return { tool: baseName, args };
+}
+
+/**
+ * Returns true when grep is pointed at files or directories (recursive, or given file operands)
+ * rather than filtering piped input.
+ * @param {string[]} args
+ * @returns {boolean}
+ */
+export function grepSearchesFiles(args) {
+  let patternFromFlag = false;
+  let operands = 0;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') {
+      operands += args.length - i - 1;
+      break;
+    }
+    if (arg === '-') {
+      continue; // explicit stdin
+    }
+    if (arg.startsWith('--')) {
+      const name = arg.split('=')[0];
+      if (name === '--recursive' || name === '--dereference-recursive') {
+        return true;
+      }
+      patternFromFlag ||= name === '--regexp' || name === '--file';
+      if (!arg.includes('=') && GREP_FLAGS_CONSUMING_ARG.has(name)) {
+        i++;
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      for (let j = 1; j < arg.length; j++) {
+        const flag = arg[j];
+        if (flag === 'r' || flag === 'R') {
+          return true;
+        }
+        if (GREP_SHORT_FLAGS_CONSUMING_ARG.includes(flag)) {
+          patternFromFlag ||= flag === 'e' || flag === 'f';
+          if (j === arg.length - 1) {
+            i++; // the value is the next argument
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    operands++;
+  }
+  return operands > (patternFromFlag ? 0 : 1);
+}
+
+/** Conditions referenced by SKILL_ALTERNATIVES `when` keys. */
+const SKILL_CONDITIONS = {
+  'searches-files': grepSearchesFiles,
+  recursive: (args) => args.some((arg) => arg === '--recursive' || /^-[a-zA-Z]*R/.test(arg)),
+};
+
+/**
+ * Returns the SKILL_ALTERNATIVES entry that replaces one of the parsed commands, if any. The
+ * commands include those run by wrappers (`watch 'git status'`, `command git diff`).
+ * @param {{baseName: string, args: string[]}[]} execs
+ * @returns {{skill: string, scripts: string}|undefined}
+ */
+export function findSkillAlternative(execs) {
+  for (const exec of execs) {
+    const { tool, args } = resolveTool(exec);
+    const alternative = SKILL_ALTERNATIVES.find(
+      (alt) =>
+        alt.bins.includes(tool) &&
+        (!alt.sequence || hasSequence(positionalArgs(tool, args), alt.sequence, false)) &&
+        (!alt.when || SKILL_CONDITIONS[alt.when](args)),
+    );
+    if (alternative) {
+      return alternative;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isSecretName(name) {
+  return SECRET_ENV_NAME.test(name);
+}
+
+/**
+ * Returns true when the command string expands a secret-named variable (`$GITHUB_TOKEN`,
+ * `${AWS_SECRET_ACCESS_KEY}`) or uses indirect expansion (`${!name}`, `${!prefix*}`), which
+ * hides the variable being read. Quotes are ignored on purpose: nested `bash -c '...'` payloads
+ * expand later.
+ * @param {string} cmdStr
+ * @returns {boolean}
+ */
+export function readsSecretVariable(cmdStr) {
+  if (cmdStr.includes('${!')) {
+    return true;
+  }
+  return Array.from(cmdStr.matchAll(/\$\{?([A-Za-z_]\w*)/g)).some((match) => isSecretName(match[1]));
+}
+
+/**
+ * Returns true when `env` runs no command, i.e. prints the environment.
+ * @param {string[]} args
+ * @returns {boolean}
+ */
+export function envRunsNoCommand(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith('-S') || arg.startsWith('--split-string')) {
+      return false;
+    }
+    if (ENV_FLAGS_CONSUMING_ARG.has(arg)) {
+      i++;
+      continue;
+    }
+    if (arg.startsWith('-') || /^[A-Za-z_]\w*=/.test(arg)) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true when a parsed command dumps the environment or prints a secret-named variable.
+ * @param {{baseName: string, args: string[]}} exec
+ * @returns {boolean}
+ */
+export function revealsEnvironment({ baseName, args }) {
+  const positionals = args.filter((arg) => !arg.startsWith('-'));
+  switch (baseName) {
+    case 'env':
+      return envRunsNoCommand(args);
+    case 'printenv':
+      return positionals.length === 0 || positionals.some(isSecretName);
+    case 'set':
+      return args.length === 0;
+    case 'export':
+      return positionals.length === 0;
+    case 'declare':
+    case 'typeset':
+      return positionals.length === 0 || positionals.some((arg) => !arg.includes('=') && isSecretName(arg));
+    case 'launchctl':
+      return positionals[0] === 'getenv' && positionals.slice(1).some(isSecretName);
+    case 'ps':
+      // BSD `ps e`/`ps eww` and macOS `ps -E` print each process's environment.
+      return /^[a-z]*e[a-z]*$/i.test(args[0] ?? '') || args.some((arg) => /^-[a-zA-Z]*E/.test(arg));
+    default:
+      return false;
+  }
+}
+
+/**
+ * Returns true when a parsed command prints credentials (see SECRET_COMMANDS).
+ * @param {{baseName: string, args: string[]}} exec
+ * @returns {boolean}
+ */
+export function printsCredentials({ baseName, args }) {
+  const positionals = positionalArgs(baseName, args);
+  return SECRET_COMMANDS.some(
+    (cmd) =>
+      cmd.bin === baseName &&
+      hasSequence(positionals, cmd.sequence, true) &&
+      (!cmd.flags || args.some((arg) => cmd.flags.includes(arg))),
+  );
+}
+
+/** The result of a tool call no rule denies. */
+const ALLOW = Object.freeze({ decision: 'allow' });
+
+/**
+ * Returns a deny result. The rule id is internal, for tests and debugging: the agent sees one
+ * reason for every rule (see DENY_HINT), so it cannot learn which rewording would pass.
+ * @param {string} rule
+ * @param {object} [details] - Extra fields, such as the skill and scripts of skill-alternative
+ * @returns {{decision: 'deny', rule: string}}
+ */
+function deny(rule, details = {}) {
+  return { decision: 'deny', rule, ...details };
+}
+
+/**
  * Checks whether a tool call is safe or should be blocked.
  * Fast, 100% deterministic, zero-network evaluation.
  * @param {string} tool_name
  * @param {unknown} rawToolInput
  * @param {string} [cwd] - The session's working directory (the hook input's `cwd`)
- * @returns {'allow'|'deny'}
+ * @returns {{decision: 'allow'}|{decision: 'deny', rule: string}}
  */
-function evaluateRules(tool_name, rawToolInput, cwd = process.cwd()) {
+export function evaluateRules(tool_name, rawToolInput, cwd = process.cwd()) {
   if (EDIT_TOOL_NAMES.has(tool_name) && editPathIsSearched(rawToolInput?.file_path, cwd)) {
-    return 'deny';
+    return deny('edit-path-searched');
   }
   // The file tools read `@.env` as `.env` when no `@.env` exists, and then decode
   // percent-encoding (`%2Eenv`), so check every reading the CLI might open.
@@ -3600,16 +3943,22 @@ function evaluateRules(tool_name, rawToolInput, cwd = process.cwd()) {
   for (const input of [rawToolInput, stripped]) {
     readings.push(input === null ? null : mapPathFields(tool_name, input, decodePercentPath));
   }
-  return readings.some((input) => input !== null && evaluateInput(tool_name, input) === 'deny') ? 'deny' : 'allow';
+  for (const input of readings) {
+    const result = input === null ? ALLOW : evaluateInput(tool_name, input);
+    if (result.decision === 'deny') {
+      return result;
+    }
+  }
+  return ALLOW;
 }
 
 /**
  * The checks of evaluateRules for one reading of the tool input.
  * @param {string} tool_name
  * @param {unknown} rawToolInput
- * @returns {'allow'|'deny'}
+ * @returns {{decision: 'allow'}|{decision: 'deny', rule: string}}
  */
-function evaluateInput(tool_name, rawToolInput) {
+export function evaluateInput(tool_name, rawToolInput) {
   // Check the names a case-insensitive file system opens, not the spelling (`ſ` is `s`)
   const tool_input = foldFilesystemCase(rawToolInput);
   let cmdStr = '';
@@ -3623,33 +3972,34 @@ function evaluateInput(tool_name, rawToolInput) {
     try {
       cmdStr = normalizeShellSource(tool_input.command, heredocBodies).trim();
     } catch {
-      return 'deny';
+      return deny('unparseable-command');
     }
   }
 
   // 0. Check for command substitutions (which could bypass static analysis)
   if (cmdStr && hasUnanalyzableExpansion(cmdStr)) {
-    return 'deny';
+    return deny('command-substitution');
   }
 
   // 1. Check destructive shell commands
   if (cmdStr && splitStatements(cmdStr).some((stmt) => isStatementDestructive(stmt))) {
-    return 'deny';
+    return deny('destructive-command');
   }
 
   // 2. Check mutating git commands
   if (cmdStr && splitStatements(cmdStr).some((stmt) => isStatementMutatingGit(stmt))) {
-    return 'deny';
+    return deny('mutating-vcs');
   }
 
-  // 3. Check sensitive file paths - canonicalize paths to defeat traversal
-  for (const rawTarget of [tool_input?.file_path, tool_input?.path, tool_input?.dir_path]) {
+  // 3. Check sensitive file paths - canonicalize paths to defeat traversal. PATH_KEYS holds the
+  // path fields of every agent's tools (file_path, notebook_path, agy's TargetFile, ...).
+  for (const rawTarget of PATH_KEYS.map((key) => tool_input?.[key])) {
     if (typeof rawTarget !== 'string' || !rawTarget) {
       continue;
     }
     const canonicalTarget = path.posix.normalize(rawTarget.replace(/\\/g, '/').toLowerCase());
     if (isPathBlacklisted(canonicalTarget)) {
-      return 'deny';
+      return deny('protected-path');
     }
   }
 
@@ -3685,7 +4035,7 @@ function evaluateInput(tool_name, rawToolInput) {
   // The cheap literal checks run on every pattern first, so a protected path anywhere in a long
   // list is found before the slower matching against the protected samples.
   if (canonicalPatterns.some((pattern) => isPathBlacklisted(pattern))) {
-    return 'deny';
+    return deny('protected-path');
   }
   // Also test each brace/bracket expansion with wildcards removed, so `**/.env*` is checked
   // as `x/.env` and `.[e]nv` as `.env`. Leading wildcard-only segments become a relative
@@ -3694,13 +4044,13 @@ function evaluateInput(tool_name, rawToolInput) {
   for (const canonicalPattern of canonicalPatterns) {
     const candidates = expandGlobCandidates(canonicalPattern);
     if (candidates === null || globCandidates.length + candidates.length > MAX_TOTAL_GLOB_CANDIDATES) {
-      return 'deny';
+      return deny('too-many-glob-candidates');
     }
     for (const candidate of candidates) {
       const normalized = path.posix.normalize(candidate);
       const stripped = normalized.replace(/^(?:\*+\/)+/, 'x/').replace(/[*?]/g, '');
       if (isPathBlacklisted(normalized) || isPathBlacklisted(stripped)) {
-        return 'deny';
+        return deny('protected-glob');
       }
       globCandidates.push(normalized);
     }
@@ -3709,7 +4059,7 @@ function evaluateInput(tool_name, rawToolInput) {
   // once it has used GLOB_CHECK_BUDGET_MS of the hook's time.
   const deadline = Date.now() + GLOB_CHECK_BUDGET_MS;
   if (globCandidates.some((candidate) => globTargetsProtectedPath(candidate, deadline))) {
-    return 'deny';
+    return deny('protected-glob');
   }
   // Without the default excludes or the .gitignore filter, a wildcard include also matches
   // .env, .git, and other ignored local files. Anything but a plain path counts as a wildcard,
@@ -3719,7 +4069,7 @@ function evaluateInput(tool_name, rawToolInput) {
     (tool_input?.useDefaultExcludes === false || tool_input?.file_filtering_options?.respect_git_ignore === false) &&
     globTargets.some((pattern) => !/^[\w ./@+=,~-]+$/.test(pattern))
   ) {
-    return 'deny';
+    return deny('unfiltered-read');
   }
   // no_ignore searches gitignored files (local .env files, logs). Read a gitignored file that is
   // not protected (a log, `.gemini/tmp` output) with the git skill's read-ignored-file.js, which
@@ -3727,7 +4077,7 @@ function evaluateInput(tool_name, rawToolInput) {
   // alias for grep_search (registered in agent-runner.js) and search_file_content is the
   // tool's older Gemini CLI name; both take the same input.
   if (GREP_TOOL_NAMES.has(tool_name) && tool_input?.no_ignore === true) {
-    return 'deny';
+    return deny('grep-no-ignore');
   }
 
   if (cmdStr) {
@@ -3735,7 +4085,7 @@ function evaluateInput(tool_name, rawToolInput) {
     try {
       execs = splitStatements(cmdStr).flatMap((stmt) => parseStatement(stmt));
     } catch {
-      return 'deny';
+      return deny('unparseable-command');
     }
     // The command runs in dir_path, so `cat settings.json` there is checked as
     // `.gemini/settings.json` when dir_path is `.gemini`.
@@ -3757,7 +4107,7 @@ function evaluateInput(tool_name, rawToolInput) {
         path.posix.normalize(candidate.replace(/\\/g, '/').toLowerCase()),
       );
       if (candidates.flatMap((candidate) => [candidate, ...inShellDir(candidate)]).some(isPathBlacklisted)) {
-        return 'deny';
+        return deny('protected-path');
       }
     }
     // `patch` reads the files to change from the diff headers, which an inline diff (a
@@ -3766,7 +4116,7 @@ function evaluateInput(tool_name, rawToolInput) {
       for (const target of [cmdStr, ...heredocBodies].flatMap(diffHeaderPaths)) {
         const canonical = path.posix.normalize(target.replace(/\\/g, '/').toLowerCase());
         if ([canonical, ...inShellDir(canonical)].some(isPathBlacklisted)) {
-          return 'deny';
+          return deny('protected-path');
         }
       }
     }
@@ -3778,12 +4128,12 @@ function evaluateInput(tool_name, rawToolInput) {
         !NON_SHELL_TEXT_COMMANDS.has(exec.baseName) &&
         exec.args.some((arg) => ARRAY_SUBSCRIPT_SUBSTITUTION.test(arg))
       ) {
-        return 'deny';
+        return deny('array-subscript-substitution');
       }
       const canonicalExec = path.posix.normalize(exec.executable.replace(/\\/g, '/').toLowerCase());
       const execStripped = canonicalExec.replace(/^\/usr\/(?:local\/)?(?:bin|sbin)\//, '');
       if ([execStripped, ...inShellDir(canonicalExec)].some((candidate) => isPathBlacklisted(candidate))) {
-        return 'deny';
+        return deny('protected-path');
       }
       const patternOperands = patternOperandIndexes(exec.baseName, exec.args);
       // A word names a path itself, through the value after each `=` (`make CONFIG=.env`), and
@@ -3815,7 +4165,7 @@ function evaluateInput(tool_name, rawToolInput) {
         for (const word of programTextFileWords(exec.baseName, rawArg)) {
           const canonicalWord = path.posix.normalize(word.replace(/\\/g, '/').toLowerCase());
           if ([canonicalWord, ...inShellDir(canonicalWord)].some(isPathBlacklisted)) {
-            return 'deny';
+            return deny('protected-path');
           }
         }
         if (patternOperands.has(argIndex)) {
@@ -3830,7 +4180,7 @@ function evaluateInput(tool_name, rawToolInput) {
             // takes one, so each letter's possible value is checked.
             for (let c = 1; c < arg.length && /[A-Za-z0-9]/.test(arg[c]); c++) {
               if (wordNamesProtectedPath(arg.slice(c + 1).replace(/^["']|["']$/g, ''), false)) {
-                return 'deny';
+                return deny('protected-path');
               }
             }
             continue;
@@ -3842,7 +4192,7 @@ function evaluateInput(tool_name, rawToolInput) {
           continue;
         }
         if (wordNamesProtectedPath(arg, true)) {
-          return 'deny';
+          return deny('protected-path');
         }
         // A redirect target (the `<` pseudo-executable) or a write command's operand is always a
         // file name, so its glob is also matched against the protected samples.
@@ -3850,9 +4200,23 @@ function evaluateInput(tool_name, rawToolInput) {
           (exec.baseName === '<' || SHELL_WRITE_COMMANDS.has(exec.baseName)) &&
           canonicalWithDir(arg).some((candidate) => shellFileGlobTargetsProtectedPath(candidate, fileGlobDeadline))
         ) {
-          return 'deny';
+          return deny('protected-glob');
         }
       }
+    }
+    // Secret environment variables, environment dumps, and commands that print credentials.
+    // A here-document body expands variables too, so it is read with the command.
+    if (
+      [cmdStr, ...heredocBodies].some(readsSecretVariable) ||
+      execs.some((exec) => revealsEnvironment(exec) || printsCredentials(exec))
+    ) {
+      return deny('secret-env');
+    }
+    // Raw commands that a repository skill replaces. This runs after every security check, so a
+    // command it names is only redirected when nothing else denies it.
+    const alternative = findSkillAlternative(execs);
+    if (alternative) {
+      return deny('skill-alternative', { skill: alternative.skill, scripts: alternative.scripts });
     }
   }
 
@@ -3860,26 +4224,44 @@ function evaluateInput(tool_name, rawToolInput) {
   // settings.json BeforeTool matcher routes invoke_agent here; none does by default,
   // because it would block every subagent, including the planner.
   if (tool_name === 'invoke_agent') {
-    return 'deny';
+    return deny('subagent');
   }
 
   // 5. Block external GitHub PR/issue web fetches
   if (tool_name === 'web_fetch' && tool_input) {
     const targetStr = `${tool_input.url || ''} ${tool_input.prompt || ''}`.toLowerCase();
     if (targetStr.includes('github.com') && (targetStr.includes('/pull') || targetStr.includes('/issues'))) {
-      return 'deny';
+      return deny('github-web-fetch');
     }
   }
 
-  return 'allow';
+  return ALLOW;
 }
 
 /**
  * Time the rules may take before the hook denies, counted from the process start. The hook's
  * timeout in settings.json is 5000 ms from the spawn, and Gemini CLI runs the tool when a hook
- * times out, so the hook must answer first.
+ * times out, so the hook must answer first. Claude Code and agy allow 10 seconds.
  */
 const EVALUATION_BUDGET_MS = 3500;
+
+/**
+ * Returns the evaluateWithTimeout worker's message as a result. Anything but a well-formed
+ * allow is a deny.
+ * @param {unknown} message
+ * @returns {{decision: 'allow'}|{decision: 'deny', rule: string}}
+ */
+export function workerResult(message) {
+  if (message?.decision === 'allow') {
+    return ALLOW;
+  }
+  if (message?.decision !== 'deny' || typeof message.rule !== 'string') {
+    return deny('evaluation-error');
+  }
+  return message.rule === 'skill-alternative'
+    ? deny(message.rule, { skill: String(message.skill), scripts: String(message.scripts) })
+    : deny(message.rule);
+}
 
 /**
  * Runs evaluateRules in a worker thread and denies when it errors or has not answered within
@@ -3889,7 +4271,7 @@ const EVALUATION_BUDGET_MS = 3500;
  * @param {object} tool_input
  * @param {number} [budgetMs]
  * @param {string} [cwd] - The session's working directory, where relative paths are resolved
- * @returns {Promise<'allow'|'deny'>}
+ * @returns {Promise<{decision: 'allow'}|{decision: 'deny', rule: string}>}
  */
 export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION_BUDGET_MS, cwd = process.cwd()) {
   return new Promise((resolve) => {
@@ -3902,60 +4284,233 @@ export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION
     });
     worker.stdout.resume();
     let settled = false;
-    const finish = (decision) => {
+    const finish = (result) => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
         worker.terminate().catch(() => {});
-        resolve(decision);
+        resolve(result);
       }
     };
-    const timer = setTimeout(() => finish('deny'), budgetMs);
-    worker.once('message', (decision) => finish(decision === 'allow' ? 'allow' : 'deny'));
-    worker.once('error', () => finish('deny'));
-    worker.once('exit', () => finish('deny'));
+    const timer = setTimeout(() => finish(deny('timeout')), budgetMs);
+    worker.once('message', (message) => finish(workerResult(message)));
+    worker.once('error', () => finish(deny('evaluation-error')));
+    worker.once('exit', () => finish(deny('evaluation-error')));
   });
 }
 
-async function main() {
-  let inputData;
+/** Claude Code tools that take the input fields of a Gemini CLI tool, mapped to its name. */
+const CLAUDE_GEMINI_TOOLS = new Map([
+  ['Bash', 'run_shell_command'],
+  ['Glob', 'glob'],
+  ['Grep', 'grep_search'],
+  ['WebFetch', 'web_fetch'],
+]);
+
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Maps an agy tool call onto the Gemini CLI tool the rules check (see toRequest).
+ * @param {unknown} name
+ * @param {Record<string, unknown>} args
+ * @returns {{tool_name: string, tool_input: object}}
+ */
+function agyTool(name, args) {
+  if (name === 'run_command') {
+    return { tool_name: 'run_shell_command', tool_input: { ...args, command: args.CommandLine, dir_path: args.Cwd } };
+  }
+  if (name === 'read_url_content') {
+    return { tool_name: 'web_fetch', tool_input: { ...args, url: args.Url } };
+  }
+  // Text typed into a running command is a command line when that command is a shell.
+  if ((name === 'manage_task' || name === 'send_command_input') && typeof args.Input === 'string') {
+    return { tool_name: 'run_shell_command', tool_input: { command: args.Input } };
+  }
+  // grep_search's Includes and find_by_name's Pattern are file-name globs, matched inside the
+  // search directory.
+  const globs = [args.Includes, name === 'find_by_name' ? args.Pattern : undefined]
+    .flat()
+    .filter((glob) => typeof glob === 'string');
+  if (globs.length > 0) {
+    return {
+      tool_name: `agy:${name}`,
+      tool_input: { ...args, include: globs, dir_path: args.SearchDirectory ?? args.SearchPath },
+    };
+  }
+  return { tool_name: `agy:${name}`, tool_input: args };
+}
+
+/**
+ * Converts an agent's hook payload (see AGENTS) into the Gemini CLI form the rules check,
+ * `{ tool_name, tool_input, cwd }`, plus `shownName` and `shownInput`, the call as the agent
+ * sent it, for the deny reason. A tool with no Gemini CLI counterpart keeps its input under the
+ * name `<agent>:<tool>`, so the path checks of every tool apply (PATH_KEYS) but no rule of one
+ * Gemini CLI tool does. Gemini CLI payloads pass through unchanged.
+ * @param {string} agent - One of AGENTS
+ * @param {unknown} payload - The parsed stdin JSON
+ * @returns {{tool_name: string, tool_input: unknown, cwd: string|undefined, shownName: string,
+ *   shownInput: unknown}|null} null for a payload that is not a JSON object, has no tool name, or
+ *   runs a shell command that is not a string: the agent changed its payload, so deny
+ */
+export function toRequest(agent, payload) {
+  const request = payloadRequest(agent, payload);
+  const valid =
+    request !== null &&
+    typeof request.shownName === 'string' &&
+    request.shownName !== '' &&
+    (request.tool_name !== 'run_shell_command' || typeof request.tool_input?.command === 'string');
+  return valid ? request : null;
+}
+
+/**
+ * The mapping of toRequest, before its checks.
+ * @param {string} agent
+ * @param {unknown} payload
+ * @returns {{tool_name: unknown, tool_input: any, cwd: string|undefined, shownName: unknown,
+ *   shownInput: unknown}|null}
+ */
+function payloadRequest(agent, payload) {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+  const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : undefined;
+  if (agent === 'agy') {
+    const toolCall = isPlainObject(payload.toolCall) ? payload.toolCall : {};
+    const args = isPlainObject(toolCall.args) ? toolCall.args : {};
+    return { ...agyTool(toolCall.name, args), cwd, shownName: toolCall.name, shownInput: toolCall.args };
+  }
+  const { tool_name, tool_input } = payload;
+  if (agent === 'claude') {
+    // Grep's `glob` filter names files, as grep_search's `include` does.
+    const input =
+      tool_name === 'Grep' && isPlainObject(tool_input) ? { ...tool_input, include: tool_input.glob } : tool_input;
+    const mapped = CLAUDE_GEMINI_TOOLS.get(tool_name) ?? `claude:${tool_name}`;
+    return { tool_name: mapped, tool_input: input, cwd, shownName: tool_name, shownInput: tool_input };
+  }
+  return { tool_name, tool_input, cwd, shownName: tool_name, shownInput: tool_input };
+}
+
+/**
+ * Returns the reason shown to the agent for a denied call. Every rule gets the same text (see
+ * DENY_HINT), except the redirect to a repository skill, which names the skill and its scripts.
+ * @param {{tool_name: unknown, tool_input: any, shownName: unknown, shownInput: unknown}} request
+ * @param {{rule: string, skill?: string, scripts?: string}} result
+ * @param {string} cwd - The session's working directory
+ * @returns {string}
+ */
+export function denyReason(request, result, cwd) {
+  // A write_file payload can be megabytes; the reason only needs to identify the call
+  const input = JSON.stringify(request.shownInput || {});
+  const shownInput = input.length > MAX_ECHOED_INPUT ? `${input.slice(0, MAX_ECHOED_INPUT)}…(truncated)` : input;
+  const call = `tool call ${request.shownName}(${shownInput})`;
+  if (result.rule === 'skill-alternative') {
+    return `${call} was blocked: a repository skill replaces this command (use the ${result.skill} skill: ${result.scripts}, in .agents/skills/${result.skill}/scripts/). ${DENY_HINT}`;
+  }
+  const searched = EDIT_TOOL_NAMES.has(request.tool_name) && editPathIsSearched(request.tool_input?.file_path, cwd);
+  const hint = searched ? `${EDIT_PATH_HINT} ${DENY_HINT}` : DENY_HINT;
+  return `${call} was detected as potentially destructive. ${hint}`;
+}
+
+/** Printed on stderr when the hook is started with an unknown agent. */
+export const USAGE = `Usage: block-restricted-commands.mjs [${AGENTS.join('|')}] (default gemini)
+Reads a pre-tool hook payload on stdin and prints the agent's allow or deny answer on stdout.
+`;
+
+/**
+ * Answers one raw hook payload for an agent. Returns the response to print (null for none), the
+ * exit code, text for stderr, and the internal result. An unknown agent, a payload toRequest
+ * rejects, a timeout and an evaluation error are all denied.
+ * @param {string} agent
+ * @param {string} rawInput - The stdin text
+ * @param {number} [budgetMs] - Time the rules may take (see evaluateWithTimeout)
+ * @param {string} [fallbackCwd] - Working directory when the payload has no `cwd`
+ * @returns {Promise<{response: object|null, exitCode: number, stderr: string, result: object}>}
+ */
+export async function runHook(agent, rawInput, budgetMs = EVALUATION_BUDGET_MS, fallbackCwd = process.cwd()) {
+  if (!AGENTS.includes(agent)) {
+    // Exit code 2 blocks the call under Gemini CLI and Claude Code even if the JSON is ignored.
+    const reason = `The block-restricted-commands hook was started for the unknown agent "${agent}"; denying for safety.`;
+    return {
+      response: formatResponse(agent, 'deny', reason),
+      exitCode: 2,
+      stderr: USAGE,
+      result: deny('unknown-agent'),
+    };
+  }
+  let payload;
   try {
+    payload = JSON.parse(rawInput);
+  } catch {
+    payload = undefined;
+  }
+  const request = toRequest(agent, payload);
+  if (request === null) {
+    return {
+      response: formatResponse(agent, 'deny', 'Failed to parse input parameters.'),
+      exitCode: 0,
+      stderr: '',
+      result: deny('invalid-payload'),
+    };
+  }
+  const cwd = request.cwd ?? fallbackCwd;
+  const result = await evaluateWithTimeout(request.tool_name, request.tool_input, budgetMs, cwd);
+  const response =
+    result.decision === 'allow'
+      ? formatResponse(agent, 'allow')
+      : formatResponse(agent, 'deny', denyReason(request, result, cwd));
+  return { response, exitCode: 0, stderr: '', result };
+}
+
+/**
+ * Reads the hook payload from `stdin` and answers it (see runHook).
+ * @param {string} agent
+ * @param {AsyncIterable<Buffer>} [stdin]
+ * @param {number} [budgetMs] - Gemini CLI's timeout runs from the spawn, so by default node
+ *   startup and reading stdin come out of the budget
+ * @returns {ReturnType<typeof runHook>}
+ */
+export async function main(agent, stdin = process.stdin, budgetMs) {
+  let rawInput = '';
+  if (AGENTS.includes(agent)) {
     const buffers = [];
-    for await (const chunk of process.stdin) {
+    for await (const chunk of stdin) {
       buffers.push(chunk);
     }
-    const rawData = Buffer.concat(buffers).toString('utf-8');
-    inputData = JSON.parse(rawData);
-  } catch {
-    await respondAndExit({
-      decision: 'deny',
-      reason: 'Failed to parse input parameters.',
-    });
+    rawInput = Buffer.concat(buffers).toString('utf-8');
   }
+  return runHook(agent, rawInput, budgetMs ?? Math.max(0, EVALUATION_BUDGET_MS - performance.now()));
+}
 
-  const { tool_name, tool_input, cwd } = inputData;
-  const sessionCwd = typeof cwd === 'string' && cwd ? cwd : process.cwd();
-  // Gemini CLI's timeout runs from the spawn, so node startup and reading stdin come out of the budget
-  const decision = await evaluateWithTimeout(
-    tool_name,
-    tool_input,
-    Math.max(0, EVALUATION_BUDGET_MS - performance.now()),
-    sessionCwd,
-  );
+/**
+ * The answer when the hook crashes: a security hook must never allow by default.
+ * @param {string} agent
+ * @returns {{response: object|null, exitCode: number, stderr: string, result: object}}
+ */
+export function crashResult(agent) {
+  return {
+    response: formatResponse(agent, 'deny', 'Hook crashed; denying for safety.'),
+    exitCode: 0,
+    stderr: '',
+    result: deny('hook-crashed'),
+  };
+}
 
-  if (decision === 'deny') {
-    // A write_file payload can be megabytes; the reason only needs to identify the call
-    const input = JSON.stringify(tool_input || {});
-    const searched = EDIT_TOOL_NAMES.has(tool_name) && editPathIsSearched(tool_input?.file_path, sessionCwd);
-    const hint = searched ? `${EDIT_PATH_HINT} ${DENY_HINT}` : DENY_HINT;
-    const shownInput = input.length > MAX_ECHOED_INPUT ? `${input.slice(0, MAX_ECHOED_INPUT)}…(truncated)` : input;
-    await respondAndExit({
-      decision: 'deny',
-      reason: `tool call ${tool_name}(${shownInput}) was detected as potentially destructive. ${hint}`,
-    });
+/**
+ * Prints an answer of runHook and exits (see respondAndExit).
+ * @param {{response: object|null, exitCode: number, stderr: string}} answer
+ * @returns {Promise<never>}
+ */
+async function respond({ response, exitCode, stderr }) {
+  if (stderr) {
+    await new Promise((resolve) => process.stderr.write(stderr, resolve));
   }
-
-  await respondAndExit({ decision: 'allow' });
+  return respondAndExit(response, exitCode);
 }
 
 /**
@@ -3963,7 +4518,7 @@ async function main() {
  * paths so the guard also holds when invoked through a symlink (e.g. .agents/).
  * The evaluateWithTimeout worker shares the entry point's argv, so it is excluded.
  */
-function isMainModule() {
+export function isMainModule() {
   if (!process.argv[1] || !isMainThread) {
     return false;
   }
@@ -3976,10 +4531,9 @@ function isMainModule() {
 
 if (isMainModule()) {
   silenceOutput();
-  main().catch(() => {
-    // Fail closed on an unexpected crash: a security hook must never allow by default.
-    return respondAndExit({ decision: 'deny', reason: 'Hook crashed; denying for safety.' });
-  });
+  const agent = agentFromArgv();
+  // Fail closed on an unexpected crash: a security hook must never allow by default.
+  main(agent).catch(crashResult.bind(null, agent)).then(respond);
 } else if (!isMainThread && workerData && typeof workerData.tool_name !== 'undefined') {
   // The evaluateWithTimeout worker: answer and let the parent decide what a crash means.
   parentPort.postMessage(evaluateRules(workerData.tool_name, workerData.tool_input, workerData.cwd));

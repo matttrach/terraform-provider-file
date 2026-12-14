@@ -8,7 +8,7 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 | Status       | Count |
 | ------------ | ----- |
-| covered      | 5     |
+| covered      | 11    |
 | KNOWN DEFECT | 0     |
 | MISSING      | 0     |
 | exempt       | 0     |
@@ -26,6 +26,21 @@ Audience: contributors. Scenarios: `features/downstream-sync.feature`.
 | Use case                                                                                                | Tier   | Uses | Scenarios | Status                | Tests                                     |
 | ------------------------------------------------------------------------------------------------------- | ------ | ---- | --------- | --------------------- | ----------------------------------------- |
 | `sync-platform-directory`: I install or update the .gemini platform in another repository from this one | medium |      | 2         | covered, KNOWN DEFECT | `features/steps/downstream-sync.steps.js` |
+
+### Guarded agents (`guarded-agents`)
+
+Contributors let coding agents (Gemini CLI, Claude Code and agy) work in the repository, and one pre-tool hook decides every tool call those agents make. It keeps credentials and the guard itself out of reach, stops destructive commands, points agents at the repository skills, and still lets them build, test and read the code. When the hook cannot decide, it denies.
+
+Audience: contributors. Scenarios: `features/guarded-agents.feature`.
+
+| Use case                                                                                                          | Tier   | Uses | Scenarios | Status  | Tests                                    |
+| ----------------------------------------------------------------------------------------------------------------- | ------ | ---- | --------- | ------- | ---------------------------------------- |
+| `block-secret-reads`: I let an agent work in my repository without it reading my credentials                      | medium |      | 2         | covered | `features/steps/guarded-agents.steps.js` |
+| `block-destructive-commands`: I let an agent work without it deleting files or changing git state behind my back  | medium |      | 1         | covered | `features/steps/guarded-agents.steps.js` |
+| `allow-everyday-work`: An agent can still build, test and read the code                                           | medium |      | 2         | covered | `features/steps/guarded-agents.steps.js` |
+| `protect-guard-config`: An agent cannot weaken its own guard                                                      | medium |      | 1         | covered | `features/steps/guarded-agents.steps.js` |
+| `redirect-to-skills`: An agent that reaches for a raw command is pointed to the repository skill that replaces it | medium |      | 2         | covered | `features/steps/guarded-agents.steps.js` |
+| `fail-closed`: A guard that cannot decide blocks the call instead of allowing it                                  | medium |      | 2         | covered | `features/steps/guarded-agents.steps.js` |
 
 ### Local review (`local-review`)
 
