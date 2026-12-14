@@ -16,7 +16,7 @@ lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
-	npx eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/skills/ tools/
+	eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/skills/ .gemini/tools/productmap/ .gemini/features/ tools/
 
 # Python tools under .gemini/tools (each is a uv project): ruff lint and format check, pyright.
 ORCHESTRATOR_DIR := .gemini/tools/antigravity_orchestrator
@@ -90,7 +90,7 @@ large: testlarge
 acc: testacc
 
 test-scripts:
-	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js"
+	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js" ".gemini/tools/productmap/tests/*.test.js"
 
 test-python:
 	cd $(ORCHESTRATOR_DIR) && uv run pytest -q
@@ -117,13 +117,25 @@ rulecheck-selftest:
 
 # Regenerates the product map's surface (from the built provider's schema) and coverage matrix.
 productmap: build
-	node tools/productmap/cli.js surface
-	node tools/productmap/cli.js matrix
+	node .gemini/tools/productmap/cli.js surface
+	node .gemini/tools/productmap/cli.js matrix
 
-# Fails if the committed surface or matrix is stale, or the map has findings (tools/productmap/README.md).
+# Fails if the committed surface or matrix is stale, or the map has findings (.gemini/tools/productmap/README.md).
 productmap-check: build
-	node tools/productmap/cli.js surface --check
-	node tools/productmap/cli.js check
+	node .gemini/tools/productmap/cli.js surface --check
+	node .gemini/tools/productmap/cli.js check
+
+# The .gemini agent platform's own use cases (.gemini/README.md#product-map-and-specs): its
+# cucumber-js specs, coverage matrix and map check. They run from .gemini so the directory stays
+# self-contained (architecture/adr/0009-self-contained-platform-directories.md).
+test-features-gemini:
+	cd .gemini && npm run --silent test:features
+
+productmap-gemini:
+	cd .gemini && npm run --silent productmap
+
+productmap-gemini-check:
+	cd .gemini && npm run --silent productmap:check
 
 # Contextless review (tools/review/README.md): a fresh agent ($$REVIEW_AGENT_CMD, e.g. "gemini -p")
 # follows the repository review prompt and audit/REVIEW_RUBRIC.md with no plan or author context.
@@ -165,4 +177,4 @@ local-review:
 local-review-fix:
 	uv run --project $(ORCHESTRATOR_DIR) antigravity-orchestrator --fix $(if $(BASE),--branch $(BASE)) $(ARGS)
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix model-reliability
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check test-features-gemini productmap-gemini productmap-gemini-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix model-reliability

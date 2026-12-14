@@ -93,8 +93,14 @@ run_agent_script_tests() {
   if [[ -d "tools/agent-guard" ]]; then
     test_dirs+=("tools/agent-guard")
   fi
+  if [[ -d ".gemini/hooks" ]]; then
+    test_dirs+=(".gemini/hooks")
+  fi
   if [[ -d ".gemini/skills" ]]; then
     test_dirs+=(".gemini/skills")
+  fi
+  if [[ -d ".gemini/tools/productmap" ]]; then
+    test_dirs+=(".gemini/tools/productmap")
   fi
 
   if [[ ${#test_dirs[@]} -eq 0 ]]; then
@@ -115,6 +121,24 @@ run_agent_script_tests() {
   fi
 }
 
+# The .gemini platform's cucumber-js specs. .gemini has its own package.json, so its dependencies
+# are installed there (architecture/adr/0009-self-contained-platform-directories.md).
+ensure_platform_dependencies() {
+  if [[ ! -d ".gemini/node_modules/@cucumber/cucumber" ]]; then
+    (cd .gemini && npm ci --silent)
+  fi
+}
+
+run_platform_features() {
+  if [[ ! -f ".gemini/cucumber.mjs" ]]; then
+    echo "No .gemini cucumber specs found."
+    return 0
+  fi
+  ensure_platform_dependencies
+  echo "==> Running .gemini platform specs..."
+  make test-features-gemini
+}
+
 run_rule_checks() {
   ensure_node_dependencies
   # Run every check even when one fails, so the verification summary covers all of them.
@@ -123,6 +147,8 @@ run_rule_checks() {
   make rulecheck || status=1
   echo "==> Checking the product map..."
   make productmap-check || status=1
+  echo "==> Checking the .gemini platform's product map..."
+  make productmap-gemini-check || status=1
   echo "==> Checking the Copilot audit statistics..."
   make copilot-audit-check || status=1
   write_verification_summary
@@ -147,6 +173,7 @@ run_all_tests() {
   run_unit_tests
   run_workflow_script_tests
   run_agent_script_tests
+  run_platform_features
 }
 
 show_help() {
@@ -162,8 +189,8 @@ Modes:
   acc               Run acceptance tests
   acc-relay         Run AWS Test Relay acceptance tests
   workflow-scripts  Run workflow script unit tests
-  agent-scripts     Run agent script unit tests
-  rulecheck         Run static rule checks (tools/rulecheck) against the baseline, then the product map check
+  agent-scripts     Run agent script unit tests, then the .gemini platform's cucumber-js specs
+  rulecheck         Run static rule checks (tools/rulecheck) against the baseline, then both product map checks
   all               Run all compile, unit, and script tests
 
 Default mode is 'unit'.
@@ -206,6 +233,7 @@ main() {
       ;;
     agent-scripts)
       run_agent_script_tests
+      run_platform_features
       ;;
     rulecheck)
       run_rule_checks

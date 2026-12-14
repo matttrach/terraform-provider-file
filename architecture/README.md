@@ -81,7 +81,7 @@ flowchart TD
 
 Test tiers and the relay are described in [test/README.md](../test/README.md). The rules are
 described in [tools/rulecheck/README.md](../tools/rulecheck/README.md), and the product map in
-[tools/productmap/README.md](../tools/productmap/README.md).
+[.gemini/tools/productmap/README.md](../.gemini/tools/productmap/README.md).
 
 ### 2. Agent hooks
 

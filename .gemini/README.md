@@ -12,6 +12,7 @@ The `.gemini/` directory is a self-contained, language-agnostic agent orchestrat
 - Agent command guard for Gemini CLI hooks (`.gemini/hooks/block-restricted-commands.mjs`). Claude Code and agy still run `tools/agent-guard/` until its rules are ported into this hook.
 - Specialized skills for git, GitHub PRs, GitHub issues, GitHub Actions CI, code validation, and codebase search (`.gemini/skills/`).
 - Autonomous planning agents (`.gemini/agents/`).
+- The platform's own use cases as cucumber-js specs (`.gemini/features/`), with its product map (`.gemini/product-map/`) and the `productmap` tool that checks it (`.gemini/tools/productmap/`). See [Product Map and Specs](#product-map-and-specs).
 - Self-contained dependency definitions (`.gemini/package.json`).
 
 The platform interacts with the host repository exclusively through standard POSIX and `GNUmakefile` interfaces.
@@ -281,6 +282,28 @@ Reusable review guides live in `.gemini/prompts/`. Ask an agent to read one and 
 - `review-directory.md`: reviews all code in a named directory.
 
 Both produce findings grouped by severity (Critical, Major, Minor) with location, issue, and fix, end with the top three priorities, and make no edits until approved.
+
+### Product Map and Specs
+
+The platform describes what it does for its users as use cases, written as Gherkin scenarios in `.gemini/features/*.feature` and run with cucumber-js. Use cases are grouped into features: each feature file is one feature (`@feature:<id>`), each `Rule` in it is one use case (`@usecase:<id>`), and the rule's scenarios are that use case's given/when/then examples. The specs and the map travel with `.gemini/` when it is synced, so a downstream repository gets them too ([ADR 0009](../architecture/adr/0009-self-contained-platform-directories.md) in this repository).
+
+- `.gemini/features/*.feature`: the use cases. Scenarios run the real scripts against a temporary git repository.
+- `.gemini/features/steps/`: step definitions. `common.steps.js` holds steps shared by every feature. Each other step file starts with `// product-map: feature.<id>` so the map can tell which tests cover which feature, and `// product-map-tier: medium` because it spawns processes.
+- `.gemini/features/support/world.js`: the per-scenario world (temporary repository, git helpers, process runner) and the known-issue filter.
+- `.gemini/cucumber.mjs`: the cucumber-js profiles.
+- `.gemini/product-map/map.json` and `MATRIX.md`: the product map and its generated coverage matrix. The map has no provider surface, only features ([productmap README](tools/productmap/README.md#maps-without-a-provider)).
+
+A scenario tagged `@known-issue:<id>` describes a defect that is known and not fixed yet. It is skipped by default and listed as a known defect in the matrix. Fixing the defect means removing the tag so the scenario runs with the rest.
+
+```bash
+cd .gemini
+npm run test:features         # every use case; known issues are skipped
+npm run test:features:known   # only the known issues (expected to fail until fixed)
+npm run productmap            # regenerate product-map/MATRIX.md
+npm run productmap:check      # fail on map findings (such as an uncovered use case) or a stale matrix
+```
+
+A host repository can wrap these as `make` targets; this repository uses `make test-features-gemini`, `make productmap-gemini` and `make productmap-gemini-check`.
 
 ---
 

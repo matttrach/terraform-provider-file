@@ -27,7 +27,7 @@ Framework. It manages local files, directories and file snapshots.
   - small: in-process, memory clients, no file system, network or subprocesses;
   - medium: `//go:build medium`, the real file system and the terraform CLI on one machine;
   - large: `//go:build large`, real infrastructure, run only through `test/run_tests.sh`.
-- The product map stays honest ([tools/productmap/README.md](../tools/productmap/README.md)): every
+- The product map stays honest ([.gemini/tools/productmap/README.md](../.gemini/tools/productmap/README.md)): every
   schema entry point is in `product-map/map.json`, every derived lifecycle permutation has an
   annotated test, and `product-map/MATRIX.md` is current.
 - Known-defect skips are loud: they name the defect and are visible in the matrix. A change that
