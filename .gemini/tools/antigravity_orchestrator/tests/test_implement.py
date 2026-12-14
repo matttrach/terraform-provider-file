@@ -225,6 +225,16 @@ def test_red_succeeds_on_the_second_attempt(repo: Path) -> None:
     harness.implementer.attempt(harness.record)
     assert harness.record.status is Status.FIXED
     assert harness.record.attempts[Phase.TEST] == 2
+    writers = [u.model for u in harness.ledger.usage if u.role == "test-writer"]
+    assert writers == ["gemini-4-neon-high", "claude-sonnet-5-5-high"]
+
+
+def test_an_empty_retry_model_reuses_the_first(repo: Path) -> None:
+    harness = Harness(repo, [edit("src.txt"), write_test, fix])
+    harness.config.models.test_writer_retry = ""
+    harness.implementer.attempt(harness.record)
+    writers = [u.model for u in harness.ledger.usage if u.role == "test-writer"]
+    assert writers == ["gemini-4-neon-high", "gemini-4-neon-high"]
 
 
 def test_green_rejections_then_success(repo: Path) -> None:
@@ -235,6 +245,8 @@ def test_green_rejections_then_success(repo: Path) -> None:
     assert "fix attempt 1: edited test files: lib/a.test.js" in harness.record.notes
     assert "previous attempt was discarded" in harness.agent.prompts[2]
     assert (repo / TEST_FILE).read_text() == "test('demo')\n"
+    fixers = [u.model for u in harness.ledger.usage if u.role == "fixer"]
+    assert fixers == ["gemini-4-neon-high", "claude-opus-5-5-high"]
 
 
 def test_green_failure_restores_the_starting_state(repo: Path) -> None:

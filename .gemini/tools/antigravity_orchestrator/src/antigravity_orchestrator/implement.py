@@ -92,15 +92,14 @@ class Implementer:
                 record.notes.append("test: not enough wall clock left for another attempt")
                 return None
             record.attempts[Phase.TEST] += 1
+            model = self._config.models.for_attempt("test_writer", record.attempts[Phase.TEST])
             result = self._agent.run(
-                model=self._config.models.test_writer,
+                model=model,
                 prompt=self._test_writer_prompt(record),
                 timeout_s=limits.test_writer_timeout_s,
                 cwd=self._config.repo,
             )
-            self._caller.charge_agent(
-                "test-writer", self._config.models.test_writer, result.usage, result.ok
-            )
+            self._caller.charge_agent("test-writer", model, result.usage, result.ok)
             reason, accepted = self._check_red(record, start)
             if accepted is not None:
                 record.test_files = [t.file for t in accepted.targets]
@@ -156,8 +155,9 @@ class Implementer:
                 record.notes.append("fix: not enough wall clock left for another attempt")
                 return False
             record.attempts[Phase.FIX] += 1
+            model = self._config.models.for_attempt("fixer", record.attempts[Phase.FIX])
             result = self._agent.run(
-                model=self._config.models.fixer,
+                model=model,
                 prompt=prompts.render(
                     "fixer",
                     finding=record.describe(),
@@ -169,7 +169,7 @@ class Implementer:
                 timeout_s=limits.fixer_timeout_s,
                 cwd=self._config.repo,
             )
-            self._caller.charge_agent("fixer", self._config.models.fixer, result.usage, result.ok)
+            self._caller.charge_agent("fixer", model, result.usage, result.ok)
             reason, output = self._check_green(accepted, after_test, output)
             if not reason:
                 record.notes.append(f"fix: kept after attempt {record.attempts[Phase.FIX]}")

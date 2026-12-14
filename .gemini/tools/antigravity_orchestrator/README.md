@@ -142,20 +142,31 @@ never overwrites them.
 
 ### Models
 
-| Role          | Backend | Default                  | Thinking |
-| ------------- | ------- | ------------------------ | -------- |
-| `review`      | Vertex  | `gemini-3.8-flash`       | `low`    |
-| `deep_review` | Vertex  | `gemini-3.1-pro-preview` | `low`    |
-| `dedup`       | Vertex  | `gemini-3.1-flash-lite`  | `low`    |
-| `verify`      | Vertex  | `gemini-3.1-pro-preview` | `medium` |
-| `rating`      | Vertex  | `gemini-3.8-flash`       | `low`    |
-| `red_check`   | Vertex  | `gemini-3.8-flash`       | `low`    |
-| `test_writer` | agy     | `claude-sonnet-5-5-high` |          |
-| `fixer`       | agy     | `claude-opus-5-5-high`   |          |
+| Role                | Backend | Default                  | Thinking |
+| ------------------- | ------- | ------------------------ | -------- |
+| `review`            | Vertex  | `gemini-3.8-flash`       | `low`    |
+| `deep_review`       | Vertex  | `gemini-3.1-pro-preview` | `low`    |
+| `dedup`             | Vertex  | `gemini-3.1-flash-lite`  | `low`    |
+| `verify`            | Vertex  | `gemini-3.1-pro-preview` | `medium` |
+| `rating`            | Vertex  | `gemini-3.8-flash`       | `low`    |
+| `red_check`         | Vertex  | `gemini-3.8-flash`       | `low`    |
+| `test_writer`       | agy     | `gemini-4-neon-high`     |          |
+| `test_writer_retry` | agy     | `claude-sonnet-5-5-high` |          |
+| `fixer`             | agy     | `gemini-4-neon-high`     |          |
+| `fixer_retry`       | agy     | `claude-opus-5-5-high`   |          |
+
+Gemini costs less per token on this project, so every role starts on Gemini. The Vertex roles are
+many small parallel calls, so they stay on models with quota here: in a probe of 8 parallel
+review-sized calls (2026-12-14), `gemini-4-hydrogen` answered 2 and returned 429 for the rest, and
+`gemini-4-neon` answered 2 of 16 and returned 403 (billing eligibility) for the rest, taking 20 to
+32 seconds at `low`. The agent roles run through `agy`, where Gemini 4 Neon is available. Each
+attempt after the first by the test writer or fixer uses the `_retry` model instead, so a problem
+Gemini could not solve gets a look from a different model family; set a `_retry` model to `""` to
+reuse the first.
 
 Vertex roles make one small structured-output call each (JSON schema enforced). Claude is not
-available through Vertex on this project, so the editing roles go through `agy`, which adds about
-6K tokens of overhead per call.
+available through Vertex on this project, so Claude roles go through `agy`, which adds about 6K
+tokens of overhead per call.
 
 Thinking levels are `minimal`, `low`, `medium`, `high`, `xhigh`, or `default` (the model's own
 default). Set only the roles you want to change, for example `[thinking]` then `verify = "high"`.
@@ -165,8 +176,8 @@ tokens, at `low` 4 seconds; `gemini-3.1-pro-preview` timed out at its default, a
 at `low` and 14 at `medium`.
 
 A model that fails `model_failure_limit` (3) calls in a row is disabled for the rest of the run;
-the report lists it. `gemini-4-hydrogen` is not a default `deep_review` model because it returned
-429 (quota exhausted) on every call; add it back in `audit/orchestrator.toml` when it has quota.
+the report lists it. Gemini 4 models are not default Vertex models because of the quota and
+billing errors above; add them in `audit/orchestrator.toml` when the project has quota.
 
 ### Limits
 

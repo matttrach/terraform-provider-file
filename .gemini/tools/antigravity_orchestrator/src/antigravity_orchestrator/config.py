@@ -11,7 +11,7 @@ Repository-local files (outside .gemini, so a sync never overwrites them):
 import json
 import tomllib
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -19,7 +19,14 @@ DEFAULT_PROJECT = "vertex-ai-206179"
 
 
 class Models(BaseModel):
-    """Model per role. Vertex roles take Vertex model IDs; agent roles take agy model names."""
+    """Model per role. Vertex roles take Vertex model IDs; agent roles take agy model names.
+
+    Gemini costs less per token here, so every role starts on Gemini. The Vertex roles are many
+    small parallel calls, so they stay on models this project has quota for (Gemini 4 on Vertex
+    returned 429 or 403 for most of 8 parallel calls). The agent roles run through agy, where
+    Gemini 4 Neon is available. Claude takes the retries of the agent roles, so a problem Gemini
+    could not solve gets a look from a different model family.
+    """
 
     review: str = "gemini-3.8-flash"
     deep_review: list[str] = Field(default_factory=lambda: ["gemini-3.1-pro-preview"])
@@ -27,8 +34,18 @@ class Models(BaseModel):
     verify: str = "gemini-3.1-pro-preview"
     rating: str = "gemini-3.8-flash"
     red_check: str = "gemini-3.8-flash"
-    test_writer: str = "claude-sonnet-5-5-high"
-    fixer: str = "claude-opus-5-5-high"
+    test_writer: str = "gemini-4-neon-high"
+    test_writer_retry: str = "claude-sonnet-5-5-high"
+    """Model for the test writer's attempts after the first; empty reuses test_writer."""
+    fixer: str = "gemini-4-neon-high"
+    fixer_retry: str = "claude-opus-5-5-high"
+    """Model for the fixer's attempts after the first; empty reuses fixer."""
+
+    def for_attempt(self, role: Literal["test_writer", "fixer"], attempt: int) -> str:
+        """The agent model for a role's attempt (counted from 1)."""
+        first = self.test_writer if role == "test_writer" else self.fixer
+        retry = self.test_writer_retry if role == "test_writer" else self.fixer_retry
+        return retry if attempt > 1 and retry else first
 
 
 class Limits(BaseModel):
