@@ -18,6 +18,8 @@ The [`test-size` rulecheck rule](../tools/rulecheck/README.md) enforces the taxo
 
 The [product map](../product-map/MATRIX.md) records which lifecycle permutations (create, targeted apply, taint, drift, import, targeted and full destroy, and each attribute's update or replace) and which user workflows the tests cover. When a test exercises one, it says so with a `// product-map: <subject> <permutation>...` comment above the step. `make productmap-check` fails when a permutation or workflow has no such test. See [tools/productmap/README.md](../tools/productmap/README.md).
 
+User use cases are Gherkin features in [`features/users/`](../features/users). Each `Feature` is a product feature, each `Rule` tagged `@usecase:<id>` is a use case, and each `Scenario` is a given/when/then example of it. [`TestUserFeatures`](bdd/users/users_test.go) runs them as medium tests with [godog](https://github.com/cucumber/godog), using the step library in [`test/bdd/steps`](bdd/steps). Set `BDD_TAGS` to filter scenarios (for example `BDD_TAGS=@usecase:config-file`) and `BDD_CONCURRENCY` to change the number of parallel scenarios (default 4). Scenarios tagged `@known-issue` describe a confirmed defect and are skipped unless `LIFECYCLE_KNOWN_DEFECTS=1`. To add a scenario, write it under the matching rule using existing steps; add a step to `test/bdd/steps/steps.go` only when no existing step says what you need.
+
 ---
 
 ## 2. Local Testing & Dev Overrides

@@ -62,10 +62,10 @@ export function formatSummary(coverage) {
 /**
  * Renders the human-readable coverage matrix. The output is ASCII-only and its tables are padded
  * the way Prettier pads them, so the committed file is stable under `prettier --check`.
- * @param {{ map: any, surface: any, coverage: import('./map.js').CoverageRow[], mapPath: string, readmeLink: string }} input
+ * @param {{ map: any, surface: any, coverage: import('./map.js').CoverageRow[], features?: import('./features.js').ProductFeature[], mapPath: string, readmeLink: string }} input
  * @returns {string}
  */
-export function renderMatrix({ map, surface, coverage, mapPath, readmeLink }) {
+export function renderMatrix({ map, surface, coverage, features = [], mapPath, readmeLink }) {
   const counts = countStatuses(coverage);
   const out = [
     '# Product map',
@@ -109,6 +109,38 @@ export function renderMatrix({ map, surface, coverage, mapPath, readmeLink }) {
         table(
           ['Tier', 'Uses', 'Status', 'Tests'],
           [[String(workflow?.tier ?? ''), uses.map((u) => `\`${u}\``).join(', '), status(row), tests(row)]],
+        ),
+      );
+    }
+  }
+  if (features.length > 0) {
+    out.push(
+      '',
+      '## Features',
+      '',
+      'What each audience does with the product, from the Gherkin feature files. Every Rule is a use case; a use case is covered when a test of its tier runs its feature.',
+    );
+    for (const feature of features) {
+      const where = `Audience: ${feature.audience}. Scenarios: \`${feature.file}\`.`;
+      out.push('', `### ${feature.name} (\`${feature.id}\`)`, '', ...paragraph(feature.description), where);
+      if (feature.usecases.length === 0) {
+        continue;
+      }
+      out.push(
+        '',
+        table(
+          ['Use case', 'Tier', 'Uses', 'Scenarios', 'Status', 'Tests'],
+          feature.usecases.map((usecase) => {
+            const row = coverage.find((r) => r.subject === `usecase.${usecase.id}`);
+            return [
+              `\`${usecase.id}\`: ${usecase.name.replaceAll('|', '\\|')}`,
+              usecase.tier,
+              usecase.uses.map((u) => `\`${u}\``).join(', '),
+              String(usecase.scenarios.length),
+              status(row),
+              tests(row),
+            ];
+          }),
         ),
       );
     }

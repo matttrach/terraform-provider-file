@@ -8,7 +8,7 @@ KNOWN DEFECT marks a test that documents a defect instead of passing. "covered, 
 
 | Status       | Count |
 | ------------ | ----- |
-| covered      | 49    |
+| covered      | 52    |
 | KNOWN DEFECT | 0     |
 | MISSING      | 0     |
 | exempt       | 0     |
@@ -101,62 +101,6 @@ Decodes, and optionally decompresses, a snapshot taken by the file_local_snapsho
 
 ## Workflows
 
-### `local-basic`
-
-Write a file with only the required arguments and read it back (examples/use-cases/local_basic).
-
-| Tier   | Uses                            | Status  | Tests                            |
-| ------ | ------------------------------- | ------- | -------------------------------- |
-| medium | `file_local`, `data.file_local` | covered | `test/local/basic/basic_test.go` |
-
-### `local-protected`
-
-Manage a protected file whose id is the HMAC of its contents, with the key in configuration or in TF_FILE_HMAC_SECRET_KEY, and read it back (examples/use-cases/local_protected).
-
-| Tier   | Uses                            | Status  | Tests                                                                                                                         |
-| ------ | ------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| medium | `file_local`, `data.file_local` | covered | `test/lifecycle/file_local/lifecycle_test.go`, `test/local/protected/basic_test.go`, `test/local/protected/protected_test.go` |
-
-### `local-directory-basic`
-
-Create a directory tree and list it (examples/use-cases/local_directory_basic).
-
-| Tier   | Uses                                                | Status  | Tests                                                                                         |
-| ------ | --------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------- |
-| medium | `file_local_directory`, `data.file_local_directory` | covered | `test/local_directory/basic/basic_test.go`, `test/local_directory/basic/subdirectory_test.go` |
-
-### `local-directory-advanced`
-
-Create a directory, fill it with files, record its listing in a file and snapshot that record (examples/use-cases/local_directory_advanced).
-
-| Tier   | Uses                                                                                     | Status  | Tests                                         |
-| ------ | ---------------------------------------------------------------------------------------- | ------- | --------------------------------------------- |
-| medium | `file_local_directory`, `file_local`, `data.file_local_directory`, `file_local_snapshot` | covered | `test/local_directory/advanced/basic_test.go` |
-
-### `local-snapshot-basic`
-
-Snapshot a file that changes on every apply and refresh the snapshot only on demand (examples/use-cases/local_snapshot_basic).
-
-| Tier   | Uses                                | Status  | Tests                                     |
-| ------ | ----------------------------------- | ------- | ----------------------------------------- |
-| medium | `file_local`, `file_local_snapshot` | covered | `test/local_snapshot/basic/basic_test.go` |
-
-### `local-snapshot-compressed`
-
-Keep a compressed snapshot and decompress it through the data source (examples/use-cases/local_snapshot_compressed).
-
-| Tier   | Uses                                                            | Status  | Tests                                          |
-| ------ | --------------------------------------------------------------- | ------- | ---------------------------------------------- |
-| medium | `file_local`, `file_local_snapshot`, `data.file_local_snapshot` | covered | `test/local_snapshot/compressed/basic_test.go` |
-
-### `local-snapshot-multiple`
-
-Keep several snapshots of the same file side by side (examples/use-cases/local_snapshot_multiple).
-
-| Tier   | Uses                                | Status  | Tests                                        |
-| ------ | ----------------------------------- | ------- | -------------------------------------------- |
-| medium | `file_local`, `file_local_snapshot` | covered | `test/local_snapshot/multiple/basic_test.go` |
-
 ### `linux-release`
 
 Before a release, run every medium workflow and lifecycle suite natively on a fresh SLES 15 server in AWS, with the oldest supported terraform (1.5.7) and a provider compiled on that server, the way a user's Linux terraform runner would (test/test_relay).
@@ -165,10 +109,53 @@ Before a release, run every medium workflow and lifecycle suite natively on a fr
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------ |
 | large | `file_local`, `file_local_directory`, `file_local_snapshot`, `data.file_local`, `data.file_local_directory`, `data.file_local_snapshot` | covered | `test/e2e/relay/relay_test.go` |
 
-### `relay-server-info`
+## Features
 
-Record how to reach real infrastructure created in the same apply (an EC2 server's address and user) in a local file for other tools to read (test/test_relay).
+What each audience does with the product, from the Gherkin feature files. Every Rule is a use case; a use case is covered when a test of its tier runs its feature.
 
-| Tier  | Uses         | Status  | Tests                          |
-| ----- | ------------ | ------- | ------------------------------ |
-| large | `file_local` | covered | `test/e2e/relay/relay_test.go` |
+### Directories (`directories`)
+
+Terraform creates the directories my files live in, tells me what they hold, and cleans up only what it created.
+
+Audience: users. Scenarios: `features/users/directories.feature`.
+
+| Use case                                                                                    | Tier   | Uses                                                                                     | Scenarios | Status  | Tests                          |
+| ------------------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------- | --------- | ------- | ------------------------------ |
+| `directory-tree`: I create the directory tree my files live in, and remove it when I'm done | medium | `file_local_directory`, `file_local`                                                     | 4         | covered | `test/bdd/users/users_test.go` |
+| `directory-record`: I record what a directory contains                                      | medium | `file_local_directory`, `data.file_local_directory`, `file_local`, `file_local_snapshot` | 2         | covered | `test/bdd/users/users_test.go` |
+
+### Files in place (`files-in-place`)
+
+Terraform writes the files my servers and tools need, keeps them the way I configured them, and removes them when I'm done.
+
+Audience: users. Scenarios: `features/users/files-in-place.feature`.
+
+| Use case                                                                                                         | Tier   | Uses                            | Scenarios | Status  | Tests                          |
+| ---------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------- | --------- | ------- | ------------------------------ |
+| `config-file`: I ensure a config file exists on my server                                                        | medium | `file_local`, `data.file_local` | 8         | covered | `test/bdd/users/users_test.go` |
+| `relay-server-info`: I write details from my other infrastructure (an address, a user) to a file for other tools | medium | `file_local`                    | 2         | covered | `test/bdd/users/users_test.go` |
+| `import`: I bring files that already exist under Terraform management                                            | medium | `file_local`                    | 3         | covered | `test/bdd/users/users_test.go` |
+
+### Protected files (`protected-files`)
+
+A protected file can only be created, changed or removed by someone who holds its secret key. Its id is the HMAC of its contents under that key.
+
+Audience: users. Scenarios: `features/users/protected-files.feature`.
+
+| Use case                                                                                             | Tier   | Uses         | Scenarios | Status  | Tests                          |
+| ---------------------------------------------------------------------------------------------------- | ------ | ------------ | --------- | ------- | ------------------------------ |
+| `key-required`: I make sure nobody can change a sensitive file without the secret key                | medium | `file_local` | 8         | covered | `test/bdd/users/users_test.go` |
+| `keyless-unchanged`: People without the key can still plan and apply when they don't change the file | medium | `file_local` | 2         | covered | `test/bdd/users/users_test.go` |
+
+### Recover files from state (`state-recovery`)
+
+Terraform keeps a snapshot of a file in my state, so I can put the file back the way it was when I took the snapshot.
+
+Audience: users. Scenarios: `features/users/state-recovery.feature`.
+
+| Use case                                                                                                                                  | Tier   | Uses                                                            | Scenarios | Status  | Tests                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------- | --------- | ------- | ------------------------------ |
+| `restore-from-snapshot`: I store files in my state and if their contents change or they are missing I restore them from my state snapshot | medium | `file_local`, `file_local_snapshot`, `data.file_local_snapshot` | 3         | covered | `test/bdd/users/users_test.go` |
+| `refresh-on-demand`: I refresh my snapshot only when I decide to                                                                          | medium | `file_local_snapshot`, `data.file_local_snapshot`               | 2         | covered | `test/bdd/users/users_test.go` |
+| `compressed-snapshots`: I keep my snapshots small by compressing them                                                                     | medium | `file_local_snapshot`, `data.file_local_snapshot`               | 2         | covered | `test/bdd/users/users_test.go` |
+| `several-versions`: I keep several versions of the same file                                                                              | medium | `file_local_snapshot`, `data.file_local_snapshot`               | 1         | covered | `test/bdd/users/users_test.go` |

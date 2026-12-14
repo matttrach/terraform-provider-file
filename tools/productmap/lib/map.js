@@ -1,12 +1,15 @@
+import { checkFeatures, checkUnused, featureCoverage } from './features.js';
 import { KINDS } from './surface.js';
+import { TIERS } from './tiers.js';
 
 /**
  * The curated product map (`product-map/map.json`) names every entry point of the provider,
  * classifies how each attribute behaves when it changes, lists curated user workflows, and from
- * that derives the lifecycle permutations that must each have an annotated test.
+ * that derives the lifecycle permutations that must each have an annotated test. Use cases come
+ * from the Gherkin features the map includes (see features.js).
  */
 
-export const TIERS = Object.freeze(['small', 'medium', 'large']);
+export { TIERS };
 
 /** Permutations every entry of a kind needs, unless the map overrides them per kind. */
 export const DEFAULT_PERMUTATIONS = Object.freeze({
@@ -53,14 +56,15 @@ const CONFIGURABLE_FLAGS = Object.freeze(['required', 'optional', 'parameter', '
  * @property {number} [line]
  *
  * @typedef {object} CoverageRow
- * @property {string} kind - Kind key (`resources`, ...) or `workflows`
+ * @property {string} kind - Kind key (`resources`, ...), `workflows` or `usecases`
  * @property {string} subject
- * @property {string} permutation - Empty for workflows
+ * @property {string} permutation - Empty for workflows and use cases
  * @property {'covered' | 'known-defect' | 'missing' | 'exempt'} status - `covered` when at least
  *   one annotating test passes; `known-defect` when every annotating test documents a defect
  * @property {string[]} tests - Annotating files, sorted
- * @property {string[]} defects - `file:line` of each known-defect annotation, which a covered row
- *   can also have when some scenarios of the permutation pass and others document a defect
+ * @property {string[]} defects - `file:line` of each known-defect annotation (and, for use cases,
+ *   each known-issue scenario), which a covered row can also have when some scenarios of the
+ *   permutation pass and others document a defect
  * @property {string} [reason] - Exemption reason
  */
 
@@ -79,6 +83,9 @@ export function validateMapShape(map) {
   if (typeof map.surface !== 'string' || map.surface === '') {
     throw new Error('the product map must name its surface file in "surface"');
   }
+  if (map.features !== undefined && (!Array.isArray(map.features?.include) || map.features.include.length === 0)) {
+    throw new Error('the product map must list feature globs in features.include');
+  }
 }
 
 /**
@@ -91,11 +98,12 @@ export function isConfigurable(flags) {
 }
 
 /**
- * Evaluates the map against the provider surface and the test annotations.
- * @param {{ map: any, surface: any, annotations: import('./annotations.js').Annotation[] }} input
- * @returns {{ findings: Finding[], coverage: CoverageRow[] }}
+ * Evaluates the map against the provider surface, the feature files and the test annotations.
+ * Entry points no use case or workflow uses are reported only when the map includes features.
+ * @param {{ map: any, surface: any, annotations: import('./annotations.js').Annotation[], features?: import('./gherkin.js').FeatureDocument[] }} input
+ * @returns {{ findings: Finding[], coverage: CoverageRow[], features: import('./features.js').ProductFeature[] }}
  */
-export function evaluate({ map, surface, annotations }) {
+export function evaluate({ map, surface, annotations, features: docs = [] }) {
   const findings = [];
   const add = (code, subject, message, where = {}) => findings.push({ code, subject, message, ...where });
 
@@ -120,8 +128,12 @@ export function evaluate({ map, surface, annotations }) {
   for (const [id, workflow] of Object.entries(workflows)) {
     checkWorkflow(`workflow.${id}`, workflow, subjects, add);
   }
+  const features = checkFeatures(docs, subjects, add);
+  if (map.features !== undefined) {
+    checkUnused(features, workflows, subjects, add);
+  }
 
-  const hits = collectHits(annotations, subjects, workflows, add);
+  const hits = collectHits(annotations, subjects, workflows, new Set(features.map((f) => f.id)), add);
   const coverage = [];
   for (const [subject, entry] of subjects) {
     for (const permutation of entry.permutations) {
@@ -139,18 +151,22 @@ export function evaluate({ map, surface, annotations }) {
       add('workflow-tier', subject, `is declared ${workflow.tier} but is only exercised by other tiers`);
     }
   }
+  coverage.push(...featureCoverage(features, hits, add));
 
   for (const row of coverage) {
     if (row.status === 'missing') {
       add(
-        row.kind === 'workflows' ? 'uncovered-workflow' : 'uncovered',
+        UNCOVERED[row.kind] ?? 'uncovered',
         row.subject,
-        row.kind === 'workflows' ? 'has no annotated test' : `${row.permutation} has no annotated test`,
+        row.permutation ? `${row.permutation} has no annotated test` : 'has no annotated test',
       );
     }
   }
-  return { findings, coverage };
+  return { findings, coverage, features };
 }
+
+/** Finding codes for missing coverage rows, by row kind. */
+const UNCOVERED = Object.freeze({ workflows: 'uncovered-workflow', usecases: 'uncovered-usecase' });
 
 function checkEntry(kind, subject, entry, schemaAttributes, map, add) {
   if (typeof entry?.description !== 'string' || entry.description.trim() === '') {
@@ -227,10 +243,10 @@ function checkWorkflow(subject, workflow, subjects, add) {
 }
 
 /**
- * Indexes annotations by `"<subject> <permutation>"` (workflows use an empty permutation),
- * reporting malformed annotations and ones that name unknown subjects or permutations.
+ * Indexes annotations by `"<subject> <permutation>"` (workflows and features use an empty
+ * permutation), reporting malformed annotations and ones that name unknown subjects or permutations.
  */
-function collectHits(annotations, subjects, workflows, add) {
+function collectHits(annotations, subjects, workflows, featureIds, add) {
   const hits = new Map();
   const hit = (key, annotation) => {
     if (!hits.has(key)) {
@@ -249,6 +265,14 @@ function collectHits(annotations, subjects, workflows, add) {
         hit(`${annotation.subject} `, annotation);
       } else {
         add('unknown-subject', annotation.subject, 'is not a workflow in the product map', where);
+      }
+      continue;
+    }
+    if (annotation.subject.startsWith('feature.')) {
+      if (featureIds.has(annotation.subject.slice('feature.'.length))) {
+        hit(`${annotation.subject} `, annotation);
+      } else {
+        add('unknown-subject', annotation.subject, 'is not a feature in the included feature files', where);
       }
       continue;
     }

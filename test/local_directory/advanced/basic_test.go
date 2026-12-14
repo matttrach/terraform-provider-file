@@ -10,7 +10,6 @@ import (
 	util "github.com/rancher/terraform-provider-file/test"
 )
 
-// product-map: workflow.local-directory-advanced
 func TestLocalDirectoryAdvanced(t *testing.T) {
 	t.Parallel()
 

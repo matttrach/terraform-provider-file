@@ -83,9 +83,43 @@ or configuration errors (for example an unreadable map, invalid JSON or a missin
   `listResources`, `actions` and `functions`. Each entry needs a `description`, maps **every**
   attribute in the surface (nested attributes are written as `parent.child`) to a behaviour, and
   may exempt required permutations, giving a reason for each one.
-- `workflows` are the common user journeys, for example the `examples/use-cases` in this repository.
-  Each one needs a `description`, a `tier` (`small`, `medium` or `large`) and the mapped entry
-  points it `uses`. A workflow counts as covered only by a test at its declared tier.
+- `workflows` are curated user journeys that no feature file describes, for example a release
+  check on real infrastructure. Each one needs a `description`, a `tier` (`small`, `medium` or
+  `large`) and the mapped entry points it `uses`. A workflow counts as covered only by a test at
+  its declared tier.
+- `features.include` (optional) lists globs, relative to the root, of the Gherkin feature files
+  that describe what the product's audiences do with it. See [Features and use cases](#features-and-use-cases).
+  When it is set, every mapped entry point must be used by a use case or a workflow.
+
+## Features and use cases
+
+Features are written in Gherkin and run by a BDD runner (godog for the provider's
+`features/users`). Each Rule of a feature is one use case, and the tags carry the map's metadata:
+
+```gherkin
+@audience:users @feature:state-recovery
+Feature: Recover files from state
+
+  @usecase:restore-from-snapshot @tier:medium @uses:file_local,file_local_snapshot
+  Rule: I restore a file from my state snapshot when it changes or goes missing
+
+    @known-issue:KI-1
+    Scenario: A missing file is restored from the snapshot
+      ...
+```
+
+| Tag                                 | On                 | Meaning                                                                                                 |
+| ----------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------- |
+| `@feature:<id>`                     | Feature (required) | The feature's id, unique across the feature files                                                       |
+| `@audience:<who>`                   | Feature (required) | Who the feature serves: `users` for the provider, `contributors` for the tooling                        |
+| `@usecase:<id>`                     | Rule (required)    | The use case's id, unique across the feature files                                                      |
+| `@tier:<tier>`                      | Rule (required)    | The tier of the test that runs the use case: `small`, `medium` or `large`                               |
+| `@uses:<a>,<b>`                     | Rule               | The mapped entry points the use case relies on. Required, and checked against the map, for `users` only |
+| `@known-issue`, `@known-issue:<id>` | Scenario or Rule   | The scenario documents a defect; the runner skips it unless asked to run known defects                  |
+
+A scenario outside a Rule belongs to no use case and is a finding. A use case is covered when a
+test at its tier carries a `feature.<id>` annotation for its feature, which says that test runs
+the feature. The matrix lists every feature with a table of its use cases.
 
 ### Attribute behaviours
 
@@ -121,12 +155,14 @@ that exercises it:
 // product-map: file_local create targeted-apply replan
 // product-map: data.file_local read
 // product-map: file_local_snapshot update:update_trigger known-defect
-// product-map: workflow.local-basic
+// product-map: workflow.linux-release
+// product-map: feature.state-recovery
 ```
 
 - The subject is the entry point's address: `<name>` for resources, `data.<name>`,
-  `ephemeral.<name>`, `list.<name>`, `action.<name>`, `function.<name>`, or `workflow.<id>`.
-- List one or more permutations after the subject. Workflow annotations take none.
+  `ephemeral.<name>`, `list.<name>`, `action.<name>`, `function.<name>`, `workflow.<id>`, or
+  `feature.<id>` on the test that runs a feature's scenarios.
+- List one or more permutations after the subject. Workflow and feature annotations take none.
 - `known-defect` (anywhere after the subject) marks a test that documents a defect instead of
   passing. Such a test should skip loudly and say why.
 - `#` comments work too, for HCL or shell test files.
@@ -143,8 +179,9 @@ that exercises it:
 | `MISSING`               | No annotated test. This is a finding                                     |
 | `exempt`                | The map exempts the permutation, giving a reason                         |
 
-The `check` summary lists every known defect with its `file:line`, so they stay visible until
-someone fixes them.
+A use case is `KNOWN DEFECT` when every one of its scenarios is tagged `@known-issue`, and
+`covered, KNOWN DEFECT` when only some are. The `check` summary lists every known defect with its
+`file:line` (the scenario's line for use cases), so they stay visible until someone fixes them.
 
 ## Findings
 
@@ -158,12 +195,20 @@ someone fixes them.
 | `invalid-behaviour`    | An attribute behaviour is unknown for its kind, or disagrees with whether the schema lets the attribute be configured |
 | `stale-exemption`      | An exemption names a permutation the entry doesn't require                                                            |
 | `invalid-workflow`     | A workflow has no description, an unknown tier, or `uses` that are missing or unmapped                                |
-| `malformed-annotation` | An annotation names no subject, no permutation, or gives permutations to a workflow                                   |
-| `unknown-subject`      | An annotation names an entry point or workflow that isn't in the map                                                  |
+| `malformed-annotation` | An annotation names no subject, no permutation, or gives permutations to a workflow or feature                        |
+| `unknown-subject`      | An annotation names an entry point, workflow or feature that isn't in the map or the feature files                    |
 | `unknown-permutation`  | An annotation names a permutation its subject doesn't require                                                         |
 | `uncovered`            | A required permutation has no annotated test                                                                          |
 | `uncovered-workflow`   | A workflow has no annotated test                                                                                      |
 | `workflow-tier`        | A workflow is only exercised by tests at a tier other than the one it declares                                        |
+| `invalid-gherkin`      | A feature file has a structure the parser can't read, such as a step outside a scenario or an unclosed doc string     |
+| `invalid-feature`      | A feature has no single `@feature` or `@audience` tag, or its id is already used                                      |
+| `invalid-usecase`      | A Rule has no single `@usecase` or valid `@tier` tag, unmapped or missing `@uses`, no scenarios, or a used id         |
+| `orphan-scenario`      | A scenario is outside any Rule, so it belongs to no use case                                                          |
+| `empty-scenario`       | A scenario has no steps (counting backgrounds), or an outline has no examples                                         |
+| `uncovered-usecase`    | No test carries a `feature.<id>` annotation for the use case's feature                                                |
+| `usecase-tier`         | A use case's feature is only run by tests at a tier other than the one the use case declares                          |
+| `unused-entry`         | With features included, an entry point is used by no `users` use case and no workflow                                 |
 
 ## Reusing it in another provider
 

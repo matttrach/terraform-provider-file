@@ -3,6 +3,7 @@
   "surface": "surface.json",
   "matrix": "MATRIX.md",
   "tests": { "include": ["test/**/*_test.go"], "exclude": ["test/data/**"] },
+  "features": { "include": ["features/**/*.feature"] },
   "resources": {
     "file_local": {
       "description": "Writes a file to the local filesystem and keeps its contents, location and mode in step with the configuration. A protected file must carry an id that matches the HMAC of its contents.",
@@ -74,41 +75,6 @@
     }
   },
   "workflows": {
-    "local-basic": {
-      "description": "Write a file with only the required arguments and read it back (examples/use-cases/local_basic).",
-      "tier": "medium",
-      "uses": ["file_local", "data.file_local"]
-    },
-    "local-protected": {
-      "description": "Manage a protected file whose id is the HMAC of its contents, with the key in configuration or in TF_FILE_HMAC_SECRET_KEY, and read it back (examples/use-cases/local_protected).",
-      "tier": "medium",
-      "uses": ["file_local", "data.file_local"]
-    },
-    "local-directory-basic": {
-      "description": "Create a directory tree and list it (examples/use-cases/local_directory_basic).",
-      "tier": "medium",
-      "uses": ["file_local_directory", "data.file_local_directory"]
-    },
-    "local-directory-advanced": {
-      "description": "Create a directory, fill it with files, record its listing in a file and snapshot that record (examples/use-cases/local_directory_advanced).",
-      "tier": "medium",
-      "uses": ["file_local_directory", "file_local", "data.file_local_directory", "file_local_snapshot"]
-    },
-    "local-snapshot-basic": {
-      "description": "Snapshot a file that changes on every apply and refresh the snapshot only on demand (examples/use-cases/local_snapshot_basic).",
-      "tier": "medium",
-      "uses": ["file_local", "file_local_snapshot"]
-    },
-    "local-snapshot-compressed": {
-      "description": "Keep a compressed snapshot and decompress it through the data source (examples/use-cases/local_snapshot_compressed).",
-      "tier": "medium",
-      "uses": ["file_local", "file_local_snapshot", "data.file_local_snapshot"]
-    },
-    "local-snapshot-multiple": {
-      "description": "Keep several snapshots of the same file side by side (examples/use-cases/local_snapshot_multiple).",
-      "tier": "medium",
-      "uses": ["file_local", "file_local_snapshot"]
-    },
     "linux-release": {
       "description": "Before a release, run every medium workflow and lifecycle suite natively on a fresh SLES 15 server in AWS, with the oldest supported terraform (1.5.7) and a provider compiled on that server, the way a user's Linux terraform runner would (test/test_relay).",
       "tier": "large",
@@ -120,11 +86,6 @@
         "data.file_local_directory",
         "data.file_local_snapshot"
       ]
-    },
-    "relay-server-info": {
-      "description": "Record how to reach real infrastructure created in the same apply (an EC2 server's address and user) in a local file for other tools to read (test/test_relay).",
-      "tier": "large",
-      "uses": ["file_local"]
     }
   }
 }

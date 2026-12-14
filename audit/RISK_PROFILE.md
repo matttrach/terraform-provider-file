@@ -34,19 +34,23 @@ numbers overlap: one configuration can use several entry points.
 
 ## User stories
 
-These are the product map workflows (`product-map/map.json`), with their importance to the product.
+These are the product map use cases (Gherkin rules in `features/users/`, plus the large
+`linux-release` workflow in `product-map/map.json`), with their importance to the product.
 
-| User story                | Importance | What the user does                                                                   |
-| ------------------------- | ---------- | ------------------------------------------------------------------------------------ |
-| local-basic               | HIGH       | Creates, updates and destroys a plain file.                                          |
-| local-protected           | HIGH       | Manages a protected file; the HMAC key comes from config or TF_FILE_HMAC_SECRET_KEY. |
-| local-directory-basic     | MED        | Manages a directory and its files.                                                   |
-| local-directory-advanced  | MED        | Directory with nested files, permissions or recreation.                              |
-| local-snapshot-basic      | MED        | Snapshots a file so its contents survive changes.                                    |
-| local-snapshot-compressed | LOW        | Same, with compression.                                                              |
-| local-snapshot-multiple   | LOW        | Several snapshots in one configuration.                                              |
-| relay-server-info         | HIGH       | Writes server details (address, user) from other infrastructure to a local file.     |
-| linux-release             | HIGH       | Uses the released Linux binary from the Terraform registry.                          |
+| User story            | Importance | What the user does                                                                   |
+| --------------------- | ---------- | ------------------------------------------------------------------------------------ |
+| config-file           | HIGH       | Ensures a config file exists on a server with the given contents and permissions.    |
+| relay-server-info     | HIGH       | Writes server details (address, user) from other infrastructure to a local file.     |
+| import                | LOW        | Adopts an existing file into state by id or path.                                    |
+| restore-from-snapshot | MED        | Stores file contents in state and restores the file when it changes or goes missing. |
+| refresh-on-demand     | MED        | Takes a new snapshot only when a trigger changes.                                    |
+| compressed-snapshots  | LOW        | Same as restore-from-snapshot, stored compressed.                                    |
+| several-versions      | LOW        | Keeps several snapshots of one file in one configuration.                            |
+| key-required          | HIGH       | Changes a protected file; the HMAC key comes from config or TF_FILE_HMAC_SECRET_KEY. |
+| keyless-unchanged     | HIGH       | Plans and applies without the key while the protected file does not change.          |
+| directory-tree        | MED        | Manages a directory and its nested files.                                            |
+| directory-record      | MED        | Records a directory's files and permissions.                                         |
+| linux-release         | HIGH       | Uses the released Linux binary from the Terraform registry.                          |
 
 ## Important users
 

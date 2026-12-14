@@ -35,7 +35,6 @@ var bundleExcludes = []string{
 var bundleSources = []string{"main.go", "go.mod", "go.sum", "internal", "test", "examples"}
 
 // product-map: workflow.linux-release
-// product-map: workflow.relay-server-info
 func TestRelay(t *testing.T) {
 	// Credentials alone are not consent: developers often have an AWS profile in their
 	// environment, so deploying also needs the explicit opt-in that `make testlarge` sets.

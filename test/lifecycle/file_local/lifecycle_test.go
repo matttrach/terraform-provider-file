@@ -265,7 +265,6 @@ func requirePlanRejected(t *testing.T, w *lifecycle.Workspace, want string) {
 // comes from the environment fails plan and apply when it is created, changed
 // or destroyed unless the environment holds the key that verifies its id, and
 // that plans leaving it unchanged don't need the key.
-// product-map: workflow.local-protected
 func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 	t.Parallel()
 	ws := lifecycle.New(t)

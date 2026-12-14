@@ -47,6 +47,8 @@ describe('parseAnnotation', () => {
     assert.equal(parseAnnotation('known-defect').error, 'names no subject');
     assert.equal(parseAnnotation('file_local').error, 'names no permutation');
     assert.equal(parseAnnotation('workflow.basic create').error, 'a workflow annotation takes no permutations');
+    assert.equal(parseAnnotation('feature.make create').error, 'a feature annotation takes no permutations');
+    assert.equal(parseAnnotation('feature.make known-defect').error, undefined);
   });
 });
 

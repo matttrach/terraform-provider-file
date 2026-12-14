@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { parseFeature } from '../lib/gherkin.js';
 import { DEFAULT_PERMUTATIONS, TIERS, evaluate, isConfigurable, validateMapShape } from '../lib/map.js';
 import { SURFACE, fullMap } from './fixtures.js';
 
@@ -240,5 +241,73 @@ describe('evaluate', () => {
       { code: 'stale-exemption', subject: 'demo_empty', message: 'exempts "import", which it does not require' },
       { code: 'uncovered', subject: 'function.parse', message: 'call has no annotated test' },
     ]);
+  });
+});
+
+describe('evaluate with features', () => {
+  const FEATURE = parseFeature(
+    [
+      '@audience:users @feature:make',
+      'Feature: Making',
+      '  @usecase:make-one @tier:medium @uses:demo_thing,data.demo_thing',
+      '  Rule: I make one thing',
+      '    Scenario: It is made',
+      '      Then it exists',
+      '',
+    ].join('\n'),
+    'features/make.feature',
+  );
+
+  function featureMap() {
+    return { ...fullMap(), features: { include: ['features/**/*.feature'] } };
+  }
+
+  test('covers use cases whose feature a test runs', () => {
+    const annotations = [...fullCoverage(), ann('feature.make')];
+    const { findings, coverage, features } = evaluate({
+      map: featureMap(),
+      surface: SURFACE,
+      annotations,
+      features: [FEATURE],
+    });
+    assert.deepEqual(codes(findings), [
+      'unused-entry demo_empty',
+      'unused-entry function.noop',
+      'unused-entry function.parse',
+    ]);
+    assert.deepEqual(coverage.at(-1), {
+      kind: 'usecases',
+      subject: 'usecase.make-one',
+      permutation: '',
+      status: 'covered',
+      tests: ['test/a_test.go'],
+      defects: [],
+    });
+    assert.deepEqual(
+      features.map((f) => f.id),
+      ['make'],
+    );
+  });
+
+  test('reports use cases no test runs and unknown feature annotations', () => {
+    const annotations = [...fullCoverage(), ann('feature.ghost', [], { line: 4 })];
+    const { findings } = evaluate({ map: fullMap(), surface: SURFACE, annotations, features: [FEATURE] });
+    assert.deepEqual(findings, [
+      {
+        code: 'unknown-subject',
+        subject: 'feature.ghost',
+        message: 'is not a feature in the included feature files',
+        file: 'test/a_test.go',
+        line: 4,
+      },
+      { code: 'uncovered-usecase', subject: 'usecase.make-one', message: 'has no annotated test' },
+    ]);
+  });
+
+  test('requires feature globs when the map includes features', () => {
+    validateMapShape(featureMap());
+    for (const features of [null, {}, { include: [] }, { include: 'x' }]) {
+      assert.throws(() => validateMapShape({ ...fullMap(), features }), /features\.include/);
+    }
   });
 });

@@ -8,7 +8,8 @@ import path from 'node:path';
  *
  * (or `# product-map: ...` in HCL and shell) declares that the code that follows exercises the
  * listed permutations of a subject. Subjects use terraform addresses: `file_local`,
- * `data.file_local`, plus `workflow.<id>` for curated workflows, which take no permutations.
+ * `data.file_local`, plus `workflow.<id>` for curated workflows and `feature.<id>` for the test that
+ * runs a Gherkin feature (features/**), which take no permutations.
  * `known-defect` records that the test currently documents a defect rather than passing.
  */
 
@@ -39,9 +40,9 @@ export function parseAnnotation(text) {
   const parsed = { subject, permutations, knownDefect };
   if (!subject) {
     parsed.error = 'names no subject';
-  } else if (subject.startsWith('workflow.')) {
+  } else if (subject.startsWith('workflow.') || subject.startsWith('feature.')) {
     if (permutations.length > 0) {
-      parsed.error = 'a workflow annotation takes no permutations';
+      parsed.error = `a ${subject.slice(0, subject.indexOf('.'))} annotation takes no permutations`;
     }
   } else if (permutations.length === 0) {
     parsed.error = 'names no permutation';

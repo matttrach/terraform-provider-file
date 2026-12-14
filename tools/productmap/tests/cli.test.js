@@ -217,6 +217,31 @@ describe('cli matrix and check', () => {
     assert.match(stale.stdout, /is stale/);
   });
 
+  test('evaluates the feature files the map includes', async () => {
+    const map = { ...fullMap(), features: { include: ['features/**/*.feature'] } };
+    const feature = [
+      '@audience:users @feature:demo',
+      'Feature: Demo',
+      '  @usecase:use-all @tier:medium @uses:demo_thing,demo_empty,data.demo_thing,function.noop,function.parse',
+      '  Rule: I use everything',
+      '    Scenario: Everything is used',
+      '      Given everything',
+      '',
+    ].join('\n');
+    const runner = '//go:build medium\n\npackage bdd\n\n// product-map: feature.demo\nfunc TestDemoFeatures() {}\n';
+    const dir = repo({ map, extra: { 'features/demo.feature': feature, 'test/bdd_test.go': runner } });
+    await run(['matrix', '--root', dir]);
+    assert.match(read(dir, 'product-map/MATRIX.md'), /## Features[\s\S]*`use-all`: I use everything/);
+    const result = await run(['check', '--root', dir]);
+    assert.equal(result.code, 0, result.stdout);
+
+    fs.writeFileSync(path.join(dir, 'test/bdd_test.go'), 'package bdd\n');
+    await run(['matrix', '--root', dir]);
+    const uncovered = await run(['check', '--root', dir]);
+    assert.equal(uncovered.code, 1);
+    assert.match(uncovered.stdout, /^uncovered-usecase {2}usecase\.use-all: has no annotated test$/m);
+  });
+
   test('exits 2 when the surface cannot be read', async () => {
     const dir = repo({ surface: null });
     for (const command of ['matrix', 'check']) {

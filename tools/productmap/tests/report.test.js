@@ -111,3 +111,57 @@ describe('renderMatrix', () => {
     assert.ok(text.endsWith('| exempt       | 0     |\n'));
   });
 });
+
+describe('renderMatrix features', () => {
+  test('renders a use-case table per feature', () => {
+    const usecase = (id, name, scenarios) => ({ id, name, tier: 'medium', uses: ['thing'], scenarios });
+    const features = [
+      {
+        id: 'make',
+        name: 'Making',
+        description: 'I make things.',
+        audience: 'users',
+        file: 'features/make.feature',
+        usecases: [usecase('one', 'I make one | thing', [{}]), usecase('two', 'I make two', [{}, {}])],
+      },
+      { id: 'bare', name: 'Bare', description: '', audience: 'users', file: 'features/bare.feature', usecases: [] },
+    ];
+    const coverage = [
+      { ...row('usecase.one', '', 'covered', { tests: ['test/bdd_test.go'] }), kind: 'usecases' },
+      { ...row('usecase.two', '', 'known-defect', { defects: ['features/make.feature:9'] }), kind: 'usecases' },
+    ];
+    const text = renderMatrix({
+      map: {},
+      surface: { provider: 'p' },
+      coverage,
+      features,
+      mapPath: 'm.json',
+      readmeLink: 'r.md',
+    });
+    const section = text.slice(text.indexOf('## Features'));
+    assert.equal(
+      section,
+      [
+        '## Features',
+        '',
+        'What each audience does with the product, from the Gherkin feature files. Every Rule is a use case; a use case is covered when a test of its tier runs its feature.',
+        '',
+        '### Making (`make`)',
+        '',
+        'I make things.',
+        '',
+        'Audience: users. Scenarios: `features/make.feature`.',
+        '',
+        '| Use case                   | Tier   | Uses    | Scenarios | Status       | Tests              |',
+        '| -------------------------- | ------ | ------- | --------- | ------------ | ------------------ |',
+        '| `one`: I make one \\| thing | medium | `thing` | 1         | covered      | `test/bdd_test.go` |',
+        '| `two`: I make two          | medium | `thing` | 2         | KNOWN DEFECT |                    |',
+        '',
+        '### Bare (`bare`)',
+        '',
+        'Audience: users. Scenarios: `features/bare.feature`.',
+        '',
+      ].join('\n'),
+    );
+  });
+});

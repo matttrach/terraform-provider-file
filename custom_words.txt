@@ -187,3 +187,5 @@ testmedium
 dedup
 kubeconfigs
 pytest
+usecase
+topsecret

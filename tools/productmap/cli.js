@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { listTestFiles, scanAnnotations } from './lib/annotations.js';
+import { scanFeatures } from './lib/gherkin.js';
 import { evaluate, validateMapShape } from './lib/map.js';
 import { formatFindings, formatSummary, renderMatrix } from './lib/report.js';
 import { buildSurface, diffSurfaces, serializeSurface } from './lib/surface.js';
@@ -12,9 +13,10 @@ import { readProviderSchema } from './lib/terraform.js';
 export const USAGE = `Usage: node tools/productmap/cli.js <command> [options]
 
 Keeps a terraform provider's product map honest: every entry point in the provider schema must be
-mapped, every lifecycle permutation the map derives must have an annotated test, and the committed
-surface and coverage matrix must be current. Exits 0 on pass, 1 on findings or stale files, and 2 on
-usage or configuration errors.
+mapped, every lifecycle permutation the map derives must have an annotated test, every use case in
+the included feature files must be run by a test of its tier, and the committed surface and
+coverage matrix must be current. Exits 0 on pass, 1 on findings or stale files, and 2 on usage or
+configuration errors.
 
 Commands:
   surface             Regenerate the surface file from the provider schema
@@ -83,11 +85,14 @@ export async function main(argv, io, deps = {}) {
     }
     const surface = readJson(ctx.surfacePath, 'surface');
     const files = listTestFiles(ctx.root, ctx.map.tests);
-    const { findings, coverage } = evaluate({ map: ctx.map, surface, annotations: scanAnnotations(ctx.root, files) });
+    const features = ctx.map.features ? scanFeatures(ctx.root, listTestFiles(ctx.root, ctx.map.features)) : [];
+    const evaluation = evaluate({ map: ctx.map, surface, annotations: scanAnnotations(ctx.root, files), features });
+    const { findings, coverage } = evaluation;
     const matrix = renderMatrix({
       map: ctx.map,
       surface,
       coverage,
+      features: evaluation.features,
       mapPath: ctx.mapRel,
       readmeLink: toPosix(
         path.relative(path.dirname(ctx.matrixPath), path.join(ctx.root, 'tools/productmap/README.md')),

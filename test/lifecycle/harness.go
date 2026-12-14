@@ -19,8 +19,19 @@ import (
 	"testing"
 
 	"github.com/gruntwork-io/terratest/modules/terraform"
+	terratesting "github.com/gruntwork-io/terratest/modules/testing"
 	util "github.com/rancher/terraform-provider-file/test"
 )
+
+// TB is the part of testing.TB that a Workspace reports to. *testing.T
+// implements it; the BDD suites (test/bdd) adapt godog's per-scenario
+// TestingT to it, so the same harness drives both.
+type TB interface {
+	terratesting.TestingT
+	Helper()
+	Logf(format string, args ...any)
+	Cleanup(fn func())
+}
 
 // Plan exit codes from `terraform plan -detailed-exitcode`.
 const (
@@ -49,7 +60,7 @@ const terraformBlock = `terraform {
 
 // Workspace is an isolated terraform working directory.
 type Workspace struct {
-	t *testing.T
+	t TB
 	// Dir is the absolute directory that test configurations manage files in.
 	// Configurations reference it as local.dir.
 	Dir string
@@ -62,7 +73,7 @@ type Workspace struct {
 
 // New creates a workspace under <repo>/test/data and removes it, after a
 // best-effort destroy, when the test finishes.
-func New(t *testing.T) *Workspace {
+func New(t TB) *Workspace {
 	t.Helper()
 	repoRoot, err := util.GetRepoRoot(t)
 	if err != nil {
@@ -317,7 +328,7 @@ func Action(plan *terraform.PlanStruct, address string) string {
 }
 
 // RequireAction fails the test unless the plan holds the wanted action for address.
-func RequireAction(t *testing.T, plan *terraform.PlanStruct, address, want string) {
+func RequireAction(t TB, plan *terraform.PlanStruct, address, want string) {
 	t.Helper()
 	if got := Action(plan, address); got != want {
 		t.Fatalf("planned action for %s = %s, want %s", address, got, want)
@@ -423,11 +434,17 @@ func (w *Workspace) Remove(rel string) {
 }
 
 // Steps runs named steps in order as subtests and stops at the first failure,
-// since every lifecycle step depends on the state the previous one left.
+// since every lifecycle step depends on the state the previous one left. It
+// needs a workspace created with a *testing.T, which can run subtests.
 func (w *Workspace) Steps(steps ...Step) {
 	w.t.Helper()
+	parent, ok := w.t.(*testing.T)
+	if !ok {
+		w.t.Fatalf("Steps needs a workspace created with a *testing.T, got %T", w.t)
+		return
+	}
 	for _, step := range steps {
-		ok := w.t.Run(step.Name, func(t *testing.T) {
+		ok := parent.Run(step.Name, func(t *testing.T) {
 			if step.KnownDefect != "" {
 				skipKnownDefect(t, step.KnownDefect)
 			}
