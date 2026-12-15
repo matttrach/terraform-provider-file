@@ -136,6 +136,17 @@ run_platform_features() {
   make test-features-gemini
 }
 
+# The .dev environment's ShellSpec specs and product map check. ShellSpec comes from the Nix shell
+# (.dev/flake.nix), so nothing is installed here (architecture/adr/0009-self-contained-platform-directories.md).
+run_dev_env_specs() {
+  if [[ ! -f ".dev/.shellspec" ]]; then
+    echo "No .dev specs found."
+    return 0
+  fi
+  echo "==> Running .dev environment specs..."
+  make test-dev
+}
+
 run_rule_checks() {
   ensure_node_dependencies
   # Run every check even when one fails, so the verification summary covers all of them.
@@ -171,6 +182,7 @@ run_all_tests() {
   run_workflow_script_tests
   run_agent_script_tests
   run_platform_features
+  run_dev_env_specs
 }
 
 show_help() {
@@ -187,6 +199,7 @@ Modes:
   acc-relay         Run AWS Test Relay acceptance tests
   workflow-scripts  Run workflow script unit tests
   agent-scripts     Run agent script unit tests, then the .gemini platform's cucumber-js specs
+  dev-env           Run the .dev environment's ShellSpec specs and product map check
   rulecheck         Run static rule checks (tools/rulecheck) against the baseline, then both product map checks
   all               Run all compile, unit, and script tests
 
@@ -231,6 +244,9 @@ main() {
     agent-scripts)
       run_agent_script_tests
       run_platform_features
+      ;;
+    dev-env)
+      run_dev_env_specs
       ;;
     rulecheck)
       run_rule_checks

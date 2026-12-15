@@ -95,7 +95,7 @@ test-scripts:
 test-python:
 	cd $(REVIEW_DIR) && uv run pytest -q
 
-test-all: test test-scripts test-python
+test-all: test test-scripts test-python test-dev
 
 # Records whether the tracked agy models (Gemini 4 Neon) answer and prints their history
 # (.gemini/tools/review/README.md#model-reliability). ARGS adds flags.
@@ -137,6 +137,13 @@ productmap-gemini:
 productmap-gemini-check:
 	cd .gemini && npm run --silent productmap:check
 
+# The .dev environment's own use cases (.dev/README.md#specs-and-product-map): its ShellSpec specs,
+# including the product map check. They run from .dev so the directory stays self-contained
+# (architecture/adr/0009-self-contained-platform-directories.md). DEV_KNOWN_ISSUES=1 runs the
+# known-issue examples, which fail until the issues are fixed.
+test-dev:
+	cd .dev && shellspec
+
 # Contextless review (tools/review/README.md): a fresh agent ($$REVIEW_AGENT_CMD, e.g. "gemini -p")
 # follows the repository review prompt and audit/REVIEW_RUBRIC.md with no plan or author context.
 # Gates on its verdict.
@@ -177,4 +184,4 @@ local-review:
 local-review-fix:
 	uv run --project $(REVIEW_DIR) review --fix $(if $(BASE),--branch $(BASE)) $(ARGS)
 
-.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check test-features-gemini productmap-gemini productmap-gemini-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix model-reliability
+.PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check test-features-gemini productmap-gemini productmap-gemini-check test-dev review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix model-reliability
