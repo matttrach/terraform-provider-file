@@ -1,10 +1,10 @@
-# Proposed: one job per language in platform directories
+# 0010. One job per language in platform directories
 
-- Status: Proposed (needs approval before any work starts). The tool moves are done; the per-tool
-  product maps, features and sized tests are planned for the next PR.
+- Status: Accepted (2026-12-15). The tool moves are done; the per-tool product maps, features and
+  sized tests are planned for the next PR.
 - Date: 2026-12-14
-- Builds on: [0009](../0009-self-contained-platform-directories.md) ("Larger rewrites get their own
-  ADR"), [0008](../0008-bounded-local-review.md)
+- Builds on: [0009](0009-self-contained-platform-directories.md) ("Larger rewrites get their own
+  ADR"), [0008](0008-bounded-local-review.md)
 - Replaces: the earlier draft "one language per platform directory", which proposed moving the
   local review to Node and rewriting `exercise-cron.sh` in Node
 - Layout: `.gemini/orchestrator/` moved to `.gemini/tools/orchestrator/`, and the local review
@@ -54,7 +54,7 @@ The earlier draft proposed collapsing this to Node only. Two facts rule that out
 So the problem is not that there are three languages, but that nothing says which job each one
 has, so any of them can spread.
 
-## Proposal
+## Decision
 
 Each language in `.gemini/` has one stated job, and one test runner per kind of test:
 
