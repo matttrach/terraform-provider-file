@@ -5,7 +5,7 @@ description: Run the bounded local review orchestrator (make local-review) to fi
 
 # Local review
 
-The local review is `.gemini/tools/antigravity_orchestrator`. It always stops: the wall clock limit
+The local review is `.gemini/tools/review`. It always stops: the wall clock limit
 is 45 minutes by default, with 15 rounds and 10M tokens as backstops. Never run a review prompt in a
 loop until it comes back clean; run this tool once and act on its report.
 
@@ -24,7 +24,7 @@ From the repository root:
 | Check scope and wiring without model calls | `make local-review ARGS="--dry-run"`        |
 | Shorter time box                           | `make local-review ARGS="--minutes 15"`     |
 
-The run prints the path of `report.md` (under `.gemini/tmp/antigravity_orchestrator/`). Read it;
+The run prints the path of `report.md` (under `.gemini/tmp/review/`). Read it;
 `report.json` has the same data for scripts.
 
 ## Exit codes

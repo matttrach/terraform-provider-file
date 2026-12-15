@@ -8,14 +8,14 @@ import { PLATFORM_DIR } from '../support/world.js';
 
 // Drives the Python local review orchestrator through uv, the way contributors run it.
 
-const ORCHESTRATOR = path.join(PLATFORM_DIR, 'tools/antigravity_orchestrator');
+const ORCHESTRATOR = path.join(PLATFORM_DIR, 'tools/review');
 
 function orchestrator(world, script, args) {
   return world.run('uv', ['run', '--quiet', '--project', ORCHESTRATOR, script, ...args]);
 }
 
 When('I run the local review dry run on the directory {string}', function (dir) {
-  orchestrator(this, 'antigravity-orchestrator', ['--dry-run', '--no-gate', '--dir', dir, '--repo', this.repo]);
+  orchestrator(this, 'review', ['--dry-run', '--no-gate', '--dir', dir, '--repo', this.repo]);
 });
 
 Then('the repository has a review report under {string}', function (rel) {

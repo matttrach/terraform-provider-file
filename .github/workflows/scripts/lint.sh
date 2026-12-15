@@ -53,7 +53,7 @@ run_eslint() {
     fi
   fi
 
-  local lint_dirs=(".github/workflows/scripts/" ".gemini/orchestrator/" ".gemini/tools/productmap/" ".gemini/features/" ".gemini/hooks/")
+  local lint_dirs=(".github/workflows/scripts/" ".gemini/tools/orchestrator/" ".gemini/tools/productmap/" ".gemini/features/" ".gemini/hooks/")
   local dir
   for dir in "${lint_dirs[@]}"; do
     if [[ -d "${dir}" ]]; then

@@ -1,0 +1,167 @@
+"""Review scope collection."""
+
+from pathlib import Path
+
+import pytest
+from conftest import commit_all, run_git
+
+from review.proc import CommandResult, GitError
+from review.scope import (
+    MAX_WHOLE_FILE_BYTES,
+    FileChange,
+    ScopeKind,
+    collect_scope,
+    is_reviewable,
+    matches,
+    split_diff,
+    worktree_reader,
+)
+
+DIFF = """diff --git a/a.go b/a.go
+index 1..2 100644
+--- a/a.go
++++ b/a.go
+@@ -1,2 +1,3 @@
+ package a
++// new
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/new.txt b/new.txt
+new file mode 100644
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++hi
+diff --git a/img.png b/img.png
+Binary files a/img.png and b/img.png differ
+"""
+
+
+def test_split_diff() -> None:
+    changes = split_diff(DIFF)
+    assert [(c.path, c.deleted) for c in changes] == [
+        ("a.go", False),
+        ("gone.txt", True),
+        ("new.txt", False),
+    ]
+    assert changes[0].diff.startswith("diff --git a/a.go")
+    assert "+// new" in changes[0].diff
+    assert "gone.txt" not in changes[0].diff
+    assert split_diff("") == []
+
+
+@pytest.mark.parametrize(
+    ("path", "pattern", "expected"),
+    [
+        ("go.sum", "*.sum", True),
+        ("test/go.sum", "*.sum", True),
+        ("docs/a/b.md", "docs/**", True),
+        ("internal/x/y.go", "internal/**/*.go", True),
+        ("internal/y.go", "internal/**/*.go", True),
+        ("main.go", "internal/**/*.go", False),
+        ("a/b.sh", "*.sh", True),
+        ("a/b.txt", "a/*.sh", False),
+    ],
+)
+def test_matches(path: str, pattern: str, expected: bool) -> None:
+    assert matches(path, pattern) is expected
+
+
+def test_is_reviewable() -> None:
+    exclude, context, skip = [".gemini/.env"], [".gemini/"], ["*.lock"]
+    assert is_reviewable("main.go", exclude, context, skip)
+    assert not is_reviewable(".gemini/.env", exclude, context, skip)
+    assert not is_reviewable(".gemini/tools/x.py", exclude, context, skip)
+    assert not is_reviewable("uv.lock", exclude, context, skip)
+
+
+def test_worktree_reader(git_repo: Path) -> None:
+    read = worktree_reader(git_repo)
+    assert read("README.md") == "readme\n"
+    assert read("missing") is None
+    (git_repo / "big.txt").write_text("x" * (MAX_WHOLE_FILE_BYTES + 1))
+    assert read("big.txt") is None
+    (git_repo / "bin").write_bytes(b"\xff\xfe\x00")
+    assert read("bin") is None
+
+
+def _branch_repo(git_repo: Path) -> Path:
+    run_git(git_repo, "branch", "base")
+    (git_repo / "README.md").write_text("readme\nmore\n")
+    (git_repo / "uv.lock").write_text("lock\n")
+    commit_all(git_repo, "change")
+    (git_repo / "untracked.go").write_text("package x\n")
+    return git_repo
+
+
+def test_collect_branch_scope(git_repo: Path) -> None:
+    repo = _branch_repo(git_repo)
+    scope = collect_scope(repo, ScopeKind.BRANCH, base="base", skip=["*.lock"])
+    assert scope.label == "changes since base"
+    assert [c.path for c in scope.changes] == ["README.md", "untracked.go"]
+    assert scope.changes[1].whole_file
+    assert scope.skipped == ["uv.lock"]
+    assert scope.read("README.md") == "readme\nmore\n"
+
+
+def test_collect_staged_scope_reads_the_index(git_repo: Path) -> None:
+    (git_repo / "README.md").write_text("staged\n")
+    run_git(git_repo, "add", "README.md")
+    (git_repo / "README.md").write_text("unstaged\n")
+    scope = collect_scope(git_repo, ScopeKind.STAGED)
+    assert [c.path for c in scope.changes] == ["README.md"]
+    assert scope.read("README.md") == "staged\n"
+    assert scope.read("missing.txt") is None
+
+
+def test_index_reader_skips_large_files(git_repo: Path) -> None:
+    (git_repo / "big.txt").write_text("x" * (MAX_WHOLE_FILE_BYTES + 1))
+    run_git(git_repo, "add", "big.txt")
+    scope = collect_scope(git_repo, ScopeKind.STAGED)
+    assert scope.read("big.txt") is None
+
+
+def test_collect_uncommitted_scope(git_repo: Path) -> None:
+    (git_repo / "README.md").write_text("changed\n")
+    (git_repo / "new.txt").write_text("new\n")
+    scope = collect_scope(git_repo, ScopeKind.UNCOMMITTED)
+    assert scope.label == "uncommitted changes"
+    assert [(c.path, c.whole_file) for c in scope.changes] == [
+        ("README.md", False),
+        ("new.txt", True),
+    ]
+
+
+def test_collect_directory_scope(git_repo: Path) -> None:
+    (git_repo / "pkg").mkdir()
+    (git_repo / "pkg" / "a.go").write_text("package pkg\n")
+    commit_all(git_repo)
+    scope = collect_scope(git_repo, ScopeKind.DIRECTORY, directory="pkg")
+    assert scope.label == "directory pkg"
+    assert scope.changes == [FileChange(path="pkg/a.go", whole_file=True)]
+    everything = collect_scope(git_repo, ScopeKind.DIRECTORY, context=["pkg/"])
+    assert everything.label == "directory ."
+    assert [c.path for c in everything.changes] == ["README.md"]
+    assert everything.skipped == ["pkg/a.go"]
+
+
+def test_collect_scope_raises_git_errors(git_repo: Path) -> None:
+    with pytest.raises(GitError, match="merge-base"):
+        collect_scope(git_repo, ScopeKind.BRANCH, base="no-such-ref")
+
+
+def test_collect_scope_uses_the_runner(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def runner(args: object, cwd: Path, timeout: float, env: object) -> CommandResult:
+        del cwd, timeout, env
+        calls.append(list(args))  # type: ignore[arg-type]
+        return CommandResult("git", 0, "", 0)
+
+    scope = collect_scope(tmp_path, ScopeKind.UNCOMMITTED, runner=runner)
+    assert scope.changes == []
+    assert calls[0][:2] == ["git", "diff"]

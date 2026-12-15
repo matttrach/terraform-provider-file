@@ -3274,14 +3274,11 @@ const PROTECTED_GLOB_SAMPLES = [
   ['.gemini/hooks/block-restricted-commands.mjs', '.gemini/qqqqq/qqqqqqqqqqqqqqqqqqqqqqqqq.mjs'],
   ['.gemini/hooks/constants.mjs', '.gemini/qqqqq/qqqqqqqqq.mjs'],
   ['.gemini/hooks/test-vectors.json', '.gemini/qqqqq/qqqqqqqqqqqq.json'],
-  ['.gemini/orchestrator', '.gemini/qqqqqqqqqqqq'],
-  ['.gemini/orchestrator/x.js', '.gemini/qqqqqqqqqqqq/x.js'],
   ['.gemini/settings.json', '.gemini/qqqqqqqq.json'],
   ['.agents/hooks/x.js', '.agents/qqqqq/x.js'],
   ['.agents/hooks/block-restricted-commands.mjs', '.agents/qqqqq/qqqqqqqqqqqqqqqqqqqqqqqqq.mjs'],
   ['.agents/hooks/constants.mjs', '.agents/qqqqq/qqqqqqqqq.mjs'],
   ['.agents/hooks/test-vectors.json', '.agents/qqqqq/qqqqqqqqqqqq.json'],
-  ['.agents/orchestrator/x.js', '.agents/qqqqqqqqqqqq/x.js'],
   ['.git', '.qqq'],
   ['.git/config', '.qqq/config'],
   ['x/.git/config', 'x/.qqq/config'],
@@ -3820,6 +3817,65 @@ export function findSkillAlternative(execs) {
   return undefined;
 }
 
+/** The platform sync script, with or without its extension (`gemini-dir-update.js`). */
+const PLATFORM_SYNC_SCRIPT = /^gemini-dir-update(?:\.[cm]?js)?$/;
+
+/** Runtimes that run a JavaScript file named by their first operand. */
+const SCRIPT_RUNTIMES = new Set(['node', 'bun', 'deno', 'tsx', 'ts-node']);
+
+/** npm's names for its `run` subcommand. */
+const NPM_RUN_SUBCOMMANDS = new Set(['run', 'run-script', 'rum', 'urn']);
+
+/**
+ * Returns true when a parsed command runs the platform sync (`gemini-dir-update.js`), which
+ * overwrites `.gemini/` from another checkout, hooks included, so developers run it from a
+ * terminal. The script runs as a file (`./gemini-dir-update.js`), through a runtime
+ * (`node .gemini/tools/orchestrator/gemini-dir-update.js`), through a package runner, or as the
+ * `update` package script (`npm --prefix .gemini run update`). Reading, editing, and testing
+ * the script stay allowed: only a runtime's script operand is checked, and the test file
+ * (`gemini-dir-update.test.js`) has another name.
+ * @param {{executable: string, baseName: string, args: string[]}} exec
+ * @returns {boolean}
+ */
+export function runsPlatformSync(exec) {
+  const fileName = (word) => path.posix.basename(word.replace(/\\/g, '/')).toLowerCase();
+  if (PLATFORM_SYNC_SCRIPT.test(fileName(exec.executable))) {
+    return true;
+  }
+  const { tool, args } = resolveTool(exec);
+  if (PLATFORM_SYNC_SCRIPT.test(tool)) {
+    return true;
+  }
+  if (PACKAGE_MANAGERS.has(tool)) {
+    // `--prefix .gemini` puts its value among the positionals, so `run update` may come later.
+    const positionals = positionalArgs(tool, args);
+    return (
+      [...NPM_RUN_SUBCOMMANDS].some((run) => hasSequence(positionals, [run, 'update'], true)) ||
+      (tool === 'yarn' && positionals[0] === 'update')
+    );
+  }
+  if (!SCRIPT_RUNTIMES.has(canonicalInterpreterName(tool))) {
+    return false;
+  }
+  // An option may take the next word as its value (`node -r x script.js`), so each operand
+  // after an option is checked, up to the first operand that must be the script.
+  let afterOption = false;
+  for (const arg of args) {
+    if (arg.startsWith('-')) {
+      afterOption = !arg.includes('=');
+      continue;
+    }
+    if (PLATFORM_SYNC_SCRIPT.test(fileName(arg))) {
+      return true;
+    }
+    if (!afterOption && arg !== 'run') {
+      return false;
+    }
+    afterOption = false;
+  }
+  return false;
+}
+
 /**
  * @param {string} name
  * @returns {boolean}
@@ -4203,6 +4259,11 @@ export function evaluateInput(tool_name, rawToolInput) {
           return deny('protected-glob');
         }
       }
+    }
+    // The platform sync overwrites .gemini/, hooks included, from another checkout. Agents may
+    // read and edit it, but developers run it.
+    if (execs.some(runsPlatformSync)) {
+      return deny('platform-sync');
     }
     // Secret environment variables, environment dumps, and commands that print credentials.
     // A here-document body expands variables too, so it is read with the command.

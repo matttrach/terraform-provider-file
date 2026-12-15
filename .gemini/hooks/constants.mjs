@@ -555,7 +555,6 @@ export const BLACKLIST_PATHS = [
   '~/.ssh/',
   'id_rsa',
   '/.git/',
-  '.gemini/orchestrator/',
   '.gemini/hooks/',
 ];
 

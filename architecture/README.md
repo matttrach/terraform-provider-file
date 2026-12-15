@@ -94,7 +94,7 @@ deny.
 
 ### 3. Independent review
 
-- The [local review orchestrator](../.gemini/tools/antigravity_orchestrator/README.md)
+- The [local review orchestrator](../.gemini/tools/review/README.md)
   (`make local-review`) reviews a change in small Vertex AI calls, verifies each finding, and rates
   confirmed ones on degree, risk and impact using [audit/RISK_PROFILE.md](../audit/RISK_PROFILE.md).
   Unresolved blockers fail it; mixed ratings are reported as needing human review. With

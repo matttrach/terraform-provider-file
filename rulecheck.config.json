@@ -33,7 +33,7 @@
         "testFiles": [
           "tools/**/*.test.js",
           ".github/workflows/scripts/tests/**/*.test.js",
-          ".gemini/orchestrator/lib/**/*.test.js",
+          ".gemini/tools/orchestrator/lib/**/*.test.js",
           ".gemini/skills/**/tests/**/*.test.js",
           ".gemini/hooks/**/*.test.js",
           ".gemini/tools/productmap/tests/*.test.js"

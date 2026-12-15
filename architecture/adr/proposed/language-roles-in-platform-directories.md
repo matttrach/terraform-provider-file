@@ -6,18 +6,27 @@
   ADR"), [0008](../0008-bounded-local-review.md)
 - Replaces: the earlier draft "one language per platform directory", which proposed moving the
   local review to Node and rewriting `exercise-cron.sh` in Node
+- Layout: `.gemini/orchestrator/` moved to `.gemini/tools/orchestrator/`, and the local review
+  package (`antigravity_orchestrator`) became `.gemini/tools/review/` with the package, import and
+  command name `review`
 
 ## Context
 
 ADR 0009 asks each platform directory to use as few languages and runners as practical. `.dev/` is
 shell only, which fits its job: it builds the development shell, so it has to run before any
-toolchain from that shell exists. `.gemini/` uses three languages:
+toolchain from that shell exists. `.gemini/` keeps each tool in its own directory under
+`.gemini/tools/` and uses three languages:
 
-| Piece                                            | Language | Size                                    | Runner and toolchain                     |
-| ------------------------------------------------ | -------- | --------------------------------------- | ---------------------------------------- |
-| Hooks, skills, `orchestrator/`, `productmap/`    | Node     | most of the directory                   | node:test, cucumber-js, eslint, prettier |
-| `tools/antigravity_orchestrator/` (local review) | Python   | about 3,600 lines, 3,500 lines of tests | pytest, ruff, pyright, uv, Python 3.13   |
-| `orchestrator/exercise-cron.sh`                  | Bash     | 117 lines                               | shellcheck, shfmt                        |
+| Piece                                                     | Language | Size                                    | Runner and toolchain                     |
+| --------------------------------------------------------- | -------- | --------------------------------------- | ---------------------------------------- |
+| Hooks, skills, `tools/orchestrator/`, `tools/productmap/` | Node     | most of the directory                   | node:test, cucumber-js, eslint, prettier |
+| `tools/review/` (local review)                            | Python   | about 3,600 lines, 3,500 lines of tests | pytest, ruff, pyright, uv, Python 3.13   |
+| `tools/orchestrator/exercise-cron.sh`                     | Bash     | 117 lines                               | shellcheck, shfmt                        |
+
+`tools/orchestrator/` is the older developer orchestrator built on the Gemini CLI SDK, which boxes
+each agent into one scoped task; it also holds the platform sync. `tools/review/` is the first of
+the Python tools that call models on Vertex AI directly; later ones (for example a feature tool)
+get their own directory beside it.
 
 The earlier draft proposed collapsing this to Node only. Two facts rule that out:
 
@@ -40,13 +49,14 @@ Each language in `.gemini/` has one stated job, and one test runner per kind of 
 | Language | Job                                                                          | Unit runner | Behavior runner |
 | -------- | ---------------------------------------------------------------------------- | ----------- | --------------- |
 | Node     | Everything by default: hooks, skill scripts, tools, product map, sync        | node:test   | cucumber-js     |
-| Python   | Only the local review orchestrator, because the official SDK is Python       | pytest      | cucumber-js     |
+| Python   | Only tools that drive models on Vertex AI, starting with the local review    | pytest      | cucumber-js     |
 | Bash     | Only startup scripts that must run before Nix is on PATH (cron entry points) | ShellSpec   | ShellSpec       |
 
 1. **Node is the default.** New code in `.gemini/` is Node unless it fits one of the other two jobs.
-2. **Python stays for the local review.** Orchestrator v2 (relate and group, test writer,
-   reorder-only verifier, planner, validate stage) extends the Python package and may adopt the
-   `google-antigravity` SDK for agent roles. No other Python goes into `.gemini/`.
+2. **Python stays for the model-driven tools.** Review v2 (relate and group, test writer,
+   reorder-only verifier, planner, validate stage) extends `tools/review/` and may adopt the
+   `google-antigravity` SDK for agent roles. A new Python tool gets its own directory and package
+   under `.gemini/tools/`, with its own uv project file; no Python goes anywhere else in `.gemini/`.
 3. **Bash stays for startup scripts.** `exercise-cron.sh` stays bash and keeps its job small: find
    Nix, enter the dev shell, hand off to Node. Anything with logic beyond that moves into the Node
    script it starts.
@@ -62,17 +72,18 @@ Each language in `.gemini/` has one stated job, and one test runner per kind of 
 
 ## Consequences
 
-- No rewrite: the Python package and `exercise-cron.sh` stay where they are.
+- No rewrite: the Python package and `exercise-cron.sh` stay as they are, in their new directories.
 - `.gemini/` keeps needing uv and Python 3.13, locally and in every downstream repository that runs
   the local review. CI needs a Python setup step for `.gemini/` (setup-uv pinned by SHA), which is
   still an open item.
 - ShellSpec becomes a `.gemini/` test dependency as well as a `.dev/` one. It comes from the flake,
   so it adds no new install path.
-- `.gemini/orchestrator/` is protected by the agent hook, so agents cannot edit `exercise-cron.sh`
-  once the hook is active for them. Its specs live outside that path (for example `.gemini/spec/`),
-  and changes to the script itself are applied by a human.
-- The rule is checkable: a later rulecheck rule can flag `.py` files outside
-  `tools/antigravity_orchestrator/` and `.sh` files outside the listed startup scripts.
+- Agents may read and edit everything under `.gemini/tools/`. The agent hook only denies running
+  the platform sync (`gemini-dir-update.js`), which overwrites `.gemini/` including the hooks.
+  The `exercise-cron.sh` specs live outside the tool (for example `.gemini/spec/`) so the tool
+  directory holds only what the cron job runs.
+- The rule is checkable: a later rulecheck rule can flag `.py` files outside a Python tool
+  directory under `.gemini/tools/` and `.sh` files outside the listed startup scripts.
 
 ## Alternatives considered
 

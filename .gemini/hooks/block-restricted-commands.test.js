@@ -1325,7 +1325,7 @@ test('globTargetsProtectedPath matches globs that name a protected path', async 
     '.?nv',
     '**/.e*v*',
     '.git/c*',
-    '.agents/orch*/**',
+    '.agents/hoo*/**',
     'id_*',
     // A leading wildcard reaches dot directories, as the glob tools do
     '**/constants.mjs',
@@ -1509,7 +1509,7 @@ test('shellFileGlobTargetsProtectedPath matches a file-name glob against the pro
   const check = (word, deadline = Infinity) => shellFileGlobTargetsProtectedPath(word, deadline);
   assert.strictEqual(check('.gemini/s*.json'), true);
   assert.strictEqual(check('.gemini/settings.jso?'), true);
-  assert.strictEqual(check('.gemini/orch*/'), true, 'a trailing slash still names the directory');
+  assert.strictEqual(check('.gemini/hoo*/'), true, 'a trailing slash still names the directory');
   assert.strictEqual(check('.gemini/se[t]tings.js*'), true, 'brackets are expanded first');
   assert.strictEqual(check('.gemini/settings.json'), false, 'a plain word is left to the literal check');
   assert.strictEqual(check('out/*.log'), false);

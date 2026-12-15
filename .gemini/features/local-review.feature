@@ -13,7 +13,7 @@ Feature: Local review
       Then the command succeeds
       And the error output contains "scope: directory src (1 files"
       And the error output contains "exit 0 (no unresolved blockers)"
-      And the repository has a review report under ".gemini/tmp/antigravity_orchestrator"
+      And the repository has a review report under ".gemini/tmp/review"
 
   @usecase:track-model-reliability @tier:medium
   Rule: I see whether a newer model answers reliably before I route review work to it

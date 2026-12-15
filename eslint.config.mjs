@@ -54,7 +54,7 @@ export default [
     files: [
       '.gemini/hooks/**/*.{js,mjs}',
       '.gemini/skills/**/*.js',
-      '.gemini/orchestrator/**/*.js',
+      '.gemini/tools/orchestrator/**/*.js',
       'test/**/*.js',
       '**/*.test.js',
     ],

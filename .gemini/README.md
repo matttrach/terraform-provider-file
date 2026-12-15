@@ -8,7 +8,8 @@ This document defines the operating contract between the `.gemini/` directory an
 
 The `.gemini/` directory is a self-contained, language-agnostic agent orchestration platform. It houses:
 
-- The programmatic developer orchestrator and multi-agent Ralph review loop (`.gemini/orchestrator/`).
+- The programmatic developer orchestrator and multi-agent Ralph review loop (`.gemini/tools/orchestrator/`), built on the Gemini CLI SDK, and the platform sync (`.gemini/tools/orchestrator/gemini-dir-update.js`).
+- The bounded local review (`.gemini/tools/review/`), a Python tool on Vertex AI that `make local-review` runs. See its [README](tools/review/README.md).
 - Agent command guard for the pre-tool hooks of Gemini CLI, Claude Code, and agy (`.gemini/hooks/block-restricted-commands.mjs`). The first argument names the agent (`claude` or `agy`; no argument is Gemini CLI).
 - Specialized skills for git, GitHub PRs, GitHub issues, GitHub Actions CI, code validation, and codebase search (`.gemini/skills/`).
 - Autonomous planning agents (`.gemini/agents/`).
@@ -25,7 +26,7 @@ When copying this `.gemini/` directory into a repository that previously used le
 
 ### Safe to Delete from Host Repository
 
-1. `agent-scripts/`: Delete the entire directory. All universal orchestrator tools and libraries now reside under `.gemini/orchestrator/`.
+1. `agent-scripts/`: Delete the entire directory. All universal orchestrator tools and libraries now reside under `.gemini/tools/orchestrator/`.
 2. `docs/development/`: Delete the entire directory. All legacy development process blueprints, Diátaxis TOML rule books, and documentation created to box agents into multi-step constraints are obsolete. The orchestrator drives agents on single scoped tasks with direct test and linter validation backpressure.
 3. Documentation around hooks: Delete all legacy documentation or guides attempting to box agents into manual hook workflows. Enforcer hooks are replaced by single-task orchestrator pipelines.
 4. `compile-docs.js` and `docs/docs-compiled.json`: Delete. The orchestrator now injects context and backpressure directly via the Ralph loop without compiling documentation to JSON indexes.
@@ -75,7 +76,7 @@ Optional targets (`test.js` falls back automatically when they are missing; see 
 To install the orchestrator SDK and dependencies, execute:
 
 ```bash
-npm --prefix .gemini ci && node .gemini/orchestrator/install-sdk.js
+npm --prefix .gemini ci && node .gemini/tools/orchestrator/install-sdk.js
 ```
 
 The host repository does NOT need to be a Node.js project. Dependencies can be isolated entirely inside `.gemini/node_modules/`.
@@ -93,13 +94,14 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 ## 5. Execution Reference
 
-> Orchestrator commands (everything under `.gemini/orchestrator/`, plus the npm script wrappers `npm run update`, `npm run setup`, and `npm test`, and `./gemini-dir-update.js`) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook enforces part of this policy (see [What the block-restricted-commands hook covers](#what-the-block-restricted-commands-hook-covers)). It is a guard against mistakes, not a sandbox. Agents should ask the developer to run these commands rather than try to get around the hook. The hook runs as a Gemini CLI `BeforeTool` hook configured in `.gemini/settings.json` (`node .gemini/hooks/block-restricted-commands.mjs`), a Claude Code `PreToolUse` hook configured in `.claude/settings.json` (with the argument `claude`), and an agy `PreToolUse` hook configured in `.agents/hooks.json` (with the argument `agy`, for every tool). Each agent gets its own answer format: Gemini CLI and agy read `{"decision": ...}`, and Claude Code reads `hookSpecificOutput` on a deny and nothing on an allow. Claude Code tools are checked as their Gemini CLI counterparts (`Bash` as `run_shell_command`, `Glob`, `Grep`, and `WebFetch`), agy's `run_command` and `read_url_content` likewise, and every other tool by the path fields it carries (`PATH_KEYS` in `.gemini/hooks/constants.mjs`). The hook fails closed for every agent: an unknown agent argument (denied, exit code 2, usage on stderr), a payload that is not a JSON object, has no tool name, or has a shell command that is not a string, a crash, and a timeout are all denied. Every deny carries an internal rule id for tests and debugging; the agent sees one reason for every rule, so it cannot learn which rewording would pass.
+> The platform sync (`gemini-dir-update.js`, `npm run update`, and `./gemini-dir-update.js`) and the orchestrator commands (`.gemini/tools/orchestrator/`, `npm run setup`) are developer-only by policy and are meant to be run from a terminal. The `block-restricted-commands` hook enforces part of this policy: it denies running the sync, which overwrites `.gemini/` including the hooks (see [What the block-restricted-commands hook covers](#what-the-block-restricted-commands-hook-covers)). It is a guard against mistakes, not a sandbox. Agents should ask the developer to run these commands rather than try to get around the hook. The hook runs as a Gemini CLI `BeforeTool` hook configured in `.gemini/settings.json` (`node .gemini/hooks/block-restricted-commands.mjs`), a Claude Code `PreToolUse` hook configured in `.claude/settings.json` (with the argument `claude`), and an agy `PreToolUse` hook configured in `.agents/hooks.json` (with the argument `agy`, for every tool). Each agent gets its own answer format: Gemini CLI and agy read `{"decision": ...}`, and Claude Code reads `hookSpecificOutput` on a deny and nothing on an allow. Claude Code tools are checked as their Gemini CLI counterparts (`Bash` as `run_shell_command`, `Glob`, `Grep`, and `WebFetch`), agy's `run_command` and `read_url_content` likewise, and every other tool by the path fields it carries (`PATH_KEYS` in `.gemini/hooks/constants.mjs`). The hook fails closed for every agent: an unknown agent argument (denied, exit code 2, usage on stderr), a payload that is not a JSON object, has no tool name, or has a shell command that is not a string, a crash, and a timeout are all denied. Every deny carries an internal rule id for tests and debugging; the agent sees one reason for every rule, so it cannot learn which rewording would pass.
 
 ### What the block-restricted-commands hook covers
 
 #### Denied
 
-- Agent commands and file-tool calls that name a path under `.gemini/orchestrator/` or `.gemini/hooks/` directly. A relative path in a shell command is checked against the tool call's `dir_path`. A shell word is also checked through an option value attached to any letter of a short-option cluster (`-so.env`), the value after each `=` (`make CONFIG=.env`), and the file after each `@` or `<` (`curl -d @.env`, `curl -F f=@.env`).
+- Agent commands and file-tool calls that name a path under `.gemini/hooks/` directly. Agents may read and edit the tools under `.gemini/tools/`. A relative path in a shell command is checked against the tool call's `dir_path`. A shell word is also checked through an option value attached to any letter of a short-option cluster (`-so.env`), the value after each `=` (`make CONFIG=.env`), and the file after each `@` or `<` (`curl -d @.env`, `curl -F f=@.env`).
+- Running the platform sync: `gemini-dir-update.js` through `node` or another interpreter, as `./gemini-dir-update.js`, or as `npm run update` (also with `--prefix .gemini`). The sync overwrites `.gemini/`, hooks included, from another checkout, so developers run it from a terminal. Reading, editing, and testing the script (`node --test .../gemini-dir-update.test.js`) are allowed.
 - A protected name spelled with a letter that a case-insensitive file system such as macOS APFS folds to ASCII (`.gemini/ſettings.json`, `~/.ßh`, the `ﬁ` and `ﬆ` ligatures), including those letters written as ANSI-C escapes (`$'\305\277'`). The hook folds these letters before it checks anything.
 - A file-tool path written the way Gemini CLI also opens it: with a NUL character inside (`.ge\0mini/settings.json`), which the CLI removes, or with its `@file` prefix (`@.env`, `@.gemini/settings.json`), which the CLI drops when no file has the `@` name, or percent-encoded (`.gemini/settings%2Ejson`, `%2Eenv`), which the CLI decodes before it opens the file. Paths and globs are checked as written, without the `@`, and decoded.
 - A `replace` call whose relative `file_path` does not exist under the session's working directory (with or without an `@` prefix). Gemini CLI then searches the workspace and edits the one file whose path ends with it, so `settings.json` could edit `.gemini/settings.json`. Give the full path from the repository root (`.gemini/skills/git/SKILL.md`, not `git/SKILL.md`) or an absolute path, and create new files with `write_file`.
@@ -129,7 +131,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 
 #### Not detected (known gaps)
 
-- The npm script wrappers and the root `./gemini-dir-update.js` wrapper, even though both can overwrite `.gemini/hooks/` and `settings.json`.
+- The platform sync started another way: a copy or symbolic link of the script under another name, a package script the agent adds, or a script the agent writes that starts the sync. Each can overwrite `.gemini/hooks/` and `settings.json`.
 - A copy or extraction into a directory that holds protected files (`cp settings.json .gemini/`, `rsync -a src/ .gemini/`, `tar -xf x.tar -C .gemini`).
 - A broad glob or search, including a wildcard over a whole protected name (`read_many_files` with `.gemini/*.json` reads `settings.json`) and a substring glob (`**/*test*`), and a shell search that skips ignore files (`rg --no-ignore`, `rg -uu`, `grep -r TOKEN .`), although `grep_search` with `no_ignore` is denied.
 - A shell glob with a wildcard in the protected part of a path. A shell glob is checked only by the path left after removing its wildcards (`cat .en?`, `cat .gemini/set*`). A redirect target and the operands of `tee`, `cp`, `ln`, `install`, and `rsync` are always file names, so their globs are also matched against the protected paths (`echo x > .gemini/s*.json` is denied).
@@ -155,7 +157,7 @@ The host repository does NOT need to be a Node.js project. Dependencies can be i
 ### Starting the Developer Orchestrator
 
 ```bash
-node .gemini/orchestrator/orchestrator.js
+node .gemini/tools/orchestrator/orchestrator.js
 ```
 
 ### Updating or Installing the Platform (`gemini-dir-update.js`)
@@ -164,7 +166,7 @@ To update or install `.gemini` in any host repository from an up-to-date source 
 
 ```bash
 # Direct orchestrator script invocation
-node .gemini/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini
+node .gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini
 
 # Via npm script
 npm --prefix .gemini run update -- /path/to/canonical-repo/.gemini
@@ -173,10 +175,12 @@ npm --prefix .gemini run update -- /path/to/canonical-repo/.gemini
 ./gemini-dir-update.js /path/to/canonical-repo/.gemini
 
 # Preview changes without modifying disk
-node .gemini/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini --dry-run
+node .gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini --dry-run
 ```
 
 How the update picks its target and what it removes:
+
+- **First sync after the `tools/` move.** The orchestrator moved from `.gemini/orchestrator/` to `.gemini/tools/orchestrator/`. A target's older copy of the sync expects the old layout and refuses the new source, so run the source's own script the first time: `node /path/to/canonical-repo/.gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini`. The manifest prunes the old `.gemini/orchestrator/` files and the stale `.agents/orchestrator` link.
 
 - **Target.** Without `--target`, the target is the Git top-level of the current directory. Under `npm run update` it is the Git top-level of `INIT_CWD`, the directory npm was started from; outside that script `INIT_CWD` is ignored. A trailing `.gemini` is stripped first. The script refuses a default target that has no `.git`, so pass `--target <path>` to install into a directory that is not a repository root.
 - **Type changes.** If a file became a directory, or a directory became a file, the old target entry is removed before copying, but only when every file in it is listed in the previous manifest. Otherwise the update stops with an error naming the unmanaged files and changes nothing, so move them by hand and rerun. A target last synced before the manifest existed has no previous manifest, so on its first update every type change stops this way, even for paths that only ever held platform files.
@@ -315,10 +319,10 @@ A host repository can wrap these as `make` targets; this repository uses `make t
 
 ## 6. Migration Checklist for Autonomous Agents
 
-When an agent enters a target repository to complete `.gemini/` consolidation. Steps 1 and 4 run orchestrator scripts, which the hook blocks for agents, so ask the developer to run them from a terminal:
+When an agent enters a target repository to complete `.gemini/` consolidation. Step 1 runs the platform sync, which the hook blocks for agents, and step 4 runs an orchestrator script, so ask the developer to run them from a terminal:
 
-- [ ] Step 1 (developer): Run automated installation: `node /path/to/source/.gemini/orchestrator/gemini-dir-update.js /path/to/source/.gemini`.
+- [ ] Step 1 (developer): Run automated installation: `node /path/to/source/.gemini/tools/orchestrator/gemini-dir-update.js /path/to/source/.gemini`.
       _(Automatically synchronizes `.gemini/`, mirrors the `.agents/` symlinks, removes manifest-owned legacy files and reports other legacy artifacts for manual removal, patches `.gitignore`, provisions `plans/`, validates/remediates `GNUmakefile` targets, and builds SDK dependencies)._
 - [ ] Step 2: Verify test execution via `node .gemini/skills/code-validation/scripts/test.js unit`.
 - [ ] Step 3: Verify static analysis via `node .gemini/skills/code-validation/scripts/lint.js all`.
-- [ ] Step 4 (developer): Verify orchestrator dry-run via `node .gemini/orchestrator/inspect-prompts.js`.
+- [ ] Step 4 (developer): Verify orchestrator dry-run via `node .gemini/tools/orchestrator/inspect-prompts.js`.

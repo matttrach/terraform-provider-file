@@ -48,7 +48,7 @@ export const MAKE_TARGET_FALLBACKS = {
  */
 export const SCRIPT_SUITE_DIRS = {
   'agent-scripts': [
-    '.gemini/orchestrator',
+    '.gemini/tools/orchestrator',
     'agent-scripts',
     '.gemini/hooks',
     '.gemini/skills',

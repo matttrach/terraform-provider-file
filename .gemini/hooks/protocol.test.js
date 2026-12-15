@@ -223,6 +223,36 @@ test('ruby -c with code is denied, ruby -c with a file is a syntax check', () =>
   assert.deepEqual(shell('node -c lib/foo.js'), { decision: 'allow' });
 });
 
+test('running the platform sync is denied, reading, editing, and testing it are not', async () => {
+  const vectors = JSON.parse(await fs.readFile(new URL('./test-vectors.json', import.meta.url), 'utf-8'));
+  const shell = (command) => evaluateRules('run_shell_command', { command }, repoRoot);
+  for (const command of vectors.platformSyncBlockedCommands) {
+    assert.equal(shell(command).rule, 'platform-sync', command);
+  }
+  for (const command of vectors.platformSyncAllowedCommands) {
+    assert.deepEqual(shell(command), { decision: 'allow' }, command);
+  }
+  assert.equal(
+    decisionOf(
+      await decide('agy', {
+        toolCall: { name: 'run_command', args: { CommandLine: 'npm --prefix .gemini run update -- /src' } },
+      }),
+    ),
+    'deny',
+  );
+  assert.equal(
+    decisionOf(
+      await decide('agy', {
+        toolCall: {
+          name: 'view_file',
+          args: { AbsolutePath: `${repoRoot}.gemini/tools/orchestrator/gemini-dir-update.js` },
+        },
+      }),
+    ),
+    'allow',
+  );
+});
+
 test('malformed payloads are denied in each protocol', async () => {
   for (const agent of ['gemini', 'agy']) {
     for (const raw of ['not json', 'null', '[]', '"text"', '']) {

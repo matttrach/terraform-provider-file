@@ -58,9 +58,10 @@ runner per implementation language:
   plain sync, and can run them without this repository's `tools/`.
 - `tools/agent-guard/` and `tools/productmap/` are removed; ADR 0005 is superseded for the
   location of the guard (its single-engine decision stands).
-- The guard protects `.gemini/hooks/`, `.gemini/orchestrator/`, `.gemini/settings.json`,
-  `.claude/settings.json` and `.agents/hooks.json` from agent reads and edits, so changes to them
-  need a human or a session with the hook disabled.
+- The guard protects `.gemini/hooks/`, `.gemini/settings.json`, `.claude/settings.json` and
+  `.agents/hooks.json` from agent reads and edits, so changes to them need a human or a session
+  with the hook disabled. Agents may read and edit the tools under `.gemini/tools/`, but not run
+  the platform sync (`gemini-dir-update.js`), which overwrites `.gemini/` including the hooks.
 - The sync script (`gemini-dir-update.js`) must carry the new `product-map/`, `features/` and
   `tools/productmap/` paths, and the repository's CI must run both directories' suites.
 - ShellSpec must be in the flake before `.dev/` specs can run.

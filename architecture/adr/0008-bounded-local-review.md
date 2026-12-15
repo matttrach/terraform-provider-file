@@ -13,7 +13,7 @@ conversations.
 
 ## Decision
 
-- `.gemini/tools/antigravity_orchestrator` (Python 3.13, `uv`) runs the local review as a fixed
+- `.gemini/tools/review` (Python 3.13, `uv`) runs the local review as a fixed
   pipeline: gate, slice, review, dedup, verify, rate, classify, and with `--fix`, test and fix.
   `make local-review` and `make local-review-fix` run it.
 - **Bounded by construction.** The wall clock (45 minutes) is the primary limit; rounds (15) and
@@ -43,7 +43,7 @@ conversations.
   reason in the finding. The fixer must make it pass without changing any test file. The
   orchestrator checks both, not the agents, and restores a checkpoint on any failure.
 - The tool lives in `.gemini` so downstream repositories receive it through the sync. Its settings
-  (`audit/orchestrator.toml`) and the risk profile are repository-local.
+  (`audit/review.toml`) and the risk profile are repository-local.
 - Copilot review stays standard and CI runs no agent review (see 0006).
 
 ## Consequences

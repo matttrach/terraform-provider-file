@@ -3,241 +3,241 @@
   "entries": [
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "closeSessionSafe",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "isEntryPoint",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "copyGeminiDir",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "ensureRootWrapper",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "isMainModule",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "readJsonFile",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "readPlatformManifest",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "resolveTargetProductPaths",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "resolveTargetProductPaths",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "resolveTargetProductPaths",
       "detail": "catch#3"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "resolveTargetRoot",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "syncAgentsDir",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "syncAgentsDir",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "cleanDir",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "resolveSdkPaths",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "flushLogs",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "runAgentSession",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/is-main-module.js",
+      "file": ".gemini/tools/orchestrator/lib/is-main-module.js",
       "symbol": "isMainModule",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "file": ".gemini/tools/orchestrator/lib/package-skill.js",
       "symbol": "packageSkill",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "captureGitState",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "captureGitState",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "captureGitState",
       "detail": "catch#3"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "captureGitState",
       "detail": "catch#4"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "captureGitState",
       "detail": "catch#5"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "runRalphLoop",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "runReviewRalphLoop",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "exists",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "formatToolAction",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "getSkillsFingerprint",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "getSkillsFingerprint",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadWorkspaceSkillsContext",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadWorkspaceSkillsContext",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadWorkspaceSkillsContext",
       "detail": "catch#3"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadWorkspaceSkillsContext",
       "detail": "catch#4"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadWorkspaceSkillsContext",
       "detail": "catch#5"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "renderToolCard",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.test.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.test.js",
       "symbol": "<module>",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/lib/utils.test.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.test.js",
       "symbol": "<module>",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "registerProcessHandlers",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "registerProcessHandlers",
       "detail": "catch#2"
     },
@@ -705,673 +705,673 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "exerciseModel/closeStream",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "exerciseModel",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "isEntryPoint",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "main/onText",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/orchestrator/exercise-agents.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "assertTargetDirectory",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "cleanObsoleteFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "collectMakeTargets",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "copyGeminiDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "ensureMakefileTargets",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "isLocalOrExcluded",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "isMainModule",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "parseArgs",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "pruneStaleEntries",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "readPlatformManifest",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "removeDirIfEmpty",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "removeNestedGeminiDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "reportIgnoredInstalledFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "resolveSourceGemini",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "runValidation",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "stripCompileDocsScript",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "syncAgentsDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
       "symbol": "updateGemini",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/inspect-prompts.js",
+      "file": ".gemini/tools/orchestrator/inspect-prompts.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/inspect-prompts.js",
+      "file": ".gemini/tools/orchestrator/inspect-prompts.js",
       "symbol": "hash",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/inspect-prompts.js",
+      "file": ".gemini/tools/orchestrator/inspect-prompts.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "cleanDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "main/copyNonTsFiles/filter",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "main/copyNonTsFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/install-sdk.js",
+      "file": ".gemini/tools/orchestrator/install-sdk.js",
       "symbol": "runCommand",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "flushLogs",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "getModelFallbackSequence",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "get",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "initializeAgentRunner",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "isMaxTurnsError",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "isQuotaError",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "runAgentSession/getTurnText",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "runAgentSession/onToolExecution",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "runAgentSession",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "safeGet",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "set/set",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "setupConsoleIntercept/createInterceptor",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "setupConsoleIntercept",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "shouldRedirectLog",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "testObjectForMaxTurns",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/agent-runner.js",
+      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "truncateDeep",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/git-release.js",
+      "file": ".gemini/tools/orchestrator/lib/git-release.js",
       "symbol": "validateMessage",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "file": ".gemini/tools/orchestrator/lib/package-skill.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "file": ".gemini/tools/orchestrator/lib/package-skill.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/package-skill.js",
+      "file": ".gemini/tools/orchestrator/lib/package-skill.js",
       "symbol": "zipDirectory/walk",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/pr-remediation.js",
+      "file": ".gemini/tools/orchestrator/lib/pr-remediation.js",
       "symbol": "appendRemediationToPlan",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/pr-remediation.js",
+      "file": ".gemini/tools/orchestrator/lib/pr-remediation.js",
       "symbol": "readFile",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/pr-remediation.js",
+      "file": ".gemini/tools/orchestrator/lib/pr-remediation.js",
       "symbol": "writeFile",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "buildImplementationPrompt",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "captureGitState",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "extractCompletedSuggestionIds",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "formatValidationSpillover/spilloverField",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "parseSuggestionCounts",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "runImplementationRalphLoop",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "runRalphLoop",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "runReviewRalphLoop",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/ralph-loop.js",
+      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "tallySuggestionsWithFlashLite",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/test-isolate.js",
+      "file": ".gemini/tools/orchestrator/lib/test-isolate.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/test-isolate.js",
+      "file": ".gemini/tools/orchestrator/lib/test-isolate.js",
       "symbol": "testIsolate",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "TurnTracker._attachToolRegistryHooks/registry.registerTool",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "TurnTracker._attachToolRegistryHooks/wrapTool/createWrappedExecute",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "TurnTracker._attachToolRegistryHooks/wrapTool",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "TurnTracker._attachToolRegistryHooks",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "TurnTracker.dispose",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "TurnTracker.resetStepLatch",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "bumpTurnCapacity",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "promptTurnBudgetExhaustion",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "requestHandoffSummary/tool.createInvocation/getDescription",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "requestHandoffSummary/tool.createInvocation/getDisplayTitle",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "requestHandoffSummary",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/turn-accounting.js",
+      "file": ".gemini/tools/orchestrator/lib/turn-accounting.js",
       "symbol": "syncSessionTools",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "describeZodType",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "extractTopLevelJSONObjects",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "formatToolAction",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "getRepoRoot",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "getSkillsFingerprint",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadAgentInstructions",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "loadWorkspaceSkillsContext",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "normalizePlanObject",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "parseJSONFromText/normalizeResult",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "renderProseCard",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "renderToolCard",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "renderTopicBanner",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "savePlanFromJSON",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "unwrapZodSchema",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "validateAgentOutput",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/lib/utils.js",
+      "file": ".gemini/tools/orchestrator/lib/utils.js",
       "symbol": "wrapLine",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getDiffFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getGitDiff",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getReadline",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getStagedDiffFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getStagedGitDiff",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getUnstagedDiffFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getWorkingTreePaths",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "main/validator",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "parseOrchestratorArgs",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "registerProcessHandlers",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "stageAndCommit",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/orchestrator/orchestrator.js",
+      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "verifyTestScopeBoundaries",
       "detail": ""
     },

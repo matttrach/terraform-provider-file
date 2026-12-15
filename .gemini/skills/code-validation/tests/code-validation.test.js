@@ -38,7 +38,7 @@ import {
   runCommand,
 } from '../scripts/utils.js';
 import { formatSummary, parseValidateArgs, runValidate } from '../scripts/validate.js';
-import { parseOrchestratorArgs } from '../../../orchestrator/orchestrator.js';
+import { parseOrchestratorArgs } from '../../../tools/orchestrator/orchestrator.js';
 
 /**
  * Creates a mock command runner that simulates GNU make semantics for a set of rules.
@@ -1711,7 +1711,7 @@ test('code-validation skill - downstream layout support', async (t) => {
         '.gemini/skills/zeta/tests/z.test.js': '',
         '.gemini/skills/alpha/tests/b.test.js': '',
         '.gemini/skills/alpha/tests/a.test.js': '',
-        '.gemini/orchestrator/lib/m.test.js': '',
+        '.gemini/tools/orchestrator/lib/m.test.js': '',
       },
       async (dir) => {
         const found = await findTestFiles(path.join(dir, '.gemini/skills'));
@@ -1721,10 +1721,10 @@ test('code-validation skill - downstream layout support', async (t) => {
         assert.deepStrictEqual(
           suite.map((p) => path.relative(dir, p)),
           [
-            '.gemini/orchestrator/lib/m.test.js',
             '.gemini/skills/alpha/tests/a.test.js',
             '.gemini/skills/alpha/tests/b.test.js',
             '.gemini/skills/zeta/tests/z.test.js',
+            '.gemini/tools/orchestrator/lib/m.test.js',
           ],
         );
       },
@@ -1769,7 +1769,7 @@ test('code-validation skill - downstream layout support', async (t) => {
   for (const suite of ['agent-scripts', 'workflow-scripts', 'release-scripts']) {
     await t.test(`${suite} isolates GIT_CONFIG_GLOBAL when it is /dev/null`, async () => {
       const files = {
-        'agent-scripts': '.gemini/orchestrator/a.test.js',
+        'agent-scripts': '.gemini/tools/orchestrator/a.test.js',
         'workflow-scripts': '.github/workflows/scripts/w.test.js',
         'release-scripts': 'scripts/tests/r.test.js',
       };

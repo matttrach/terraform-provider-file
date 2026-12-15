@@ -155,7 +155,7 @@ export async function runReview(options = {}, { runCmd = runCommand, customRepoR
   }
 
   const root = customRepoRoot || (await getRepoRoot());
-  const orchestratorScript = path.join(root, '.gemini/orchestrator/orchestrator.js');
+  const orchestratorScript = path.join(root, '.gemini/tools/orchestrator/orchestrator.js');
 
   if (!(await fileExists(orchestratorScript))) {
     return {

@@ -16,13 +16,13 @@ lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
-	eslint .github/workflows/scripts/ .gemini/orchestrator/ .gemini/hooks/ .gemini/skills/ .gemini/tools/productmap/ .gemini/features/ tools/
+	eslint .github/workflows/scripts/ .gemini/tools/orchestrator/ .gemini/hooks/ .gemini/skills/ .gemini/tools/productmap/ .gemini/features/ tools/
 
 # Python tools under .gemini/tools (each is a uv project): ruff lint and format check, pyright.
-ORCHESTRATOR_DIR := .gemini/tools/antigravity_orchestrator
+REVIEW_DIR := .gemini/tools/review
 
 lint-python:
-	cd $(ORCHESTRATOR_DIR) && uv run ruff check src tests && uv run ruff format --check src tests && uv run pyright
+	cd $(REVIEW_DIR) && uv run ruff check src tests && uv run ruff format --check src tests && uv run pyright
 
 export COMMIT_MSG
 export COMMIT_RANGE
@@ -90,17 +90,17 @@ large: testlarge
 acc: testacc
 
 test-scripts:
-	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js" ".gemini/tools/productmap/tests/*.test.js"
+	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/tools/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js" ".gemini/tools/productmap/tests/*.test.js"
 
 test-python:
-	cd $(ORCHESTRATOR_DIR) && uv run pytest -q
+	cd $(REVIEW_DIR) && uv run pytest -q
 
 test-all: test test-scripts test-python
 
 # Records whether the tracked agy models (Gemini 4 Neon) answer and prints their history
-# (.gemini/tools/antigravity_orchestrator/README.md#model-reliability). ARGS adds flags.
+# (.gemini/tools/review/README.md#model-reliability). ARGS adds flags.
 model-reliability:
-	uv run --project $(ORCHESTRATOR_DIR) model-reliability $(ARGS)
+	uv run --project $(REVIEW_DIR) model-reliability $(ARGS)
 
 # Static rule checks (tools/rulecheck): fails on findings that are not in rulecheck.baseline.json
 # and on baseline entries that no longer occur.
@@ -167,14 +167,14 @@ copilot-audit-check:
 verify-summary:
 	node tools/verify-summary/cli.js $(if $(BASE),--base $(BASE))
 
-# Bounded local review (.gemini/tools/antigravity_orchestrator/README.md): reviewers on Vertex AI
+# Bounded local review (.gemini/tools/review/README.md): reviewers on Vertex AI
 # find defects, a verifier confirms them, and three blind raters apply the risk policy. Stops at
 # 45 minutes. Exit 1 means an unresolved blocker. BASE=ref sets the branch base; ARGS adds flags.
 local-review:
-	uv run --project $(ORCHESTRATOR_DIR) antigravity-orchestrator $(if $(BASE),--branch $(BASE)) $(ARGS)
+	uv run --project $(REVIEW_DIR) review $(if $(BASE),--branch $(BASE)) $(ARGS)
 
 # The same, then a test writer (red) and a fixer (green) work the findings the policy allows.
 local-review-fix:
-	uv run --project $(ORCHESTRATOR_DIR) antigravity-orchestrator --fix $(if $(BASE),--branch $(BASE)) $(ARGS)
+	uv run --project $(REVIEW_DIR) review --fix $(if $(BASE),--branch $(BASE)) $(ARGS)
 
 .PHONY: fmt lint lint-go lint-scripts lint-format lint-commit lint-python build buildrace compile testcompile install generate test testmedium testlarge testacc testaccrelay testracc et rt debug unit medium large acc test-scripts test-python test-all rulecheck rulecheck-baseline rulecheck-selftest productmap productmap-check test-features-gemini productmap-gemini productmap-gemini-check review review-prompt review-codebase copilot-audit copilot-audit-report copilot-audit-check verify-summary local-review local-review-fix model-reliability
