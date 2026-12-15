@@ -1,12 +1,12 @@
 {
-  "agent-guard": {
+  "block-restricted-commands": {
     "PreToolUse": [
       {
         "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "node ../tools/agent-guard/hook.js agy",
+            "command": "node ../.gemini/hooks/block-restricted-commands.mjs agy",
             "timeout": 10
           }
         ]

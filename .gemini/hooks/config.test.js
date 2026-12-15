@@ -92,7 +92,7 @@ test('claude: PreToolUse runs the hook for every guarded tool', () => {
   assert.equal(resolveHookScript(hook.command, 'CLAUDE_PROJECT_DIR', REPO_ROOT), HOOK_PATH);
 });
 
-test('agy: .agents/hooks.json runs the hook on every tool call', { todo: 'agy wiring is switched last' }, () => {
+test('agy: .agents/hooks.json runs the hook on every tool call', () => {
   const config = readJSON('.agents/hooks.json');
   const hooks = Object.values(config).flatMap((named) => guardHooks(named?.PreToolUse));
   assert.equal(hooks.length, 1, 'exactly one block-restricted-commands PreToolUse hook');
