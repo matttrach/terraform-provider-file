@@ -30,12 +30,14 @@ Describe 'container-run.sh' usecase:run-in-ci-container
 
   It 'uses DEV_CONTAINER_IMAGE instead of the CI image when set'
     When run in_sandbox DEV_CONTAINER_IMAGE=example.test/image:1 bash .dev/container-run.sh true
+    The status should be success
     The stderr should include '(example.test/image:1)'
     The result of function calls should include ' example.test/image:1 nix develop'
   End
 
   It 'forwards the credentials that are set by name, never by value'
     When run in_sandbox GITHUB_TOKEN=secret-value TF_IN_AUTOMATION=1 bash .dev/container-run.sh true
+    The status should be success
     The stderr should include 'Launching'
     The result of function calls should include '-e GITHUB_TOKEN'
     The result of function calls should include '-e TF_IN_AUTOMATION'
@@ -45,12 +47,14 @@ Describe 'container-run.sh' usecase:run-in-ci-container
 
   It 'does not forward variables outside its list'
     When run in_sandbox AWS_SECRET_ACCESS_KEY=secret-value bash .dev/container-run.sh true
+    The status should be success
     The stderr should include 'Launching'
     The result of function calls should not include 'AWS_SECRET_ACCESS_KEY'
   End
 
   It 'ignores an SSH_AUTH_SOCK that is not a socket'
     When run in_sandbox SSH_AUTH_SOCK=/nonexistent/agent.sock bash .dev/container-run.sh true
+    The status should be success
     The stderr should include 'Launching'
     The result of function calls should not include 'ssh-agent.sock'
   End
@@ -59,6 +63,7 @@ Describe 'container-run.sh' usecase:run-in-ci-container
     stub docker 'exit 1'
     stub podman 'exit 0'
     When run in_sandbox bash .dev/container-run.sh true
+    The status should be success
     The stderr should include 'Launching'
     The result of function calls should include 'podman run --rm -i'
     The result of function calls should not include 'docker run'

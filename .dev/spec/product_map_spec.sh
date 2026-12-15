@@ -4,7 +4,7 @@
 # example group tagged usecase:<id>, and every usecase tag names a listed use case.
 
 Describe 'the .dev product map'
-  USE_CASES=product-map/use-cases.tsv
+  USE_CASES="${DEV_SPEC_ROOT}/product-map/use-cases.tsv"
 
   use_case_ids() {
     awk -F '\t' 'NR > 1 && NF { print $1 }' "${USE_CASES}"
@@ -12,7 +12,7 @@ Describe 'the .dev product map'
 
   # The use case tags on example groups, one per line, from every spec but this one.
   tagged_ids() {
-    find spec -name '*_spec.sh' ! -name 'product_map_spec.sh' -exec cat {} + \
+    find "${DEV_SPEC_ROOT}/spec" -name '*_spec.sh' ! -name 'product_map_spec.sh' -exec cat {} + \
       | sed -n "s/^ *\(Describe\|Context\) .* usecase:\([a-z0-9-]*\).*/\2/p" | sort -u
   }
 
@@ -33,18 +33,27 @@ Describe 'the .dev product map'
     use_case_ids | sort | uniq -d
   }
 
+  It 'has a use case list with at least one use case'
+    When call use_case_ids
+    The status should be success
+    The output should not eq ''
+  End
+
   It 'lists each use case once, as an id and a description'
-    When call eval 'malformed_rows; duplicate_ids'
+    When call eval 'malformed_rows && duplicate_ids'
+    The status should be success
     The output should eq ''
   End
 
   It 'covers every use case with at least one example group'
     When call untested_use_cases
+    The status should be success
     The output should eq ''
   End
 
   It 'tags example groups only with listed use cases'
     When call unknown_use_case_tags
+    The status should be success
     The output should eq ''
   End
 End
