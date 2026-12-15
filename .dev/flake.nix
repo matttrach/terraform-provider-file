@@ -130,6 +130,7 @@
           age
           awscli2
           bashInteractive
+          bats
           cspell
           curl
           dig
@@ -160,6 +161,7 @@
           ripgrep-all
           ruff
           shellcheck
+          shellspec
           shfmt
           tflint
           tfsec

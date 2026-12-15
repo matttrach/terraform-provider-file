@@ -44,7 +44,7 @@
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
-            "description": "Blocks writes to protected paths (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code)."
+            "description": "Blocks writes to protected paths (secrets, SSH keys, .env, .git, system dirs, hook code)."
           }
         ]
       },
@@ -56,7 +56,7 @@
             "type": "command",
             "command": "node .gemini/hooks/block-restricted-commands.mjs",
             "timeout": 5000,
-            "description": "Blocks reads that name a protected path or glob (secrets, SSH keys, .env, .git, system dirs, hook and orchestrator code). A broad glob or search over the repository is not filtered."
+            "description": "Blocks reads that name a protected path or glob (secrets, SSH keys, .env, .git, system dirs, hook code). A broad glob or search over the repository is not filtered."
           }
         ]
       },
