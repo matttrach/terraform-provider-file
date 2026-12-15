@@ -245,7 +245,7 @@ test('running the platform sync is denied, reading, editing, and testing it are 
       await decide('agy', {
         toolCall: {
           name: 'view_file',
-          args: { AbsolutePath: `${repoRoot}.gemini/tools/orchestrator/gemini-dir-update.js` },
+          args: { AbsolutePath: `${repoRoot}.gemini/tools/sync/gemini-dir-update.js` },
         },
       }),
     ),

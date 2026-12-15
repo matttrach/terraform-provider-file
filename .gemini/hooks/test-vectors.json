@@ -1550,7 +1550,7 @@
     {
       "tool_name": "replace",
       "tool_input": {
-        "file_path": ".gemini/tools/orchestrator/gemini-dir-update.js",
+        "file_path": ".gemini/tools/sync/gemini-dir-update.js",
         "old_string": "a",
         "new_string": "b"
       }
@@ -2445,15 +2445,15 @@
     "sort -t, -k2 data.csv"
   ],
   "platformSyncBlockedCommands": [
-    "node .gemini/tools/orchestrator/gemini-dir-update.js /src/.gemini",
+    "node .gemini/tools/sync/gemini-dir-update.js /src/.gemini",
     "node .agents/tools/orchestrator/gemini-dir-update.js --source /src --target .",
-    "node /src/.gemini/tools/orchestrator/gemini-dir-update.js /src/.gemini --dry-run",
+    "node /src/.gemini/tools/sync/gemini-dir-update.js /src/.gemini --dry-run",
     "nodejs gemini-dir-update.js",
     "node18 --no-warnings gemini-dir-update.js",
     "node -r ./x.js gemini-dir-update.js",
     "node --import=x.js gemini-dir-update.js",
     "bun run gemini-dir-update.js",
-    "deno run -A .gemini/tools/orchestrator/gemini-dir-update.js",
+    "deno run -A .gemini/tools/sync/gemini-dir-update.js",
     "./gemini-dir-update.js /src/.gemini",
     "/repo/gemini-dir-update.js",
     "./GEMINI-DIR-UPDATE.JS",
@@ -2466,17 +2466,17 @@
     "yarn update",
     "yarn run update",
     "env FOO=1 node gemini-dir-update.js",
-    "echo /src | xargs node .gemini/tools/orchestrator/gemini-dir-update.js",
+    "echo /src | xargs node .gemini/tools/sync/gemini-dir-update.js",
     "timeout 60 ./gemini-dir-update.js",
-    "nix develop .dev -c node .gemini/tools/orchestrator/gemini-dir-update.js",
+    "nix develop .dev -c node .gemini/tools/sync/gemini-dir-update.js",
     "bash -c 'node gemini-dir-update.js'",
     "ls; node gemini-dir-update.js"
   ],
   "platformSyncAllowedCommands": [
-    "cat .gemini/tools/orchestrator/gemini-dir-update.js",
+    "cat .gemini/tools/sync/gemini-dir-update.js",
     "cat gemini-dir-update.js",
     "node --test .gemini/tools/orchestrator/lib/gemini-dir-update.test.js",
-    "node .agents/skills/codebase-search/scripts/grep.js keyDirs .gemini/tools/orchestrator/gemini-dir-update.js",
+    "node .agents/skills/codebase-search/scripts/grep.js keyDirs .gemini/tools/sync/gemini-dir-update.js",
     "node .gemini/tools/orchestrator/orchestrator.js",
     "npm --prefix .gemini test",
     "npm run lint",
@@ -2550,7 +2550,7 @@
     "echo ${x:- #}; cat .env",
     "echo ${x:-<<EOF }\nrm -rf important\nEOF",
     "echo ${x:-<<EOF}\ngit push --force\nEOF}",
-    "echo ${x:-<<EOF }\nnode .gemini/tools/orchestrator/gemini-dir-update.js\nEOF",
+    "echo ${x:-<<EOF }\nnode .gemini/tools/sync/gemini-dir-update.js\nEOF",
     "echo $[1<<EOF]\nrm -rf important\nEOF]",
     "shopt -s extglob\necho @(a|#b); rm -rf important",
     "[[ a == @(b|#c) ]]; rm -rf important",
@@ -2561,7 +2561,7 @@
     "echo \"${x#'\"'}\"; rm -rf important; echo \"'\" #\"",
     "echo \"${x:-\"'\"}\"; git push --force origin main; echo \"'\" #\"",
     "echo \"${x#'\"'}\"; cat .env; echo \"'\" #\"",
-    "echo \"${x:-\"'\"}\"; node .gemini/tools/orchestrator/gemini-dir-update.js; echo \"'\" #\"",
+    "echo \"${x:-\"'\"}\"; node .gemini/tools/sync/gemini-dir-update.js; echo \"'\" #\"",
     "echo '{}' > $\".gemini/settings.json\"",
     "echo '{}' > .gemini/$\"settings\".json",
     "cp /tmp/x .gemini/$\"hooks\"/constants.mjs",
