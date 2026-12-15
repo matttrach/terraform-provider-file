@@ -8,7 +8,8 @@
   local review to Node and rewriting `exercise-cron.sh` in Node
 - Layout: `.gemini/orchestrator/` moved to `.gemini/tools/orchestrator/`, and the local review
   package (`antigravity_orchestrator`) became `.gemini/tools/review/` with the package, import and
-  command name `review`
+  command name `review`. The platform sync moved out of the orchestrator to `.gemini/tools/sync/`,
+  and the daily model exercise to `.gemini/tools/exercise/`.
 
 ## Context
 
@@ -17,16 +18,26 @@ shell only, which fits its job: it builds the development shell, so it has to ru
 toolchain from that shell exists. `.gemini/` keeps each tool in its own directory under
 `.gemini/tools/` and uses three languages:
 
-| Piece                                                     | Language | Size                                    | Runner and toolchain                     |
-| --------------------------------------------------------- | -------- | --------------------------------------- | ---------------------------------------- |
-| Hooks, skills, `tools/orchestrator/`, `tools/productmap/` | Node     | most of the directory                   | node:test, cucumber-js, eslint, prettier |
-| `tools/review/` (local review)                            | Python   | about 3,600 lines, 3,500 lines of tests | pytest, ruff, pyright, uv, Python 3.13   |
-| `tools/orchestrator/exercise-cron.sh`                     | Bash     | 117 lines                               | shellcheck, shfmt                        |
+| Piece                                                    | Language | Size                                    | Runner and toolchain                     |
+| -------------------------------------------------------- | -------- | --------------------------------------- | ---------------------------------------- |
+| Hooks, skills, and the tools except the two pieces below | Node     | most of the directory                   | node:test, cucumber-js, eslint, prettier |
+| `tools/review/` (local review)                           | Python   | about 3,600 lines, 3,500 lines of tests | pytest, ruff, pyright, uv, Python 3.13   |
+| `tools/exercise/exercise-cron.sh`                        | Bash     | 117 lines                               | shellcheck, shfmt                        |
 
-`tools/orchestrator/` is the older developer orchestrator built on the Gemini CLI SDK, which boxes
-each agent into one scoped task; it also holds the platform sync. `tools/review/` is the first of
-the Python tools that call models on Vertex AI directly; later ones (for example a feature tool)
-get their own directory beside it.
+The tools are:
+
+- `tools/orchestrator/`: the older developer orchestrator built on the Gemini CLI SDK, which boxes
+  each agent into one scoped task.
+- `tools/productmap/`: checks that every use case of a product is mapped to tests.
+- `tools/review/`: the bounded local review, the first of the Python tools that call models on
+  Vertex AI directly. Later ones (for example a feature tool) get their own directory beside it.
+- `tools/sync/`: the platform sync (`gemini-dir-update.js`), which installs and updates `.gemini/`
+  in other repositories.
+- `tools/exercise/`: the daily model exercise. cron starts `exercise-cron.sh`, which starts
+  `exercise-agents.js`.
+
+Each tool has its own README and tests, and no tool imports another tool's code. A tool may run
+another tool's command (the sync runs the orchestrator's `install-sdk.js`), and the README says so.
 
 The earlier draft proposed collapsing this to Node only. Two facts rule that out:
 
@@ -46,11 +57,11 @@ has, so any of them can spread.
 
 Each language in `.gemini/` has one stated job, and one test runner per kind of test:
 
-| Language | Job                                                                          | Unit runner | Behavior runner |
-| -------- | ---------------------------------------------------------------------------- | ----------- | --------------- |
-| Node     | Everything by default: hooks, skill scripts, tools, product map, sync        | node:test   | cucumber-js     |
-| Python   | Only tools that drive models on Vertex AI, starting with the local review    | pytest      | cucumber-js     |
-| Bash     | Only startup scripts that must run before Nix is on PATH (cron entry points) | ShellSpec   | ShellSpec       |
+| Language | Job                                                                          | Unit runner       | Behavior runner |
+| -------- | ---------------------------------------------------------------------------- | ----------------- | --------------- |
+| Node     | Everything by default: hooks, skill scripts, tools, product map, sync        | node:test         | cucumber-js     |
+| Python   | Only tools that drive models on Vertex AI, starting with the local review    | pytest            | cucumber-js     |
+| Bash     | Only startup scripts that must run before Nix is on PATH (cron entry points) | shellcheck, shfmt | none            |
 
 1. **Node is the default.** New code in `.gemini/` is Node unless it fits one of the other two jobs.
 2. **Python stays for the model-driven tools.** Review v2 (relate and group, test writer,
@@ -59,16 +70,52 @@ Each language in `.gemini/` has one stated job, and one test runner per kind of 
    under `.gemini/tools/`, with its own uv project file; no Python goes anywhere else in `.gemini/`.
 3. **Bash stays for startup scripts.** `exercise-cron.sh` stays bash and keeps its job small: find
    Nix, enter the dev shell, hand off to Node. Anything with logic beyond that moves into the Node
-   script it starts.
+   script it starts. It is a one-off for Gemini CLI, so it has no ShellSpec examples; shellcheck
+   and shfmt check it, and when it needs a test, node:test runs it as a subprocess.
 4. **One behavior runner across languages.** cucumber-js features drive the command line of the
    Node tools and of the Python local review (as `local-review.feature` already does), so behavior
-   specs stay in one place and one format whatever the implementation language. Bash startup
-   scripts are the exception: their specs use ShellSpec, the same runner `.dev/` uses, because
-   their behavior is environment setup (PATH, profiles, fallbacks) that is easiest to stub in shell.
+   specs stay in one format whatever the implementation language.
 5. **Adding a fourth language, or using Python or Bash outside its job, needs an ADR.**
 6. **Quality bar is unchanged:** 100% line, branch and function coverage for Node tools (the hook
-   excepted, as before), at least 95% for Python, ShellSpec examples for every startup script path
-   (Nix found, profile sourced, Node fallback, Node missing).
+   excepted, as before) and at least 95% for Python.
+7. **Every tool is mapped and tested the same way** (next section).
+
+## Per-tool product map, features and test sizes
+
+Every tool under `.gemini/tools/` carries the same four things, following the test planning in
+_How Google Tests Software_ (James Whittaker, Jason Arbon and Jeff Carollo, 2012) and the test
+sizes in the Google Testing Blog post "Test Sizes" (Simon Stewart, 2010), which _Software
+Engineering at Google_ (Titus Winters, Tom Manshreck and Hyrum Wright, 2020) carries forward in
+chapter 11, "Testing Overview".
+
+1. **A product map from an ACC analysis.** The tool's README (or a `product-map/` directory in the
+   tool) lists:
+   - **Attributes:** the adjectives a user would use for the tool, such as "safe", "bounded" or
+     "repeatable".
+   - **Components:** the nouns, meaning the main parts of the code, such as the CLI, the manifest
+     or the model client.
+   - **Capabilities:** the verbs, meaning what a component does to deliver an attribute, each one
+     testable. A capability sits in the grid cell of its attribute and component.
+   - **Risk:** for each capability, how often it fails and how much a failure costs. Tests start
+     with the highest risks.
+2. **A feature list.** The user-facing features of the tool, each tied to the capabilities it
+   delivers.
+3. **Given/When/Then scenarios for each feature,** in a cucumber-js `.feature` file. Each
+   capability has at least one scenario, and the productmap tool checks that every scenario has
+   steps and tests.
+4. **Small, medium and large tests,** sized by what a test may use rather than by what it covers:
+
+| Size   | Runs on                       | May use                                                                  | Time limit | Runners                                                     |
+| ------ | ----------------------------- | ------------------------------------------------------------------------ | ---------- | ----------------------------------------------------------- |
+| Small  | one process                   | no network, filesystem, subprocess, database, sleep or system properties | 60 s       | node:test or pytest, with fakes passed in                   |
+| Medium | one machine                   | localhost network, filesystem, subprocesses, threads and sleeps          | 300 s      | node:test or pytest with temporary directories, cucumber-js |
+| Large  | several machines or a network | anything, including model APIs, GitHub and other external systems        | 900 s      | cucumber-js or the tool's own command, on a schedule        |
+
+Each test file states its size with a `product-map-tier:` marker (small when absent), so the
+productmap matrix shows which capabilities have tests of each size. Most tests are small, fewer are
+medium and only a few are large, in the proportions _Software Engineering at Google_ recommends.
+Hooks and skills are not tools; they keep the platform-wide map in `.gemini/product-map/` and the
+scenarios in `.gemini/features/`.
 
 ## Consequences
 
@@ -76,14 +123,15 @@ Each language in `.gemini/` has one stated job, and one test runner per kind of 
 - `.gemini/` keeps needing uv and Python 3.13, locally and in every downstream repository that runs
   the local review. CI needs a Python setup step for `.gemini/` (setup-uv pinned by SHA), which is
   still an open item.
-- ShellSpec becomes a `.gemini/` test dependency as well as a `.dev/` one. It comes from the flake,
-  so it adds no new install path.
+- ShellSpec stays a `.dev/` test dependency only.
 - Agents may read and edit everything under `.gemini/tools/`. The agent hook only denies running
   the platform sync (`gemini-dir-update.js`), which overwrites `.gemini/` including the hooks.
-  The `exercise-cron.sh` specs live outside the tool (for example `.gemini/spec/`) so the tool
-  directory holds only what the cron job runs.
+- Each tool needs an ACC analysis, a feature list, scenarios and sized tests before it counts as
+  done. The orchestrator, productmap, review, sync and exercise tools each need this work;
+  `downstream-sync.feature` and `local-review.feature` move into the sync and review tools.
 - The rule is checkable: a later rulecheck rule can flag `.py` files outside a Python tool
-  directory under `.gemini/tools/` and `.sh` files outside the listed startup scripts.
+  directory under `.gemini/tools/`, `.sh` files outside the listed startup scripts, and tools
+  without a feature file or without tests of each size.
 
 ## Alternatives considered
 
