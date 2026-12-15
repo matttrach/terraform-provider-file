@@ -72,6 +72,9 @@ there affects maintainers, not the product.
 - Destroying or recreating `file_local_directory` removes the files in that directory.
 - Plans and applies that change a protected file fail without the HMAC key. Plans and applies that
   do not change it succeed without the key (least privilege).
+- Only a key the person running Terraform supplies (the argument or `TF_FILE_HMAC_SECRET_KEY`)
+  authorizes a change; the key saved in state never does. Terraform sends no configuration on
+  destroy, so destroying or replacing a protected file needs the key in `TF_FILE_HMAC_SECRET_KEY`.
 
 ## Thresholds
 

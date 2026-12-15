@@ -11,6 +11,12 @@ Below is a snippet of calculating the Id in bash, you can see the logic for calc
 The secret key can be sent in to Terraform with the `TF_FILE_HMAC_SECRET_KEY` environment variable so that it stays out of the state,
 or you can add it as an argument when creating the resource.
 
+Only a key you supply verifies the Id: the key saved in state never authorizes a change,
+so removing the argument from your configuration doesn't let anyone change the file.
+Terraform sends no configuration when it destroys a resource, so destroying or replacing a protected file
+(including rotating its key or unprotecting it) needs the existing file's key in the `TF_FILE_HMAC_SECRET_KEY` environment variable.
+To rotate a key in one apply, set the old key in the environment variable and the new key in the `hmac_secret_key` argument.
+
 ```sh
 echo "Test data" > data.txt
 FILEPATH="./data.txt"

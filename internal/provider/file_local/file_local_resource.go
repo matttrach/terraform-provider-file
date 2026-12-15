@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/boolvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -23,6 +24,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	c "github.com/rancher/terraform-provider-file/internal/provider/file_client"
@@ -96,8 +98,10 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"you can pass this value in the environment variable `TF_FILE_HMAC_SECRET_KEY`. " +
 					"The provider will use a hard coded value as the secret key for unprotected files. " +
 					"As this is used to calculate the id of the file, it can't be updated, any change will force a recreate. " +
-					"Since this also protects delete operations, you will need to first remove the old resource from your " +
-					"configuration with the old key, then add a new resource with the new key.",
+					"The key saved in state never authorizes a change: removing this argument doesn't let anyone change the file. " +
+					"Terraform sends no configuration when it destroys a resource, so destroying or replacing a protected file " +
+					"(including rotating its key or unprotecting it) needs the existing file's key in the `TF_FILE_HMAC_SECRET_KEY` environment variable. " +
+					"To rotate the key in one apply, set the old key in the environment variable and the new key in this argument.",
 				Optional:  true,
 				Computed:  true,
 				Sensitive: true,
@@ -122,7 +126,9 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"If the 'id' configured doesn't match what we calculate then the provider will error rather than updating or creating the file. " +
 					"When setting this to true, you will need to either set the `TF_FILE_HMAC_SECRET_KEY` environment variable or set the hmac_secret_key argument. " +
 					"Without the key that verifies the id, plans and applies that create, change or destroy the file fail; " +
-					"plans that leave the file unchanged don't need the key.",
+					"plans that leave the file unchanged don't need the key. " +
+					"Only a key you supply verifies the id, never the key saved in state, " +
+					"and destroying the file needs the key in the `TF_FILE_HMAC_SECRET_KEY` environment variable.",
 				Optional: true,
 				Computed: true,
 				// This tells Terraform that if this argument is changed, then we need to recreate the resource rather than updating it.
@@ -151,17 +157,33 @@ func (r *LocalResource) Configure(_ context.Context, req resource.ConfigureReque
 	}
 }
 
-// ModifyPlan fails the plan for a protected file that is created, changed or destroyed unless the
-// secret key, from the hmac_secret_key argument or the TF_FILE_HMAC_SECRET_KEY environment variable,
-// verifies its id.
+// ModifyPlan fails the plan for a protected file that is created, changed or destroyed unless a
+// secret key supplied by the person running Terraform, from the hmac_secret_key argument or the
+// TF_FILE_HMAC_SECRET_KEY environment variable, verifies its id.
+// The key saved in state never authorizes a change: anyone who can edit the configuration could
+// otherwise remove the argument and change the file with the saved key.
 // A plan that leaves the file unchanged needs no key, so that only the people who change a protected
 // file need its key (least privilege).
 // The prior state is verified so that a protected file can't be changed or destroyed without the key,
 // and the planned values are verified so that a protected file can't be created or rewritten without it.
+// Terraform sends no configuration for a destroy, so destroying or replacing a protected file needs
+// the key in the environment variable. Rotating a key works in one apply with the old key in the
+// environment variable and the new key in the argument.
 // Create, Update and Delete repeat these checks at apply time.
 func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if !req.State.Raw.IsNull() && req.Plan.Raw.Equal(req.State.Raw) {
 		return // no changes to the file
+	}
+	// A configured key that is only known at apply time leaves the planned key unknown,
+	// so check the config to tell it apart from an argument that isn't configured.
+	configuredKey, diags := configuredSecretKey(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if configuredKey.IsUnknown() {
+		// Create, Update and Delete verify the ids with the key once it is known.
+		return
 	}
 	if !req.State.Raw.IsNull() {
 		var state LocalResourceModel
@@ -170,8 +192,7 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 			return
 		}
 		if state.Protected.ValueBool() {
-			key := secretKey(state.HmacSecretKey)
-			if err := validateProtected(true, state.ID.ValueString(), key, state.Contents.ValueString()); err != nil {
+			if err := verifyExisting(state.ID.ValueString(), state.Contents.ValueString(), suppliedKeys(configuredKey)); err != nil {
 				resp.Diagnostics.AddError("Protected file can't be verified: ", "The existing file's id can't be verified: "+err.Error())
 				return
 			}
@@ -189,24 +210,27 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	if !plan.Protected.ValueBool() {
 		return
 	}
-	// A configured key that is only known at apply time leaves the planned key unknown,
-	// so check the config to tell it apart from an argument that isn't configured.
-	var configuredKey types.String
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("hmac_secret_key"), &configuredKey)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if plan.ID.IsUnknown() || plan.Contents.IsUnknown() || configuredKey.IsUnknown() {
+	if plan.ID.IsUnknown() || plan.Contents.IsUnknown() {
 		// Values that are only known at apply time are verified by Create and Update.
 		return
 	}
-	// Use the planned key, as Create and Update do: it is the configured key, or the key saved in
-	// state when the argument is removed, and unknown (so the environment variable is used) when the
-	// argument isn't configured for a new file.
-	key := secretKey(plan.HmacSecretKey)
+	// Use the configured key, as Create and Update do, not the planned key: when the argument is
+	// removed the planned key is the key saved in state, which never authorizes a change.
+	key := secretKey(configuredKey)
 	if err := validateProtected(true, plan.ID.ValueString(), key, plan.Contents.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Protected file can't be verified: ", err.Error())
 	}
+}
+
+// configuredSecretKey returns the hmac_secret_key argument from the configuration,
+// or a null value when there is no configuration (Terraform sends none for a destroy).
+func configuredSecretKey(ctx context.Context, config tfsdk.Config) (types.String, diag.Diagnostics) {
+	if config.Raw.IsNull() {
+		return types.StringNull(), nil
+	}
+	var key types.String
+	diags := config.GetAttribute(ctx, path.Root("hmac_secret_key"), &key)
+	return key, diags
 }
 
 // secretKey returns the configured key, falling back to the TF_FILE_HMAC_SECRET_KEY environment variable.
@@ -215,6 +239,35 @@ func secretKey(configured types.String) string {
 		return key
 	}
 	return os.Getenv(hmacSecretKeyEnv)
+}
+
+// suppliedKeys returns the keys supplied by the person running Terraform: the configured key and
+// the TF_FILE_HMAC_SECRET_KEY environment variable. The key saved in state is never one of them.
+func suppliedKeys(configured types.String) []string {
+	var keys []string
+	if key := configured.ValueString(); key != "" {
+		keys = append(keys, key)
+	}
+	if key := os.Getenv(hmacSecretKeyEnv); key != "" && (len(keys) == 0 || keys[0] != key) {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// verifyExisting checks that one of the supplied keys verifies the id of an existing protected file.
+// Accepting either key lets a key be rotated in one apply: the old key in the environment variable
+// verifies the existing file, and the new key in the argument verifies the planned file.
+func verifyExisting(id string, contents string, keys []string) error {
+	if len(keys) == 0 {
+		return validateProtected(true, id, "", contents)
+	}
+	var err error
+	for _, key := range keys {
+		if err = validateProtected(true, id, key, contents); err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // We should:
@@ -237,14 +290,20 @@ func (r *LocalResource) Create(ctx context.Context, req resource.CreateRequest, 
 	directory := plan.Directory.ValueString()
 	contents := plan.Contents.ValueString()
 	permString := plan.Permissions.ValueString()
-	hmacSecretKey := plan.HmacSecretKey.ValueString()
 	protected := plan.Protected.ValueBool()
 
-	key := hmacSecretKey
+	// Verify with the configured key, not the planned key, so that the key saved in state never
+	// authorizes a change (see ModifyPlan).
+	configuredKey, diags := configuredSecretKey(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	key := configuredKey.ValueString()
 	if key == "" {
-		key = os.Getenv("TF_FILE_HMAC_SECRET_KEY")
-		if key != "" {
-			// key was in the environment, so we want to keep the secret key empty
+		key = os.Getenv(hmacSecretKeyEnv)
+		if plan.HmacSecretKey.IsUnknown() {
+			// the key isn't configured, so we want to keep the secret key empty in state
 			plan.HmacSecretKey = types.StringValue("")
 		}
 	}
@@ -354,13 +413,16 @@ func (r *LocalResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	cContents := config.Contents.ValueString()
 	cDirectory := config.Directory.ValueString()
 	cPerm := config.Permissions.ValueString()
-	cHmacSecretKey := config.HmacSecretKey.ValueString()
 	cProtected := config.Protected.ValueBool()
 
-	cKey := cHmacSecretKey
-	if cKey == "" {
-		cKey = os.Getenv("TF_FILE_HMAC_SECRET_KEY")
+	// Verify with the keys supplied by the person running Terraform, never the key saved in state:
+	// when the argument is removed the planned key is the saved key (see ModifyPlan).
+	configuredKey, diags := configuredSecretKey(ctx, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	cKey := secretKey(configuredKey)
 	if cProtected {
 		// this only validates that the key given was correctly used to generate the id, it doesn't actually protect the file
 		err := validateProtected(cProtected, cID, cKey, cContents)
@@ -389,17 +451,11 @@ func (r *LocalResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	rName := reality.Name.ValueString()
 	rContents := reality.Contents.ValueString()
 	rDirectory := reality.Directory.ValueString()
-	rHmacSecretKey := reality.HmacSecretKey.ValueString()
 	rProtected := reality.Protected.ValueBool()
 
-	rKey := rHmacSecretKey
-	if rKey == "" {
-		rKey = os.Getenv("TF_FILE_HMAC_SECRET_KEY")
-	}
 	if rProtected {
-		// if the key was previously coded into the config then this only verifies that it was used to calculate the id properly
-		// if the key is being given in the environment variable, this validates that the given key can calculate the previous id
-		err := validateProtected(rProtected, rID, rKey, rContents) // how do I rotate keys? you can't, just remake the file, an id should be variable
+		// this validates that a supplied key can calculate the previous id
+		err := verifyExisting(rID, rContents, suppliedKeys(configuredKey))
 		if err != nil {
 			resp.Diagnostics.AddError("Error updating file: ", err.Error())
 			return
@@ -441,15 +497,13 @@ func (r *LocalResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 
 	protected := state.Protected.ValueBool()
 	id := state.ID.ValueString()
-	key := state.HmacSecretKey.ValueString()
-	if key == "" {
-		key = os.Getenv("TF_FILE_HMAC_SECRET_KEY")
-	}
 	contents := state.Contents.ValueString()
 
 	// we need to validate the id before we can delete a protected file
+	// Terraform sends no configuration for a destroy, so only the environment variable supplies a key;
+	// the key saved in state never authorizes a change.
 	if protected {
-		err := validateProtected(protected, id, key, contents)
+		err := verifyExisting(id, contents, suppliedKeys(types.StringNull()))
 		if err != nil {
 			resp.Diagnostics.AddError("Error deleting file: ", err.Error())
 			return

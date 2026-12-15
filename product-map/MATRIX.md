@@ -144,7 +144,7 @@ Audience: users. Scenarios: `features/users/protected-files.feature`.
 
 | Use case                                                                                             | Tier   | Uses         | Scenarios | Status  | Tests                          |
 | ---------------------------------------------------------------------------------------------------- | ------ | ------------ | --------- | ------- | ------------------------------ |
-| `key-required`: I make sure nobody can change a sensitive file without the secret key                | medium | `file_local` | 8         | covered | `test/bdd/users/users_test.go` |
+| `key-required`: I make sure nobody can change a sensitive file without the secret key                | medium | `file_local` | 11        | covered | `test/bdd/users/users_test.go` |
 | `keyless-unchanged`: People without the key can still plan and apply when they don't change the file | medium | `file_local` | 2         | covered | `test/bdd/users/users_test.go` |
 
 ### Recover files from state (`state-recovery`)

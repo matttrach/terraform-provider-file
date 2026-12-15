@@ -16,6 +16,8 @@ const (
 	planTestContents = "protected contents"
 	// printf '%s' "protected contents" | openssl dgst -sha256 -hmac "plan-test-key"  #.
 	planTestID = "ff255e6e21d7c9efff820b1fe9ee418c852385e3e7941fb11ed1805cfbe0a2a0"
+	// printf '%s' "protected contents" | openssl dgst -sha256 -hmac "the-new-key"  #.
+	rotatedID = "06871ecd9d8a533521227fa288b88b3173abfb8377ba85c03b945ea5e202f384"
 )
 
 // unknown marks an attribute value that is only known at apply time.
@@ -55,9 +57,9 @@ func protectedAttrs(id any, key any) map[string]any {
 	return attrs
 }
 
-// withPermissions returns attrs with the permissions attribute set to perm.
-func withPermissions(attrs map[string]any, perm string) map[string]any {
-	attrs["permissions"] = perm
+// withChangedPermissions returns attrs with the permissions attribute changed to "0644".
+func withChangedPermissions(attrs map[string]any) map[string]any {
+	attrs["permissions"] = "0644"
 	return attrs
 }
 
@@ -153,22 +155,68 @@ func TestLocalResourceModifyPlan(t *testing.T) {
 		},
 		{
 			name:    "permissions change without a key",
-			req:     modifyPlanRequest(withPermissions(protectedAttrs(planTestID, nil), "0644"), withPermissions(protectedAttrs(planTestID, ""), "0644"), protectedAttrs(planTestID, "")),
+			req:     modifyPlanRequest(withChangedPermissions(protectedAttrs(planTestID, nil)), withChangedPermissions(protectedAttrs(planTestID, "")), protectedAttrs(planTestID, "")),
 			wantErr: "existing file's id can't be verified",
 		},
 		{
-			name: "update verifies the existing file with the key saved in state",
-			req:  modifyPlanRequest(protectedAttrs(planTestID, planTestKey), protectedAttrs(planTestID, planTestKey), protectedAttrs(planTestID, planTestKey)),
+			name: "update verifies the existing file with the key in the configuration",
+			req: modifyPlanRequest(
+				withChangedPermissions(protectedAttrs(planTestID, planTestKey)),
+				withChangedPermissions(protectedAttrs(planTestID, planTestKey)),
+				protectedAttrs(planTestID, planTestKey),
+			),
 		},
 		{
-			// UseStateForUnknown plans the key saved in state, which Update uses too.
-			name: "no-op after removing the key argument uses the key saved in state",
+			name: "update verifies the existing file with the key in the environment",
+			env:  planTestKey,
+			req: modifyPlanRequest(
+				withChangedPermissions(protectedAttrs(planTestID, nil)),
+				withChangedPermissions(protectedAttrs(planTestID, planTestKey)),
+				protectedAttrs(planTestID, planTestKey),
+			),
+		},
+		{
+			// UseStateForUnknown plans the key saved in state, so a plan that changes nothing else is a no-op.
+			name: "no-op after removing the key argument needs no key",
 			req:  modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, planTestKey), protectedAttrs(planTestID, planTestKey)),
 		},
 		{
-			name:    "no-op after removing the key argument with the wrong key saved in state",
-			req:     modifyPlanRequest(protectedAttrs(planTestID, nil), protectedAttrs(planTestID, "the-wrong-key"), protectedAttrs(planTestID, planTestKey)),
-			wantErr: "doesn't match our calculations",
+			// Anyone who can read the state has the saved key, so it never authorizes a change.
+			name: "update after removing the key argument rejects the key saved in state",
+			req: modifyPlanRequest(
+				withChangedPermissions(protectedAttrs(planTestID, nil)),
+				withChangedPermissions(protectedAttrs(planTestID, planTestKey)),
+				protectedAttrs(planTestID, planTestKey),
+			),
+			wantErr: "existing file's id can't be verified",
+		},
+		{
+			name: "update with a configured key that is only known at apply time is verified at apply time",
+			req: modifyPlanRequest(
+				withChangedPermissions(protectedAttrs(planTestID, unknown)),
+				withChangedPermissions(protectedAttrs(planTestID, unknown)),
+				protectedAttrs(planTestID, planTestKey),
+			),
+		},
+		{
+			// Rotating the key replaces the file: the old key in the environment verifies the
+			// existing file and the new key in the configuration verifies the new one.
+			name: "key rotation with the old key in the environment",
+			env:  planTestKey,
+			req: modifyPlanRequest(
+				protectedAttrs(rotatedID, "the-new-key"),
+				protectedAttrs(rotatedID, "the-new-key"),
+				protectedAttrs(planTestID, planTestKey),
+			),
+		},
+		{
+			name: "key rotation without the old key",
+			req: modifyPlanRequest(
+				protectedAttrs(rotatedID, "the-new-key"),
+				protectedAttrs(rotatedID, "the-new-key"),
+				protectedAttrs(planTestID, planTestKey),
+			),
+			wantErr: "existing file's id can't be verified",
 		},
 		{
 			name:    "update from a protected file without a key",
@@ -184,6 +232,12 @@ func TestLocalResourceModifyPlan(t *testing.T) {
 			name:    "destroy without a key",
 			req:     modifyPlanRequest(nil, nil, protectedAttrs(planTestID, "")),
 			wantErr: "existing file's id can't be verified",
+		},
+		{
+			// Terraform sends no configuration when it plans a destroy, so only the environment authorizes it.
+			name:    "destroy rejects the key saved in state",
+			req:     modifyPlanRequest(nil, nil, protectedAttrs(planTestID, planTestKey)),
+			wantErr: "no hmac secret key was provided",
 		},
 		{
 			name:    "destroy with the wrong key in the environment",

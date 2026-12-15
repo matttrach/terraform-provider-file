@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -507,6 +508,129 @@ func TestLocalResourceDelete(t *testing.T) {
 	})
 }
 
+// protectedKeyTestID is the id of protectedKeyTestContents under protectedKeyTestKey.
+const (
+	protectedKeyTestKey      = "this-is-a-test-key"
+	protectedKeyTestContents = "this is a test"
+	protectedKeyTestID       = "4ccd8ec7ea24e0524c8aba459fbf3a2649ec3cd96a1c8f9dfb326cc57a9d3127"
+)
+
+// protectedFile returns the attributes of a protected file whose key is saved in state.
+func protectedFile(perm string) map[string]string {
+	return map[string]string{
+		"id":              protectedKeyTestID,
+		"name":            "protected_keys.tmp",
+		"directory":       defaultDirectory,
+		"permissions":     perm,
+		"contents":        protectedKeyTestContents,
+		"protected":       "true",
+		"hmac_secret_key": protectedKeyTestKey,
+	}
+}
+
+// TestLocalResourceUpdateProtectedKeys checks that only a key supplied by the person running
+// Terraform (the hmac_secret_key argument or the environment variable) authorizes an update to a
+// protected file. The key saved in state never does: anyone who can read the state has it.
+func TestLocalResourceUpdateProtectedKeys(t *testing.T) {
+	withoutKey := protectedFile("0644")
+	withoutKey["hmac_secret_key"] = ""
+	testCases := []struct {
+		name    string
+		env     string
+		config  map[string]string
+		wantErr string
+	}{
+		{name: "key in the configuration", config: protectedFile("0644")},
+		{name: "key in the environment after removing the argument", env: protectedKeyTestKey, config: withoutKey},
+		{name: "key saved in state only", config: withoutKey, wantErr: "no hmac secret key was provided"},
+		{name: "wrong key in the environment", env: "the-wrong-key", config: withoutKey, wantErr: "doesn't match our calculations"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(hmacSecretKeyEnv, tc.env)
+			fit := LocalResource{client: &c.MemoryFileClient{}}
+			if err := fit.client.Create(defaultDirectory, "protected_keys.tmp", protectedKeyTestContents, defaultPerm); err != nil {
+				t.Fatalf("Error setting up: %v", err)
+			}
+			// UseStateForUnknown plans the key saved in state when the argument is removed.
+			req := getUpdateRequest(t, map[string]map[string]string{
+				"priorState": protectedFile(defaultPerm),
+				"plan":       protectedFile("0644"),
+				"config":     tc.config,
+			})
+			r := getUpdateResponseContainer()
+			fit.Update(context.Background(), req, &r)
+			perm, _, err := fit.client.Read(defaultDirectory, "protected_keys.tmp")
+			if err != nil {
+				t.Fatalf("Failed to read file after update: %v", err)
+			}
+			if tc.wantErr == "" {
+				if r.Diagnostics.HasError() {
+					t.Fatalf("Update() returned errors: %v", r.Diagnostics)
+				}
+				if perm != "0644" {
+					t.Errorf("permissions after update = %s, want 0644", perm)
+				}
+				return
+			}
+			if !r.Diagnostics.HasError() {
+				t.Fatalf("Update() succeeded, want an error containing %q", tc.wantErr)
+			}
+			if got := r.Diagnostics.Errors()[0].Detail(); !strings.Contains(got, tc.wantErr) {
+				t.Errorf("Update() error = %q, want it to contain %q", got, tc.wantErr)
+			}
+			if perm != defaultPerm {
+				t.Errorf("permissions after a rejected update = %s, want %s", perm, defaultPerm)
+			}
+		})
+	}
+}
+
+// TestLocalResourceDeleteProtectedKeys checks that deleting a protected file needs the key in the
+// environment: Terraform doesn't send the configuration to Delete, and the key saved in state
+// never authorizes a change.
+func TestLocalResourceDeleteProtectedKeys(t *testing.T) {
+	testCases := []struct {
+		name    string
+		env     string
+		wantErr string
+	}{
+		{name: "key in the environment", env: protectedKeyTestKey},
+		{name: "key saved in state only", wantErr: "no hmac secret key was provided"},
+		{name: "wrong key in the environment", env: "the-wrong-key", wantErr: "doesn't match our calculations"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(hmacSecretKeyEnv, tc.env)
+			fit := LocalResource{client: &c.MemoryFileClient{}}
+			if err := fit.client.Create(defaultDirectory, "protected_keys.tmp", protectedKeyTestContents, defaultPerm); err != nil {
+				t.Fatalf("Error setting up: %v", err)
+			}
+			r := getDeleteResponseContainer()
+			fit.Delete(context.Background(), getDeleteRequest(t, protectedFile(defaultPerm)), &r)
+			_, _, err := fit.client.Read(defaultDirectory, "protected_keys.tmp")
+			if tc.wantErr == "" {
+				if r.Diagnostics.HasError() {
+					t.Fatalf("Delete() returned errors: %v", r.Diagnostics)
+				}
+				if err == nil || err.Error() != "file not found" {
+					t.Errorf("file still exists after delete (read error: %v)", err)
+				}
+				return
+			}
+			if !r.Diagnostics.HasError() {
+				t.Fatalf("Delete() succeeded, want an error containing %q", tc.wantErr)
+			}
+			if got := r.Diagnostics.Errors()[0].Detail(); !strings.Contains(got, tc.wantErr) {
+				t.Errorf("Delete() error = %q, want it to contain %q", got, tc.wantErr)
+			}
+			if err != nil {
+				t.Errorf("file is gone after a rejected delete: %v", err)
+			}
+		})
+	}
+}
+
 // *** Test Helper Functions *** //
 
 func getCreateRequest(t *testing.T, data map[string]string) resource.CreateRequest {
@@ -532,10 +656,36 @@ func getCreateRequest(t *testing.T, data map[string]string) resource.CreateReque
 	}
 	planValue := tftypes.NewValue(getObjectAttributeTypes(), planMap)
 	return resource.CreateRequest{
+		Config: getConfig(t, data),
 		Plan: tfsdk.Plan{
 			Raw:    planValue,
 			Schema: getLocalResourceSchema().Schema,
 		},
+	}
+}
+
+// getConfig builds the configuration that matches a plan: values that are empty in the plan
+// (computed by the provider) aren't configured.
+func getConfig(t *testing.T, data map[string]string) tfsdk.Config {
+	configMap := make(map[string]tftypes.Value)
+	for key, attrType := range getObjectAttributeTypes().AttributeTypes {
+		value := data[key]
+		switch {
+		case value == "":
+			configMap[key] = tftypes.NewValue(attrType, nil)
+		case attrType.Is(tftypes.Bool):
+			v, err := strconv.ParseBool(value)
+			if err != nil {
+				t.Errorf("Error converting %s to bool %s: ", value, err.Error())
+			}
+			configMap[key] = tftypes.NewValue(tftypes.Bool, v)
+		default:
+			configMap[key] = tftypes.NewValue(tftypes.String, value)
+		}
+	}
+	return tfsdk.Config{
+		Raw:    tftypes.NewValue(getObjectAttributeTypes(), configMap),
+		Schema: getLocalResourceSchema().Schema,
 	}
 }
 func getCreateResponseContainer() resource.CreateResponse {
@@ -650,7 +800,12 @@ func getUpdateRequest(t *testing.T, data map[string]map[string]string) resource.
 	}
 	planValue := tftypes.NewValue(getObjectAttributeTypes(), planMap)
 
+	config := data["config"]
+	if config == nil {
+		config = data["plan"]
+	}
 	return resource.UpdateRequest{
+		Config: getConfig(t, config),
 		State: tfsdk.State{
 			Raw:    priorStateValue,
 			Schema: getLocalResourceSchema().Schema,

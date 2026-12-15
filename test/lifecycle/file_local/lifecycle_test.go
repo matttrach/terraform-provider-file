@@ -164,21 +164,29 @@ func TestLifecycleFileLocal(t *testing.T) {
 		}},
 		// product-map: file_local replace:hmac_secret_key
 		lifecycle.Step{Name: "hmac key rotation replaces the file", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			// the old key verifies the existing file from the environment, the new key comes from the configuration
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, "") })
+			w.Setenv(hmacKeyEnv, "key-one")
 			p.extra = protectedExtra("key-two", p.contents)
 			w.Config(config(a, b, p))
 			lifecycle.RequireAction(t, w.Plan(), "file_local.protected", lifecycle.ActionReplace)
 			w.Apply()
 			w.RequireFile("protected.txt", "secret two", 0o600)
 			w.RequireNoChanges()
+			w.Setenv(hmacKeyEnv, "")
 		}},
 		// product-map: file_local replace:protected
 		lifecycle.Step{Name: "unprotecting a protected file replaces it", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			// destroying the protected file needs its key in the environment
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, "") })
+			w.Setenv(hmacKeyEnv, "key-two")
 			p.extra = ""
 			w.Config(config(a, b, p))
 			lifecycle.RequireAction(t, w.Plan(), "file_local.protected", lifecycle.ActionReplace)
 			w.Apply()
 			w.RequireFile("protected.txt", "secret two", 0o600)
 			w.RequireNoChanges()
+			w.Setenv(hmacKeyEnv, "")
 		}},
 		// product-map: file_local drift
 		lifecycle.Step{Name: "edited contents drift is restored", Run: func(t *testing.T, w *lifecycle.Workspace) {
@@ -350,8 +358,9 @@ func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 }
 
 // TestLifecycleFileLocalKeyArgumentRemoved checks a protected file whose hmac_secret_key argument
-// is removed from the configuration after create: the key saved in state still verifies it, as it
-// always has at apply time, so plan, update and destroy keep working without the environment variable.
+// is removed from the configuration after create: the key saved in state never authorizes a change,
+// so a plan that leaves the file unchanged still succeeds, but changing or destroying the file needs
+// the key in the environment variable.
 func TestLifecycleFileLocalKeyArgumentRemoved(t *testing.T) {
 	t.Parallel()
 	ws := lifecycle.New(t)
@@ -373,15 +382,38 @@ func TestLifecycleFileLocalKeyArgumentRemoved(t *testing.T) {
 			w.Config(withoutKey(p).hcl())
 			w.RequireNoChanges()
 		}},
-		lifecycle.Step{Name: "update verifies with the key saved in state", Run: func(t *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "update rejects the key saved in state", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Config(withoutKey(p).hcl()) })
+			changed := p
+			changed.contents = "saved secret two"
+			w.Config(withoutKey(changed).hcl())
+			requirePlanRejected(t, w, "existing file's id can't be verified")
+			if _, err := w.ApplyE(); err == nil {
+				t.Fatal("apply succeeded with only the key saved in state")
+			}
+			w.RequireFile("p.txt", "saved secret", 0o600)
+			w.Config(withoutKey(p).hcl())
+		}},
+		lifecycle.Step{Name: "update verifies with the key in the environment", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, "") })
+			w.Setenv(hmacKeyEnv, key)
 			p.contents = "saved secret two"
 			w.Config(withoutKey(p).hcl())
 			lifecycle.RequireAction(t, w.Plan(), "file_local.p", lifecycle.ActionUpdate)
 			w.Apply()
 			w.RequireFile("p.txt", "saved secret two", 0o600)
 			w.RequireNoChanges()
+			w.Setenv(hmacKeyEnv, "")
 		}},
-		lifecycle.Step{Name: "destroy verifies with the key saved in state", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+		lifecycle.Step{Name: "destroy rejects the key saved in state", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			if _, err := w.DestroyE(); err == nil {
+				t.Fatal("destroy succeeded with only the key saved in state")
+			}
+			w.RequireState("file_local.p")
+			w.RequireFile("p.txt", "saved secret two", 0o600)
+		}},
+		lifecycle.Step{Name: "destroy verifies with the key in the environment", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, key)
 			w.Destroy()
 			w.RequireState()
 			w.RequireAbsent("p.txt")
