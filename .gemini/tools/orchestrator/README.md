@@ -29,8 +29,7 @@ The central execution engine using the official `@google/gemini-cli-sdk` SDK. It
 ## 2. Supporting Utilities
 
 - **`install-sdk.js`**: Automated builder and installer for `@google/gemini-cli-sdk`.
-- **`gemini-dir-update.js`**: Installs or updates the `.gemini` platform directory in a target repository from a canonical source (`npm --prefix .gemini run update -- <source-path>`), pruning only files recorded in `.gemini/.platform-manifest.json`. An obsolete platform file from a sync before the manifest existed is removed only when its content matches a shipped version; other leftovers are listed in the sync output for you to delete by hand.
 - **`inspect-prompts.js`**: Inspection utility for orchestrator prompts and agent declarations.
-- **`exercise-agents.js`**: Automated multi-model quota check and daily smoke test.
-- **`exercise-cron.sh`**: Headless runner for agent health checks.
 - **`lib/`**: Deterministic modular libraries supporting agent execution, Ralph review loop, and QA pipeline.
+
+The platform sync and the daily model exercise are their own tools: see [`../sync/`](../sync/README.md) and [`../exercise/`](../exercise/README.md).

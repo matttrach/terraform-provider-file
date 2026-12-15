@@ -36,7 +36,7 @@
           ".gemini/tools/orchestrator/lib/**/*.test.js",
           ".gemini/skills/**/tests/**/*.test.js",
           ".gemini/hooks/**/*.test.js",
-          ".gemini/tools/productmap/tests/*.test.js"
+          ".gemini/tools/*/tests/*.test.js"
         ]
       },
       "go": {

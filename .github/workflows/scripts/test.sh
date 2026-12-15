@@ -99,6 +99,12 @@ run_agent_script_tests() {
   if [[ -d ".gemini/tools/productmap" ]]; then
     test_dirs+=(".gemini/tools/productmap")
   fi
+  if [[ -d ".gemini/tools/exercise" ]]; then
+    test_dirs+=(".gemini/tools/exercise")
+  fi
+  if [[ -d ".gemini/tools/sync" ]]; then
+    test_dirs+=(".gemini/tools/sync")
+  fi
 
   if [[ ${#test_dirs[@]} -eq 0 ]]; then
     echo "No agent script or hook directories found"

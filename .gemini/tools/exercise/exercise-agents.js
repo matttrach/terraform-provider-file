@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GeminiCliAgent } from '@google/gemini-cli-sdk';
-import { getGeminiTmpDir, getRepoRoot } from './lib/utils.js';
+import { getGeminiTmpDir, getRepoRoot } from './lib/paths.js';
 
 // Open/Closed Principle compliant: Load models dynamically via environment variables with a safe fallback
 export const DEFAULT_EXERCISE_MODELS = [

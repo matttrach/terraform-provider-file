@@ -1,6 +1,7 @@
 # Proposed: one job per language in platform directories
 
-- Status: Proposed (needs approval before any work starts)
+- Status: Proposed (needs approval before any work starts). The tool moves are done; the per-tool
+  product maps, features and sized tests are planned for the next PR.
 - Date: 2026-12-14
 - Builds on: [0009](../0009-self-contained-platform-directories.md) ("Larger rewrites get their own
   ADR"), [0008](../0008-bounded-local-review.md)
@@ -82,7 +83,10 @@ Each language in `.gemini/` has one stated job, and one test runner per kind of 
 
 ## Per-tool product map, features and test sizes
 
-Every tool under `.gemini/tools/` carries the same four things, following the test planning in
+Every tool stands alone and is treated as its own product. That covers each tool under
+`.gemini/tools/` and each of this repository's own tools under `tools/` (`rulecheck`,
+`copilot-audit`, `verify-summary`, `review` and `validate-commit.js`). Each one carries the same
+four things, following the test planning in
 _How Google Tests Software_ (James Whittaker, Jason Arbon and Jeff Carollo, 2012) and the test
 sizes in the Google Testing Blog post "Test Sizes" (Simon Stewart, 2010), which _Software
 Engineering at Google_ (Titus Winters, Tom Manshreck and Hyrum Wright, 2020) carries forward in
@@ -115,7 +119,8 @@ Each test file states its size with a `product-map-tier:` marker (small when abs
 productmap matrix shows which capabilities have tests of each size. Most tests are small, fewer are
 medium and only a few are large, in the proportions _Software Engineering at Google_ recommends.
 Hooks and skills are not tools; they keep the platform-wide map in `.gemini/product-map/` and the
-scenarios in `.gemini/features/`.
+scenarios in `.gemini/features/`. `exercise-cron.sh` is a narrow startup script, not a product, so
+it gets no map of its own; the `exercise-agents.js` it starts is covered with the exercise tool.
 
 ## Consequences
 
@@ -127,8 +132,10 @@ scenarios in `.gemini/features/`.
 - Agents may read and edit everything under `.gemini/tools/`. The agent hook only denies running
   the platform sync (`gemini-dir-update.js`), which overwrites `.gemini/` including the hooks.
 - Each tool needs an ACC analysis, a feature list, scenarios and sized tests before it counts as
-  done. The orchestrator, productmap, review, sync and exercise tools each need this work;
-  `downstream-sync.feature` and `local-review.feature` move into the sync and review tools.
+  done. The orchestrator, productmap, review, sync and exercise tools in `.gemini/tools/`, and
+  `rulecheck`, `copilot-audit`, `verify-summary`, `review` and `validate-commit.js` in `tools/`,
+  each need this work; `downstream-sync.feature` and `local-review.feature` move into the sync and
+  review tools.
 - The rule is checkable: a later rulecheck rule can flag `.py` files outside a Python tool
   directory under `.gemini/tools/`, `.sh` files outside the listed startup scripts, and tools
   without a feature file or without tests of each size.

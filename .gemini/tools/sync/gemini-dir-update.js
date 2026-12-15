@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { DEFAULT_PRODUCT_ROOTS, detectProductRoots } from '../../skills/git/scripts/product-roots.js';
-import { isMainModule } from './lib/is-main-module.js';
+import { isMainModule } from '../../skills/git/scripts/is-main-module.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,8 +43,8 @@ Options:
   -h, --help                Show this help message
 
 Examples:
-  node .gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini
-  node .gemini/tools/orchestrator/gemini-dir-update.js --source /path/to/canonical-repo
+  node .gemini/tools/sync/gemini-dir-update.js /path/to/canonical-repo/.gemini
+  node .gemini/tools/sync/gemini-dir-update.js --source /path/to/canonical-repo
   ./gemini-dir-update.js /path/to/canonical-repo/.gemini
 `.trim();
 
@@ -1153,7 +1153,7 @@ export async function ensureMakefileTargets(targetRoot, { dryRun = false, log = 
 export async function ensureRootWrapper(targetRoot, { dryRun = false, log = console.log } = {}) {
   const rootScriptPath = path.join(targetRoot, 'gemini-dir-update.js');
   const wrapperContent = `#!/usr/bin/env node
-import('./.gemini/tools/orchestrator/gemini-dir-update.js')
+import('./.gemini/tools/sync/gemini-dir-update.js')
   .then((m) => m.main())
   .catch((err) => {
     console.error(err);

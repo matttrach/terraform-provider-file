@@ -16,7 +16,7 @@ lint-go:
 	@if [ -f go.mod ]; then golangci-lint run; else echo "Skipping lint-go: no go.mod found"; fi
 
 lint-scripts:
-	eslint .github/workflows/scripts/ .gemini/tools/orchestrator/ .gemini/hooks/ .gemini/skills/ .gemini/tools/productmap/ .gemini/features/ tools/
+	eslint .github/workflows/scripts/ .gemini/tools/orchestrator/ .gemini/hooks/ .gemini/skills/ .gemini/tools/productmap/ .gemini/tools/exercise/ .gemini/tools/sync/ .gemini/features/ tools/
 
 # Python tools under .gemini/tools (each is a uv project): ruff lint and format check, pyright.
 REVIEW_DIR := .gemini/tools/review
@@ -90,7 +90,7 @@ large: testlarge
 acc: testacc
 
 test-scripts:
-	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/tools/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js" ".gemini/tools/productmap/tests/*.test.js"
+	node --test "tools/**/*.test.js" ".github/workflows/scripts/tests/**/*.test.js" ".gemini/tools/orchestrator/lib/**/*.test.js" ".gemini/hooks/**/*.test.js" ".gemini/skills/**/tests/**/*.test.js" ".gemini/tools/*/tests/*.test.js"
 
 test-python:
 	cd $(REVIEW_DIR) && uv run pytest -q

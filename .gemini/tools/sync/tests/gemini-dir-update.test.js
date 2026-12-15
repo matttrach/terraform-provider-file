@@ -1071,7 +1071,7 @@ test('gemini-dir-update unit tests', async (t) => {
     await fs.mkdir(repoDir, { recursive: true });
     const restyled = [
       '#!/usr/bin/env node',
-      'import("./.gemini/tools/orchestrator/gemini-dir-update.js")',
+      'import("./.gemini/tools/sync/gemini-dir-update.js")',
       '    .then((m) => m.main())',
       '    .catch((err) => {',
       '        console.error(err);',
@@ -1093,7 +1093,7 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(res1.created, true);
 
     const wrapperContent = await fs.readFile(path.join(repoDir, 'gemini-dir-update.js'), 'utf8');
-    assert.ok(wrapperContent.includes("import('./.gemini/tools/orchestrator/gemini-dir-update.js')"));
+    assert.ok(wrapperContent.includes("import('./.gemini/tools/sync/gemini-dir-update.js')"));
     assert.ok(wrapperContent.includes('process.exitCode = 1;'));
 
     const st1 = await fs.stat(path.join(repoDir, 'gemini-dir-update.js'));

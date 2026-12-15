@@ -8,7 +8,9 @@ This document defines the operating contract between the `.gemini/` directory an
 
 The `.gemini/` directory is a self-contained, language-agnostic agent orchestration platform. It houses:
 
-- The programmatic developer orchestrator and multi-agent Ralph review loop (`.gemini/tools/orchestrator/`), built on the Gemini CLI SDK, and the platform sync (`.gemini/tools/orchestrator/gemini-dir-update.js`).
+- The programmatic developer orchestrator and multi-agent Ralph review loop (`.gemini/tools/orchestrator/`), built on the Gemini CLI SDK.
+- The platform sync (`.gemini/tools/sync/`), which installs and updates `.gemini/` in other repositories. See its [README](tools/sync/README.md).
+- The model exercise (`.gemini/tools/exercise/`), a cron job that sends one greeting to each Gemini model through the SDK each morning, which starts the daily quota window and checks that every model answers. See its [README](tools/exercise/README.md).
 - The bounded local review (`.gemini/tools/review/`), a Python tool on Vertex AI that `make local-review` runs. See its [README](tools/review/README.md).
 - Agent command guard for the pre-tool hooks of Gemini CLI, Claude Code, and agy (`.gemini/hooks/block-restricted-commands.mjs`). The first argument names the agent (`claude` or `agy`; no argument is Gemini CLI).
 - Specialized skills for git, GitHub PRs, GitHub issues, GitHub Actions CI, code validation, and codebase search (`.gemini/skills/`).
@@ -165,8 +167,8 @@ node .gemini/tools/orchestrator/orchestrator.js
 To update or install `.gemini` in any host repository from an up-to-date source location:
 
 ```bash
-# Direct orchestrator script invocation
-node .gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini
+# Direct script invocation
+node .gemini/tools/sync/gemini-dir-update.js /path/to/canonical-repo/.gemini
 
 # Via npm script
 npm --prefix .gemini run update -- /path/to/canonical-repo/.gemini
@@ -175,12 +177,13 @@ npm --prefix .gemini run update -- /path/to/canonical-repo/.gemini
 ./gemini-dir-update.js /path/to/canonical-repo/.gemini
 
 # Preview changes without modifying disk
-node .gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini --dry-run
+node .gemini/tools/sync/gemini-dir-update.js /path/to/canonical-repo/.gemini --dry-run
 ```
 
 How the update picks its target and what it removes:
 
-- **First sync after the `tools/` move.** The orchestrator moved from `.gemini/orchestrator/` to `.gemini/tools/orchestrator/`. A target's older copy of the sync expects the old layout and refuses the new source, so run the source's own script the first time: `node /path/to/canonical-repo/.gemini/tools/orchestrator/gemini-dir-update.js /path/to/canonical-repo/.gemini`. The manifest prunes the old `.gemini/orchestrator/` files and the stale `.agents/orchestrator` link.
+- **First sync after the `tools/` move.** The orchestrator moved from `.gemini/orchestrator/` to `.gemini/tools/orchestrator/`. A target's older copy of the sync expects the old layout and refuses the new source, so run the source's own script the first time: `node /path/to/canonical-repo/.gemini/tools/sync/gemini-dir-update.js /path/to/canonical-repo/.gemini`. The manifest prunes the old `.gemini/orchestrator/` files and the stale `.agents/orchestrator` link.
+- **First sync after the sync moved to `tools/sync/`.** The sync moved from `.gemini/tools/orchestrator/gemini-dir-update.js` to `.gemini/tools/sync/gemini-dir-update.js`. A target's older copy writes the root `gemini-dir-update.js` wrapper with the old path, so run the source's own script the first time, as above. It rewrites the wrapper to the new path and the manifest prunes the old copy.
 
 - **Target.** Without `--target`, the target is the Git top-level of the current directory. Under `npm run update` it is the Git top-level of `INIT_CWD`, the directory npm was started from; outside that script `INIT_CWD` is ignored. A trailing `.gemini` is stripped first. The script refuses a default target that has no `.git`, so pass `--target <path>` to install into a directory that is not a repository root.
 - **Type changes.** If a file became a directory, or a directory became a file, the old target entry is removed before copying, but only when every file in it is listed in the previous manifest. Otherwise the update stops with an error naming the unmanaged files and changes nothing, so move them by hand and rerun. A target last synced before the manifest existed has no previous manifest, so on its first update every type change stops this way, even for paths that only ever held platform files.
@@ -321,7 +324,7 @@ A host repository can wrap these as `make` targets; this repository uses `make t
 
 When an agent enters a target repository to complete `.gemini/` consolidation. Step 1 runs the platform sync, which the hook blocks for agents, and step 4 runs an orchestrator script, so ask the developer to run them from a terminal:
 
-- [ ] Step 1 (developer): Run automated installation: `node /path/to/source/.gemini/tools/orchestrator/gemini-dir-update.js /path/to/source/.gemini`.
+- [ ] Step 1 (developer): Run automated installation: `node /path/to/source/.gemini/tools/sync/gemini-dir-update.js /path/to/source/.gemini`.
       _(Automatically synchronizes `.gemini/`, mirrors the `.agents/` symlinks, removes manifest-owned legacy files and reports other legacy artifacts for manual removal, patches `.gitignore`, provisions `plans/`, validates/remediates `GNUmakefile` targets, and builds SDK dependencies)._
 - [ ] Step 2: Verify test execution via `node .gemini/skills/code-validation/scripts/test.js unit`.
 - [ ] Step 3: Verify static analysis via `node .gemini/skills/code-validation/scripts/lint.js all`.

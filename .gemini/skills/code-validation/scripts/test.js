@@ -53,6 +53,8 @@ export const SCRIPT_SUITE_DIRS = {
     '.gemini/hooks',
     '.gemini/skills',
     '.gemini/tools/productmap',
+    '.gemini/tools/exercise',
+    '.gemini/tools/sync',
   ],
   'workflow-scripts': ['.github/workflows/scripts'],
   'release-scripts': ['scripts'],
