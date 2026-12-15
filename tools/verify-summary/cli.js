@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { isMainModule } from '../productmap/cli.js';
+import { isMainModule } from '../../.gemini/tools/productmap/cli.js';
 import { runCommand } from '../review/lib/exec.js';
 import { readJsonIfPresent, renderSummary } from './lib/summary.js';
 

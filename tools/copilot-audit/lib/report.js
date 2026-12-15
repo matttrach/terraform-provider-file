@@ -1,4 +1,4 @@
-import { table } from '../../productmap/lib/report.js';
+import { table } from '../../../.gemini/tools/productmap/lib/report.js';
 import { evaluateSpike, totals } from './stats.js';
 
 /**

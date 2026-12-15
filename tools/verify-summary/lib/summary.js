@@ -3,10 +3,10 @@ import path from 'node:path';
 import { loadStats } from '../../copilot-audit/cli.js';
 import { statusLine } from '../../copilot-audit/lib/report.js';
 import { evaluateSpike } from '../../copilot-audit/lib/stats.js';
-import { loadContext } from '../../productmap/cli.js';
-import { listTestFiles, scanAnnotations } from '../../productmap/lib/annotations.js';
-import { evaluate } from '../../productmap/lib/map.js';
-import { countStatuses, table } from '../../productmap/lib/report.js';
+import { loadContext } from '../../../.gemini/tools/productmap/cli.js';
+import { listTestFiles, scanAnnotations } from '../../../.gemini/tools/productmap/lib/annotations.js';
+import { evaluate } from '../../../.gemini/tools/productmap/lib/map.js';
+import { countStatuses, table } from '../../../.gemini/tools/productmap/lib/report.js';
 
 /**
  * Counts baseline entries per rule.
