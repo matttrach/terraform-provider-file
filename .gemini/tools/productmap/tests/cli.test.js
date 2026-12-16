@@ -281,6 +281,23 @@ describe('cli keeps map paths inside the root', () => {
     assert.deepEqual(fs.readdirSync(outside), ['surface.json']);
   });
 
+  test('rejects a map outside the root, or a map that links out of it, before reading it', async () => {
+    const outside = tempDir({ 'map.json': JSON.stringify(fullMap()) });
+    const dir = repo({ map: fullMap() });
+    const cases = [
+      [path.relative(dir, path.join(outside, 'map.json')), /the product map's path \.\..*map\.json is outside/],
+      [path.join(outside, 'map.json'), /the product map's path .*map\.json is outside the repository root/],
+      ['product-map/link.json', /the product map's path product-map\/link\.json is outside the repository root/],
+    ];
+    fs.symlinkSync(path.join(outside, 'map.json'), path.join(dir, 'product-map/link.json'));
+    for (const [map, pattern] of cases) {
+      const result = await run(['check', '--root', dir, '--map', map]);
+      assert.equal(result.code, 2, map);
+      assert.match(result.stderr, pattern);
+      assert.equal(result.stdout, '');
+    }
+  });
+
   test('follows symbolic links out of the root', async () => {
     const outside = tempDir({ 'surface.json': serializeSurface(SURFACE) });
     const dir = repo({ map: { ...fullMap(), surface: 'link/surface.json', matrix: 'link/new/MATRIX.md' } });

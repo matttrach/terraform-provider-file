@@ -162,13 +162,14 @@ async function surfaceCommand(ctx, values, io, readSchema) {
 }
 
 /**
- * Loads the map and resolves the files it refers to. Paths the map names must stay inside the
- * root (see insideRoot in lib/paths.js).
+ * Loads the map and resolves the files it refers to. The map itself and the paths it names must
+ * stay inside the root (see insideRoot in lib/paths.js), so a map committed as a symbolic link, or a
+ * --map path, cannot make the tool read a file elsewhere.
  * @param {string} root
  * @param {string} mapRel
  */
 export function loadContext(root, mapRel) {
-  const mapPath = path.resolve(root, mapRel);
+  const mapPath = insideRoot(root, root, mapRel, 'path');
   const map = readJson(mapPath, 'product map');
   validateMapShape(map);
   const dir = path.dirname(mapPath);
