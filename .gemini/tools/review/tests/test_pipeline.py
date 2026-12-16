@@ -445,6 +445,8 @@ def test_round_backstop_leaves_fixed_code_unreviewed(tmp_path: Path) -> None:
     assert result.stop_reason == "rounds"
     assert result.exit_code is ExitCode.BUDGET
     assert result.final_gate  # the kept fix is still gated
+    # The code the fix changed was never reviewed again, so it counts as unreviewed.
+    assert result.units_unreviewed == 1
 
 
 def test_checkpoint_errors_are_infrastructure_failures(tmp_path: Path) -> None:

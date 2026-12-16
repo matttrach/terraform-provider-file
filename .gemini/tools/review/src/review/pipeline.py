@@ -70,7 +70,8 @@ class RunResult:
     units_total: int = 0
     units_reviewed: int = 0
     units_unreviewed: int = 0
-    """Units no reviewer answered for (every call failed or was refused, or time ran out)."""
+    """Units left unreviewed when the run stopped: no reviewer answered (every call failed or was
+    refused, or time ran out), or a kept fix changed the code and it was not reviewed again."""
     rounds: int = 0
     fixes_kept: int = 0
     triage_complete: bool = True
@@ -139,7 +140,6 @@ class Pipeline:
         pending = self._prioritize(self._slicer.units(self._scope))
         self.result.units_total = len(pending)
         self._log(f"{len(pending)} review units in {len(self._scope.changes)} files")
-        deferred: list[Unit] = []
         while pending:
             reason = self._budget.begin_round()
             if reason is not None:
@@ -147,8 +147,7 @@ class Pipeline:
                 break
             self.result.rounds = self._budget.rounds
             self._log(f"round {self.result.rounds}: reviewing {len(pending)} units")
-            new, deferred = self._review(pending, self.result.rounds)
-            pending = deferred
+            new, pending = self._review(pending, self.result.rounds)
             confirmed = self._verify(new)
             self._rate(confirmed)
             if self._implementer is None:
@@ -159,9 +158,8 @@ class Pipeline:
                 self._stop_note("stall: a fixed finding was reported again")
                 self.result.triage_complete = False
                 break
-        if pending:
-            # The loop stopped early: units review never reached stay unreviewed.
-            self.result.units_unreviewed += len(deferred)
+        # The loop stopped early: deferred units and code changed by kept fixes stay unreviewed.
+        self.result.units_unreviewed += len(pending)
         if self._budget.stop_reason() is not None and not self.result.stop_reason:
             self._stop(self._budget.stop_reason(), unfinished=self._caller.skipped > 0)
         if self.result.fixes_kept:

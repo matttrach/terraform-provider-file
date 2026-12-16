@@ -90,7 +90,7 @@ def _summary(
         gate_seconds = sum(g.seconds for g in result.gate)
         lines.append(f"| Gate | {len(result.gate)} commands, {gate_seconds:.0f} seconds |")
     optional = (
-        ("Units no reviewer answered", str(result.units_unreviewed or "")),
+        ("Units left unreviewed", str(result.units_unreviewed or "")),
         ("Models disabled after failures", ", ".join(result.disabled_models)),
         ("Stopped by", result.stop_reason),
         ("Error", result.error),

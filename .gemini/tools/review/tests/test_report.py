@@ -120,7 +120,7 @@ def test_every_section() -> None:
     assert "| Units reviewed | 9 of 10 |" in text
     assert "| Tokens | 2,500 |" in text
     assert "| Stopped by | wall clock |" in text
-    assert "| Units no reviewer answered | 1 |" in text
+    assert "| Units left unreviewed | 1 |" in text
     assert "| Models disabled after failures | hydrogen |" in text
     assert "| Gate | 1 commands, 1 seconds |" in text
     assert "## Failed model calls (12)" in text
@@ -158,7 +158,7 @@ def test_empty_report() -> None:
     assert "| Mode | report only |" in text
     assert "Stopped by" not in text
     assert "Failed model calls" not in text
-    assert "no reviewer answered" not in text
+    assert "left unreviewed" not in text
     assert "| Gate |" not in text
     assert "Models disabled" not in text
     assert "| Error |" not in text

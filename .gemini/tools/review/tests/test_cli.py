@@ -242,7 +242,7 @@ def test_model_errors_are_reported(repo: Path) -> None:
     assert code == 3
     assert "exit 3 (triage unfinished" in err
     text = report(repo)
-    assert "| Units no reviewer answered | 1 |" in text
+    assert "| Units left unreviewed | 1 |" in text
     # A unit whose review calls failed is retried in the next round: two models fail three rounds
     # in a row (six failures), and each is then disabled (two more entries).
     assert "## Failed model calls (8)" in text
