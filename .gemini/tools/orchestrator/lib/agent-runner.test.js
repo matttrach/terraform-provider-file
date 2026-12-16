@@ -5,12 +5,14 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import {
   flushLogs,
   initializeAgentRunner,
   isAbortError,
   isMaxTurnsError,
   isQuotaError,
+  isRetryableSessionError,
   runAgentSession,
   StreamIdleWatchdog,
   streamIdleTimeoutError,
@@ -41,6 +43,25 @@ test('isQuotaError', async (t) => {
     assert.strictEqual(err.message, 'Stream idle timeout exceeded (90s). No response from model.');
     assert.strictEqual(err.cause, cause);
     assert.strictEqual('cause' in streamIdleTimeoutError(1000), false);
+  });
+});
+
+test('isRetryableSessionError', async (t) => {
+  await t.test('retries quota errors and retryable model API errors', () => {
+    assert.strictEqual(isRetryableSessionError(new Error('Rate limit exceeded')), true);
+    assert.strictEqual(isRetryableSessionError(new Error('You have exhausted your capacity')), true);
+    assert.strictEqual(isRetryableSessionError(Object.assign(new Error('conflict'), { status: 409 })), true);
+    assert.strictEqual(isRetryableSessionError(new Error('503 Service Unavailable')), true);
+    assert.strictEqual(isRetryableSessionError(Object.assign(new Error('reset'), { code: 'ECONNRESET' })), true);
+  });
+
+  await t.test('never retries timeouts, aborts or other errors', () => {
+    assert.strictEqual(isRetryableSessionError(streamIdleTimeoutError(1000, new Error('503'))), false);
+    assert.strictEqual(isRetryableSessionError(toolExecutionTimeoutError(1000)), false);
+    assert.strictEqual(isRetryableSessionError(Object.assign(new Error('503'), { name: 'AbortError' })), false);
+    assert.strictEqual(isRetryableSessionError(Object.assign(new Error('rate limit'), { type: 'aborted' })), false);
+    assert.strictEqual(isRetryableSessionError(new Error('Invalid argument')), false);
+    assert.strictEqual(isRetryableSessionError(null), false);
   });
 });
 
@@ -1535,5 +1556,106 @@ test('runAgentSession enriched tool logging', async (t) => {
       GeminiCliAgent.prototype.session = originalSession;
       console.log = originalConsoleLog;
     }
+  });
+});
+
+test('runAgentSession backs off before every retry', async (t) => {
+  const originalSession = GeminiCliAgent.prototype.session;
+  const originalWarn = console.warn;
+  const warnings = [];
+  t.after(() => {
+    GeminiCliAgent.prototype.session = originalSession;
+    console.warn = originalWarn;
+  });
+  console.warn = (...args) => {
+    warnings.push(args.join(' '));
+  };
+
+  /**
+   * Replaces the SDK session with one whose stream runs the next step: a step that is an Error is
+   * thrown, anything else is yielded as content.
+   */
+  const scriptSessions = (steps) => {
+    const models = [];
+    GeminiCliAgent.prototype.session = function () {
+      models.push(this.options.model);
+      const step = steps[Math.min(models.length - 1, steps.length - 1)];
+      const session = originalSession.call(this);
+      session.sendStream = async function* () {
+        if (step instanceof Error) {
+          throw step;
+        }
+        yield { type: 'content', value: step };
+      };
+      const originalInitialize = session.initialize.bind(session);
+      session.initialize = async () => {
+        if (session.config) {
+          session.config.refreshAuth = async () => {};
+        }
+        return originalInitialize();
+      };
+      return session;
+    };
+    return models;
+  };
+
+  const recordSleeps = () => {
+    const delays = [];
+    return { delays, retryBackoff: { sleep: async (ms) => delays.push(ms), random: () => 0 } };
+  };
+
+  await t.test('reruns the same model after a retryable error', async () => {
+    warnings.length = 0;
+    const models = scriptSessions([Object.assign(new Error('conflict'), { status: 409 }), 'recovered']);
+    const { delays, retryBackoff } = recordSleeps();
+    const result = await runAgentSession({ initialPrompt: 'retry', isolate: true, retryBackoff });
+    assert.strictEqual(result, 'recovered');
+    assert.deepStrictEqual(delays, [3000]);
+    assert.strictEqual(models.length, 2);
+    assert.strictEqual(models[0], models[1]);
+    assert.match(warnings.join('\n'), /returned a retryable error \(conflict\)\. Retry 1\/5 in 3000ms/);
+  });
+
+  await t.test('waits before falling back to a lesser model, then retries the last one', async () => {
+    warnings.length = 0;
+    const models = scriptSessions([new Error('RESOURCE_EXHAUSTED')]);
+    const { delays, retryBackoff } = recordSleeps();
+    await assert.rejects(
+      runAgentSession({ initialPrompt: 'quota', requestedModel: 'test-model', isolate: true, retryBackoff }),
+      /RESOURCE_EXHAUSTED/,
+    );
+    assert.deepStrictEqual(delays, [3000, 6000, 12000, 24000, 48000]);
+    assert.strictEqual(models.length, 6);
+    assert.strictEqual(models[0], 'test-model');
+    assert.strictEqual(new Set(models.slice(0, 4)).size, 4, 'each fallback uses a new model');
+    assert.strictEqual(new Set(models.slice(3)).size, 1, 'the last model is retried');
+    assert.match(warnings.join('\n'), /hit quota limit\. Retrying with lesser model .* in 3000ms/);
+  });
+
+  await t.test('gives up after MODEL_MAX_RETRIES retries', async () => {
+    const models = scriptSessions([new Error('503 Service Unavailable')]);
+    const { delays, retryBackoff } = recordSleeps();
+    await assert.rejects(runAgentSession({ initialPrompt: 'down', isolate: true, retryBackoff }), /503/);
+    assert.deepStrictEqual(delays, [3000, 6000, 12000, 24000, 48000]);
+    assert.strictEqual(models.length, 6);
+  });
+
+  await t.test('fails fast on an error that is not retryable', async () => {
+    const models = scriptSessions([new Error('Invalid argument')]);
+    const { delays, retryBackoff } = recordSleeps();
+    await assert.rejects(runAgentSession({ initialPrompt: 'bad', isolate: true, retryBackoff }), /Invalid argument/);
+    assert.deepStrictEqual(delays, []);
+    assert.strictEqual(models.length, 1);
+  });
+
+  await t.test('uses the real sleep and jitter when no seams are given', async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const models = scriptSessions([Object.assign(new Error('busy'), { status: 503 }), 'later']);
+    const pending = runAgentSession({ initialPrompt: 'real', isolate: true });
+    while (models.length < 2) {
+      st.mock.timers.tick(1000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.strictEqual(await pending, 'later');
   });
 });

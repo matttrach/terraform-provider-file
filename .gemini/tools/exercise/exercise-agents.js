@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GeminiCliAgent } from '@google/gemini-cli-sdk';
+import { backoffDelayMs, isRetryableModelError, MODEL_MAX_RETRIES, sleep } from './lib/backoff.js';
 import { getGeminiTmpDir, getRepoRoot } from './lib/paths.js';
 
 // Open/Closed Principle compliant: Load models dynamically via environment variables with a safe fallback
@@ -139,7 +140,40 @@ export function computeExitCode(summary, modelCount) {
   return modelCount > 0 && summary.passed.length === 0 ? 1 : 0;
 }
 
-export async function main({ models = parseExerciseModels(), exercise = exerciseModel } = {}) {
+/**
+ * Runs one model's exercise, retrying retryable model API errors (see lib/backoff.js) up to
+ * MODEL_MAX_RETRIES times with an exponential backoff of at least 3 seconds. A timeout or an
+ * empty response is not retryable and fails at once.
+ * @param {string} model
+ * @param {object} options
+ * @param {(model: string, options: object) => Promise<string>} options.exercise
+ * @param {object} options.exerciseOptions - Passed to every exercise call
+ * @param {(ms: number) => Promise<void>} [options.sleep]
+ * @param {() => number} [options.random]
+ * @param {(message: string) => void} [options.onRetry]
+ * @returns {Promise<string>}
+ */
+export async function exerciseWithRetry(
+  model,
+  { exercise, exerciseOptions, sleep: wait = sleep, random = Math.random, onRetry = () => {} },
+) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await exercise(model, exerciseOptions);
+    } catch (err) {
+      if (retry >= MODEL_MAX_RETRIES || !isRetryableModelError(err)) {
+        throw err;
+      }
+      const delayMs = backoffDelayMs(retry, random);
+      onRetry(
+        `🟡 ${model} returned a retryable error (${err.message}). Retry ${retry + 1}/${MODEL_MAX_RETRIES} in ${delayMs}ms...`,
+      );
+      await wait(delayMs);
+    }
+  }
+}
+
+export async function main({ models = parseExerciseModels(), exercise = exerciseModel, retryBackoff = {} } = {}) {
   const repoRoot = await getRepoRoot();
   if (process.cwd() !== repoRoot) {
     process.chdir(repoRoot);
@@ -173,11 +207,16 @@ export async function main({ models = parseExerciseModels(), exercise = exercise
     log(`=========================================`);
 
     try {
-      await exercise(model, {
-        onText: (text) => {
-          process.stdout.write(text);
-          logContent += text;
+      await exerciseWithRetry(model, {
+        ...retryBackoff,
+        exercise,
+        exerciseOptions: {
+          onText: (text) => {
+            process.stdout.write(text);
+            logContent += text;
+          },
         },
+        onRetry: logError,
       });
       log(`\n\n🟢 ${model} quota inception successful!`);
       summary.passed.push(model);

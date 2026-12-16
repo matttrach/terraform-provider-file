@@ -32,4 +32,8 @@ The central execution engine using the official `@google/gemini-cli-sdk` SDK. It
 - **`inspect-prompts.js`**: Inspection utility for orchestrator prompts and agent declarations.
 - **`lib/`**: Deterministic modular libraries supporting agent execution, Ralph review loop, and QA pipeline.
 
+### Model API retries
+
+`lib/backoff.js` lists the retryable model API errors: HTTP 408, 409, 429, 500, 502, 503 and 504, the matching Google status names (RESOURCE_EXHAUSTED, ABORTED, UNAVAILABLE, DEADLINE_EXCEEDED), network errors and throttling phrases. `runAgentSession` in `lib/agent-runner.js` moves to the next model in the fallback sequence on a quota error, and reruns the session on the same model for any other retryable error (or a quota error on the last model), up to 5 times. Every attempt after the first waits 3, 6, 12, 24 or 48 seconds, with up to 25% jitter and a 60 second cap. Stream idle and tool timeouts, aborts and unlisted errors fail at once. The exercise tool keeps an identical copy of `backoff.js`.
+
 The platform sync and the daily model exercise are their own tools: see [`../sync/`](../sync/README.md) and [`../exercise/`](../exercise/README.md).

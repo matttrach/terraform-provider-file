@@ -1,11 +1,13 @@
 import assert from 'node:assert';
 import path from 'node:path';
 import test from 'node:test';
+import { setImmediate } from 'node:timers';
 import {
   DEFAULT_EXERCISE_MODELS,
   closeSessionSafe,
   computeExitCode,
   exerciseModel,
+  exerciseWithRetry,
   main,
   parseExerciseModels,
 } from '../exercise-agents.js';
@@ -196,6 +198,109 @@ test('exercise-agents - exit code', async (t) => {
 
       await main({ models: ['a', 'b'], exercise: async (m) => (m === 'a' ? 'ok' : Promise.reject(new Error('x'))) });
       assert.strictEqual(process.exitCode, 0);
+    } finally {
+      process.exitCode = originalExitCode;
+    }
+  });
+});
+
+test('exercise-agents - retries', async (t) => {
+  /** Builds an exercise that fails with the given errors, then answers. */
+  const failThenAnswer = (...errors) => {
+    const calls = [];
+    const exercise = async (model, options) => {
+      calls.push({ model, options });
+      if (calls.length <= errors.length) {
+        throw errors[calls.length - 1];
+      }
+      return 'hello';
+    };
+    return { calls, exercise };
+  };
+
+  await t.test('exerciseWithRetry backs off from 3 seconds on retryable errors', async () => {
+    const { calls, exercise } = failThenAnswer(
+      Object.assign(new Error('conflict'), { status: 409 }),
+      new Error('429 Too Many Requests'),
+    );
+    const delays = [];
+    const messages = [];
+    const exerciseOptions = { onText: () => {} };
+    const result = await exerciseWithRetry('m', {
+      exercise,
+      exerciseOptions,
+      sleep: async (ms) => delays.push(ms),
+      random: () => 0,
+      onRetry: (msg) => messages.push(msg),
+    });
+    assert.strictEqual(result, 'hello');
+    assert.deepStrictEqual(delays, [3000, 6000]);
+    assert.strictEqual(calls.length, 3);
+    assert.ok(calls.every((c) => c.model === 'm' && c.options === exerciseOptions));
+    assert.match(messages[0], /m returned a retryable error \(conflict\)\. Retry 1\/5 in 3000ms/);
+  });
+
+  await t.test('exerciseWithRetry gives up after MODEL_MAX_RETRIES retries', async () => {
+    const busy = new Error('503 Service Unavailable');
+    const { calls, exercise } = failThenAnswer(busy, busy, busy, busy, busy, busy, busy);
+    const delays = [];
+    await assert.rejects(
+      exerciseWithRetry('m', { exercise, exerciseOptions: {}, sleep: async (ms) => delays.push(ms), random: () => 0 }),
+      /503/,
+    );
+    assert.deepStrictEqual(delays, [3000, 6000, 12000, 24000, 48000]);
+    assert.strictEqual(calls.length, 6);
+  });
+
+  await t.test('exerciseWithRetry fails fast on timeouts and other errors', async () => {
+    for (const err of [
+      new Error('Model quota exercise request timed out after 60s.'),
+      new Error('Received empty response from model.'),
+    ]) {
+      const { calls, exercise } = failThenAnswer(err);
+      await assert.rejects(exerciseWithRetry('m', { exercise, exerciseOptions: {} }), err);
+      assert.strictEqual(calls.length, 1);
+    }
+  });
+
+  await t.test('exerciseWithRetry uses the real sleep by default', async (t2) => {
+    t2.mock.timers.enable({ apis: ['setTimeout'] });
+    const { calls, exercise } = failThenAnswer(new Error('RESOURCE_EXHAUSTED'));
+    const pending = exerciseWithRetry('m', { exercise, exerciseOptions: {} });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(calls.length, 1);
+    t2.mock.timers.tick(3750);
+    assert.strictEqual(await pending, 'hello');
+    assert.strictEqual(calls.length, 2);
+  });
+
+  await t.test('main retries a model and logs the backoff', async (t2) => {
+    const originalExitCode = process.exitCode;
+    t2.mock.method(console, 'log', () => {});
+    const errors = t2.mock.method(console, 'error', () => {});
+    const write = t2.mock.method(process.stdout, 'write', () => true);
+    const fsp = await import('node:fs/promises');
+    t2.mock.method(fsp.default, 'mkdir', async () => {});
+    t2.mock.method(fsp.default, 'writeFile', async () => {});
+    const delays = [];
+    let attempts = 0;
+    try {
+      const summary = await main({
+        models: ['a'],
+        exercise: async (_model, { onText }) => {
+          attempts++;
+          if (attempts === 1) {
+            throw Object.assign(new Error('busy'), { status: 503 });
+          }
+          onText('hi');
+          return 'hi';
+        },
+        retryBackoff: { sleep: async (ms) => delays.push(ms), random: () => 0 },
+      });
+      assert.deepStrictEqual(summary.passed, ['a']);
+      assert.deepStrictEqual(delays, [3000]);
+      assert.ok(errors.mock.calls.some((c) => /Retry 1\/5 in 3000ms/.test(c.arguments[0])));
+      assert.ok(write.mock.calls.some((c) => c.arguments[0] === 'hi'));
     } finally {
       process.exitCode = originalExitCode;
     }

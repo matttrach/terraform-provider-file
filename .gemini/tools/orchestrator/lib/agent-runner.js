@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { backoffDelayMs, isRetryableModelError, MODEL_MAX_RETRIES, sleep as defaultSleep } from './backoff.js';
 import {
   bumpTurnCapacity,
   extractIntent,
@@ -736,6 +737,20 @@ export function isQuotaError(err) {
   );
 }
 
+/**
+ * Reports whether a failed session should be retried on the same model after a backoff.
+ * Retryable model API errors (see backoff.js) and quota errors qualify. A stream idle or tool
+ * timeout does not, for the same reason isQuotaError excludes it, and neither does an abort.
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isRetryableSessionError(err) {
+  if (!err || err.code === STREAM_IDLE_TIMEOUT_CODE || err.code === TOOL_EXECUTION_TIMEOUT_CODE || isAbortError(err)) {
+    return false;
+  }
+  return isQuotaError(err) || isRetryableModelError(err);
+}
+
 function truncateDeep(val, maxLen = 2000, seen = new Set(), depth = 0) {
   if (depth > 20) {
     return '[Max Depth Exceeded]';
@@ -804,7 +819,15 @@ function truncateDeep(val, maxLen = 2000, seen = new Set(), depth = 0) {
  * @param {number} [options.streamIdleTimeoutMs=180000] - Max silence while waiting on the model (0 disables)
  * @param {number} [options.toolTimeoutMs=DEFAULT_TOOL_TIMEOUT_MS] - Max silence while requested tool
  *   calls are still running, so long commands such as `make testacc` are not cut off (0 disables)
+ * @param {Object} [options.retryBackoff] - Test seams for the backoff between attempts
+ * @param {(ms: number) => Promise<void>} [options.retryBackoff.sleep] - Waits between attempts
+ * @param {() => number} [options.retryBackoff.random] - Jitter source in [0, 1)
  * @returns {Promise<string>} Accumulated text output from the agent
+ *
+ * A quota error moves to the next model in the fallback sequence. Any other retryable error, or a
+ * quota error on the last model, reruns the session on the same model, up to MODEL_MAX_RETRIES
+ * times. Every attempt after the first waits an exponential backoff of at least 3 seconds
+ * (backoff.js). A rerun starts the session over, as a fallback always has; timeouts never rerun.
  */
 export async function runAgentSession({
   initialPrompt,
@@ -823,8 +846,12 @@ export async function runAgentSession({
   requireTopic = !isolate,
   streamIdleTimeoutMs = 180000,
   toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
+  retryBackoff = {},
 }) {
   await initializeAgentRunner();
+  const wait = retryBackoff.sleep ?? defaultSleep;
+  const random = retryBackoff.random ?? Math.random;
+  let retry = 0;
 
   try {
     const startingModel = requestedModel || MODEL_FLASH;
@@ -1316,13 +1343,24 @@ export async function runAgentSession({
 
         return runResult ?? accumulatedText;
       } catch (err) {
-        if (isQuotaError(err) && i < fallbackSequence.length - 1) {
-          console.warn(
-            `⚠️ Model ${currentModel} hit quota limit. Retrying with lesser model ${fallbackSequence[i + 1]}...`,
-          );
-          continue;
+        const fallback = isQuotaError(err) && i < fallbackSequence.length - 1;
+        const sameModel = !fallback && retry < MODEL_MAX_RETRIES && isRetryableSessionError(err);
+        if (!fallback && !sameModel) {
+          throw err;
         }
-        throw err;
+        const delayMs = backoffDelayMs(retry++, random);
+        if (fallback) {
+          console.warn(
+            `⚠️ Model ${currentModel} hit quota limit. Retrying with lesser model ${fallbackSequence[i + 1]} in ${delayMs}ms...`,
+          );
+        } else {
+          console.warn(
+            `⚠️ Model ${currentModel} returned a retryable error (${err?.message ?? err}). Retry ${retry}/${MODEL_MAX_RETRIES} in ${delayMs}ms...`,
+          );
+          i--;
+        }
+        await wait(delayMs);
+        continue;
       } finally {
         turnTracker?.dispose();
       }

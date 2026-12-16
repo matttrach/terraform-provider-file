@@ -4,6 +4,7 @@ A cron job that sends one greeting to each Gemini model through `@google/gemini-
 
 - `exercise-cron.sh`: the cron entry point. It loads `.dev/variables.sh` (or `.variables`) and `~/.config/gemini/default`, puts Nix on `PATH` (cron starts jobs with `/usr/bin:/bin`), and runs `exercise-agents.js` in the `.dev` flake shell, or with a local `node` when Nix is missing.
 - `exercise-agents.js`: sends the greeting to each model with a 60 second deadline per model, prints a summary, and writes the log to `.gemini/tmp/exercise-agents.log`. It exits with 1 when no model answered.
+- `lib/backoff.js`: the list of retryable model API errors (HTTP 408, 409, 429, 500, 502, 503 and 504, the matching Google status names, network errors and throttling phrases) and the backoff. A model that fails with one of them is retried up to 5 times after 3, 6, 12, 24 and 48 seconds, each with up to 25% jitter and capped at 60 seconds. A timeout or an empty answer fails at once. The orchestrator keeps an identical copy, because tools must not import each other.
 - `lib/paths.js`: the repository root and scratch directory helpers.
 
 ## Setup
