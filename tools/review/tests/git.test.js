@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { URL, fileURLToPath } from 'node:url';
-import { collectChanges, listTrackedFiles, withoutExcluded } from '../lib/git.js';
+import { collectChanges, diffWithoutExcluded, listTrackedFiles, withoutExcluded } from '../lib/git.js';
 import { fakeGit } from './fixtures.js';
 
 describe('collectChanges', () => {
@@ -29,6 +29,84 @@ describe('collectChanges', () => {
       collectChanges({ root: '/repo', base: 'nope', run }),
       /git merge-base nope HEAD failed \(exit 128\): fatal: unexpected merge-base nope HEAD/,
     );
+  });
+
+  test('leaves excluded tracked files out of the diff and the file list', async () => {
+    const kept = 'diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n';
+    const excluded =
+      'diff --git a/plans/p.md b/plans/p.md\nindex 1..2 100644\n--- a/plans/p.md\n+++ b/plans/p.md\n@@ -1 +1 @@\n-a\n+b\n';
+    const { run } = fakeGit({
+      'merge-base origin/main HEAD': 'abc123\n',
+      'diff --no-color --no-ext-diff abc123': kept + excluded,
+      'diff --no-color --name-status abc123': 'M\tx\nM\tplans/p.md\nR100\tplans/old.md\tdocs/new.md\n',
+      'ls-files --others --exclude-standard': '',
+    });
+    const changes = await collectChanges({ root: '/repo', base: 'origin/main', exclude: ['plans/'], run });
+    assert.equal(changes.diff, kept);
+    assert.deepEqual(changes.files, ['M\tx', 'R100\tplans/old.md\tdocs/new.md']);
+  });
+});
+
+describe('diffWithoutExcluded', () => {
+  const section = (header, ...lines) => [header, ...lines].join('\n') + '\n';
+
+  test('returns the diff unchanged without prefixes', () => {
+    assert.equal(diffWithoutExcluded('anything', []), 'anything');
+  });
+
+  test('drops sections by their ---/+++ paths, including added and deleted files', () => {
+    const added = section(
+      'diff --git a/plans/n b/plans/n',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/plans/n',
+      '@@ -0,0 +1 @@',
+      '+x',
+    );
+    const deleted = section(
+      'diff --git a/plans/d b/plans/d',
+      'deleted file mode 100644',
+      '--- a/plans/d',
+      '+++ /dev/null',
+      '@@ -1 +0,0 @@',
+      '--- a/kept',
+    );
+    const spaced = section(
+      'diff --git a/plans/a b b/plans/a b',
+      '--- a/plans/a b\t',
+      '+++ b/plans/a b\t',
+      '@@ -1 +1 @@',
+    );
+    const kept = section('diff --git a/k b/k', '--- a/k', '+++ b/k', '@@ -1 +1 @@', '--- a/plans/x');
+    assert.equal(diffWithoutExcluded(added + deleted + spaced + kept, ['plans/']), kept);
+  });
+
+  test('keeps a rename unless both paths are excluded', () => {
+    const out = section(
+      'diff --git a/plans/a b/docs/a',
+      'similarity index 100%',
+      'rename from plans/a',
+      'rename to docs/a',
+    );
+    const within = section(
+      'diff --git a/plans/a b/plans/b',
+      'similarity index 100%',
+      'rename from plans/a',
+      'rename to plans/b',
+    );
+    assert.equal(diffWithoutExcluded(out + within, ['plans/']), out);
+  });
+
+  test('reads the path from the diff --git line of a section without ---/+++ lines', () => {
+    const mode = section('diff --git a/plans/m b/plans/m', 'old mode 100644', 'new mode 100755');
+    const binary = section('diff --git a/k.png b/k.png', 'Binary files a/k.png and b/k.png differ');
+    const quoted = section(
+      'diff --git "a/plans/\\303\\251" "b/plans/\\303\\251"',
+      'old mode 100644',
+      'new mode 100755',
+    );
+    const odd = section('diff --git a/plans/x b/plans/y', 'old mode 100644', 'new mode 100755');
+    assert.equal(diffWithoutExcluded(mode + binary + quoted + odd, ['plans/']), binary + quoted + odd);
   });
 });
 
