@@ -126,6 +126,18 @@ def test_vertex_missing_usage_metadata_counts_zero() -> None:
     assert usage.total_tokens == 0
 
 
+class ConnectError(Exception):
+    """Named like httpx.ConnectError."""
+
+
+class TimeoutException(Exception):
+    """Named like httpx.TimeoutException."""
+
+
+class ReadTimeout(TimeoutException):
+    """Named like httpx.ReadTimeout."""
+
+
 @pytest.mark.parametrize(
     "retryable",
     [
@@ -134,7 +146,9 @@ def test_vertex_missing_usage_metadata_counts_zero() -> None:
         _ApiError(408),
         _ApiError(500),
         _ApiError(503),
-        RuntimeError("network"),
+        ConnectionResetError("reset by peer"),
+        ConnectError("[Errno 61] refused"),
+        RuntimeError("socket hang up"),
         RuntimeError("429 RESOURCE_EXHAUSTED. Try again later."),
     ],
 )
@@ -144,6 +158,25 @@ def test_vertex_backs_off_exponentially_on_retryable_errors(retryable: Exception
     result, _ = backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
     assert result.duplicate_of == "ok"
     assert sleeps == [3.0, 6.0, 12.0, 24.0, 48.0]
+
+
+@pytest.mark.parametrize(
+    "permanent",
+    [
+        TimeoutError("The read operation timed out"),
+        ReadTimeout("timed out"),
+        ReadTimeout("connection reset while waiting"),
+        RuntimeError("network"),
+        ValueError("bad config"),
+        TypeError("unexpected keyword"),
+    ],
+)
+def test_vertex_does_not_retry_timeouts_or_unlisted_errors(permanent: Exception) -> None:
+    client = _Client(permanent)
+    backend, sleeps = _vertex(client)
+    with pytest.raises(BackendError, match=f"m: {permanent}"):
+        backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert (len(client.calls), sleeps) == (1, [])
 
 
 def test_vertex_gives_up_after_the_retries() -> None:

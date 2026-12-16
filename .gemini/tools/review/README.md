@@ -170,9 +170,10 @@ Every remote model call retries an explicit list of retryable errors with expone
 never sooner than 3 seconds. The lists live in `src/review/backoff.py`: HTTP 408, 409, 429, 500,
 502, 503 and 504; the Google status names `RESOURCE_EXHAUSTED`, `ABORTED`, `UNAVAILABLE` and
 `DEADLINE_EXCEEDED`; connection failures such as `ECONNRESET`; and messages that mention a rate
-limit or an overloaded model. Vertex calls that fail before reaching the API (no status code) are
-retried too. Google can place the account on a degraded service with model restrictions, which
-answers with 409 or 429.
+limit or an overloaded model. A Vertex call that fails without a status code is retried only for
+the listed transport failures (`ConnectionError`, and httpx's connect, read, write and protocol
+errors) or a retryable message; a timeout is never retried. Google can place the account on a
+degraded service with model restrictions, which answers with 409 or 429.
 
 A retryable error gets up to 5 more attempts after 3, 6, 12, 24 and 48 seconds, each plus up to
 25% jitter and capped at 60 seconds. An empty or invalid Vertex answer is asked again once, after

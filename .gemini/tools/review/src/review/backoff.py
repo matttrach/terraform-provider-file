@@ -35,6 +35,21 @@ RETRYABLE_NETWORK_ERRORS = (
 RETRYABLE_PHRASES = ("rate limit", "rate-limit", "ratelimit", "overloaded", "try again later")
 """Phrases that mark a message as retryable (matched case-insensitively)."""
 
+RETRYABLE_EXCEPTIONS = (
+    "ConnectionError",
+    "ConnectError",
+    "ReadError",
+    "WriteError",
+    "RemoteProtocolError",
+)
+"""Transport exception classes that are retried, matched by name anywhere in the class hierarchy:
+the builtin ConnectionError family (and requests' ConnectionError), and the httpx connection, read,
+write and protocol errors. Names are used so no HTTP client has to be imported here."""
+
+NEVER_RETRIED_EXCEPTIONS = ("TimeoutError", "TimeoutException", "Timeout")
+"""Timeouts (builtin, httpx and requests), matched the same way. A call that ran out its time box
+fails at once, whatever its message says, so one slow call cannot use up the run's budget."""
+
 MIN_DELAY_S = 3.0
 MAX_DELAY_S = 60.0
 MAX_RETRIES = 5
@@ -67,6 +82,18 @@ def is_retryable_code(code: int | None) -> bool:
 def is_retryable_text(text: str) -> bool:
     """Whether an error message reports a retryable failure (for errors without a status code)."""
     return _RETRYABLE_TEXT.search(text) is not None
+
+
+def is_retryable_exception(err: BaseException) -> bool:
+    """Whether an error without a status code is retryable.
+
+    A timeout never is. Otherwise the error must be one of RETRYABLE_EXCEPTIONS, or its message
+    must report a retryable failure. Anything else, such as a programming error, fails fast.
+    """
+    names = {cls.__name__ for cls in type(err).__mro__}
+    if not names.isdisjoint(NEVER_RETRIED_EXCEPTIONS):
+        return False
+    return not names.isdisjoint(RETRYABLE_EXCEPTIONS) or is_retryable_text(str(err))
 
 
 def should_retry(retry: int, should_stop: Callable[[], bool] | None) -> bool:

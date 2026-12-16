@@ -71,10 +71,11 @@ class _ThinkingUnsupportedError(Exception):
 class VertexBackend:
     """Structured calls through google-genai.
 
-    Retryable errors (review.backoff.RETRYABLE_STATUS_CODES, and transport failures that carry no
-    status code) are retried with exponential backoff, from 3 seconds up. An empty or invalid
-    answer is asked again once, after the same backoff delay. Other errors fail at once. A model
-    that rejects the requested thinking level (400) is asked again once with its default.
+    Retryable errors (review.backoff.RETRYABLE_STATUS_CODES, and the transport failures without a
+    status code that review.backoff.is_retryable_exception accepts) are retried with exponential
+    backoff, from 3 seconds up. Timeouts are not retried. An empty or invalid answer is asked again
+    once, after the same backoff delay. Other errors fail at once. A model that rejects the
+    requested thinking level (400) is asked again once with its default.
     """
 
     def __init__(
@@ -127,8 +128,12 @@ class VertexBackend:
                 code = _status_code(err)
                 if code == 400 and thinking is not None and "thinking" in str(err).lower():
                     raise _ThinkingUnsupportedError from err
-                # An error without a status code never reached the API (a transport failure).
-                retryable = code is None or backoff.is_retryable_code(code)
+                # An error without a status code never got an HTTP answer. Only the listed
+                # transport failures are retried; timeouts and other errors fail at once.
+                if code is None:
+                    retryable = backoff.is_retryable_exception(err)
+                else:
+                    retryable = backoff.is_retryable_code(code)
                 if not retryable or not backoff.should_retry(retry, should_stop):
                     raise BackendError(f"{model}: {err}") from err
                 self._sleep(backoff.delay_s(retry, self._rand))
