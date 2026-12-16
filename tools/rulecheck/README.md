@@ -84,6 +84,16 @@ produces a byte-identical report.
   with byte-identical copies in `.gemini/skills/{git,github-ci,github-issues,github-pr}/scripts/lib/`. Skills must
   be self-contained, which is why the copies exist. `remote-call-retry` reports a missing or drifted copy.
   `.gemini/` is synced from upstream, so a sync that drops or changes a copy shows up here.
+- **With `helperSource` set, the helper is bound to its module, not its name.** A callee counts as the approved helper
+  only when it is imported (an alias is fine) from `helperSource` or one of `helperCopies`. A local function,
+  variable or parameter named like the helper is reported outside the helper files, because it shadows the real one
+  and usually does not retry. Without `helperSource`, any callee with an approved name counts.
+- **Remote functions passed around as values are reported.** `const get = octokit.rest.pulls.get`,
+  `const { get } = octokit.rest.pulls`, `{ fetch: fetch }` or `run(fetch)` would let a call escape the check, so the
+  reference itself is a finding. Exempt: references inside an approved helper's callback, arguments of a call that is
+  itself remote (`octokit.paginate(octokit.rest.pulls.list)`), the object of a member expression, and decorating a
+  function in place (`octokit.graphql = wrap(octokit.graphql)`), because callers still use the remote name. The check has
+  no scope analysis, so a local variable named `fetch` that is passed as a value is reported too.
 - **The retry policy covers every language; detection does not.** Every remote call retries an explicit list of
   retryable errors with exponential backoff and never waits less than 3 seconds (`withRetry`, `internal/retry.Do`
   and the Python review tool's `review.backoff` all raise shorter delays to 3 seconds). `remote-call-retry` checks
@@ -95,7 +105,8 @@ produces a byte-identical report.
     repository sets `["medium"]` so the medium-tier OS-client tests count.
   - Both refuse to judge coverage when the tests fail.
 - **`test-size` is syntactic.** It parses test files with `go/parser` (no type checking). It resolves package
-  calls through each file's imports (aliases included), and matches `forbiddenMethods` (`TempDir`, `Chdir`) on any
-  receiver. A file is small when its build constraint holds with every tier tag false and every other tag
+  calls through each file's imports (aliases and dot imports included), and matches `forbiddenMethods` (`TempDir`,
+  `Chdir`) on any receiver. With a dot import such as `import . "os"`, an unqualified `WriteFile(...)` is reported;
+  a local function with the same name is reported too, because there is no type information to tell them apart. A file is small when its build constraint holds with every tier tag false and every other tag
   true, so `//go:build linux` is small and `//go:build medium` is not. Its scope comes from
   `rules.test-size.scope.go` if configured, otherwise from the rule's `defaultScope` (`**/*_test.go`).

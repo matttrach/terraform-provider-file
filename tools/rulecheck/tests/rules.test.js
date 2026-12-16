@@ -12,11 +12,13 @@ import { directRequires, mentions } from '../rules/architecture-docs.js';
 import { evaluateJsFile } from '../rules/no-untested-code.js';
 import {
   DEFAULT_OPTIONS,
+  approvedCallee,
   checkHelperCopies,
   classifyCall,
   gitSubcommand,
   processCommand,
   remoteProcessLabel,
+  resolveImport,
   staticString,
 } from '../rules/remote-call-retry.js';
 
@@ -195,6 +197,44 @@ describe('remote-call-retry helper copies', () => {
     );
     assert.equal(result.status, 'error');
     assert.match(result.error, /packages failed to load|loading packages/);
+  });
+});
+
+describe('remote-call-retry helper binding', () => {
+  test('without a helper source, any callee with an approved name counts and nothing is a shadow', async () => {
+    const result = await runOne('remote-call-retry', {
+      'a.js': [
+        'function withRetry(fn) { return fn(); }',
+        'export const a = (u) => withRetry(() => fetch(u));',
+        'export const b = (api, u) => api.withRetry(() => fetch(u));',
+        'export const c = () => new Worker(fetch);',
+        '',
+      ].join('\n'),
+    });
+    assert.deepEqual(
+      result.findings.map((f) => `${f.line}:${f.message}`),
+      ['4:remote function `fetch` is used as a value; call it directly inside an approved retry helper (withRetry)'],
+    );
+  });
+
+  test('resolves relative imports and ignores package imports', () => {
+    assert.equal(resolveImport('a/b/c.js', '../lib/with-retry.js'), 'a/lib/with-retry.js');
+    assert.equal(resolveImport('c.js', './lib/x.js'), 'lib/x.js');
+    assert.equal(resolveImport('c.js', 'retry-lib'), null);
+  });
+
+  test('binds only approved names imported from the helper files', () => {
+    const options = { ...DEFAULT_OPTIONS.js, helperSource: 'lib/with-retry.js', helperCopies: ['copy/with-retry.js'] };
+    const nodes = analyzeJs(
+      "import { withRetry as r } from '../copy/with-retry.js';\nimport { other } from '../lib/with-retry.js';\n",
+      'src/a.js',
+    ).nodes;
+    const approved = approvedCallee('src/a.js', nodes, options);
+    assert.equal(approved(call('r()').callee), true);
+    assert.equal(approved(call('other()').callee), false);
+    assert.equal(approved(call('withRetry()').callee), false);
+    assert.equal(approved(call('x.r()').callee), false);
+    assert.equal(approvedCallee('copy/with-retry.js', [], options)(call('withRetry()').callee), true);
   });
 });
 

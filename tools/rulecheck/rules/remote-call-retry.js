@@ -41,7 +41,9 @@ export const DEFAULT_OPTIONS = Object.freeze({
     // simple-git instances, recognized by receiver name: `git.push(...)`, `this.git.fetch(...)`.
     simpleGitReceivers: ['git'],
     simpleGitNetworkMethods: ['push', 'pull', 'fetch', 'clone', 'listRemote'],
-    // Optional: canonical helper file and byte-identical copies that must not drift.
+    // Optional: canonical helper file and byte-identical copies that must not drift. When set, a callee
+    // only counts as an approved helper if it is imported from one of these files, and local
+    // definitions that shadow an approved name are reported.
     helperSource: null,
     helperCopies: [],
   },
@@ -228,17 +230,17 @@ export function classifyCall(call, options) {
  * Reports whether `node` sits inside a function passed directly as an argument to an approved helper.
  * @param {import('acorn').Node} node
  * @param {(node: import('acorn').Node) => import('acorn').Node|null} parentOf
- * @param {string[]} approvedHelpers
+ * @param {(callee: import('acorn').Node) => boolean} isApprovedCallee
  * @returns {boolean}
  */
-export function insideApprovedHelper(node, parentOf, approvedHelpers) {
+export function insideApprovedHelper(node, parentOf, isApprovedCallee) {
   for (let n = parentOf(node); n; n = parentOf(n)) {
     const parent = parentOf(n);
     if (
       isFunction(n) &&
       parent?.type === 'CallExpression' &&
       parent.arguments.includes(n) &&
-      approvedHelpers.includes(calleeName(parent.callee))
+      isApprovedCallee(parent.callee)
     ) {
       return true;
     }
@@ -246,18 +248,167 @@ export function insideApprovedHelper(node, parentOf, approvedHelpers) {
   return false;
 }
 
+/**
+ * Decides which callees count as the approved helper in one file.
+ *
+ * Without a configured `helperSource`, any callee named like an approved helper counts. With one,
+ * only identifiers imported under an approved name from the helper source or one of its copies
+ * count (the helper files themselves may call it by name), so a same-named local function is not
+ * mistaken for the real helper.
+ * @param {string} file - Repository-relative path
+ * @param {import('acorn').Node[]} nodes
+ * @param {typeof DEFAULT_OPTIONS.js} options
+ * @returns {(callee: import('acorn').Node) => boolean}
+ */
+export function approvedCallee(file, nodes, options) {
+  if (!options.helperSource || helperFiles(options).includes(file)) {
+    return (callee) => options.approvedHelpers.includes(calleeName(callee));
+  }
+  const bound = new Set();
+  for (const node of nodes) {
+    if (node.type === 'ImportDeclaration' && helperFiles(options).includes(resolveImport(file, node.source.value))) {
+      for (const spec of node.specifiers) {
+        if (spec.type === 'ImportSpecifier' && options.approvedHelpers.includes(keyName(spec.imported, false))) {
+          bound.add(spec.local.name);
+        }
+      }
+    }
+  }
+  return (callee) => callee.type === 'Identifier' && bound.has(callee.name);
+}
+
+function helperFiles(options) {
+  return [options.helperSource, ...options.helperCopies];
+}
+
+/**
+ * Resolves a relative import specifier against the importing file (both repository-relative).
+ * @param {string} file
+ * @param {string} source
+ * @returns {string|null} The resolved path, or null for a package import
+ */
+export function resolveImport(file, source) {
+  if (!source.startsWith('./') && !source.startsWith('../')) {
+    return null;
+  }
+  return path.posix.normalize(path.posix.join(path.posix.dirname(file), source));
+}
+
+/**
+ * Names declared by a node: function and class names, variables and parameters.
+ * @param {import('acorn').Node} node
+ * @returns {import('acorn').Node[]} Identifier nodes
+ */
+function declaredIdentifiers(node) {
+  if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
+    return [node.id];
+  }
+  if (isFunction(node)) {
+    return [...(node.id ? [node.id] : []), ...node.params.filter((p) => p.type === 'Identifier')];
+  }
+  return [];
+}
+
+const VALUE_WRAPPERS = ['LogicalExpression', 'ConditionalExpression'];
+
+/**
+ * Reports whether an expression is used as a value that can later be called: assigned, passed,
+ * returned or stored, rather than called, read through, tested or bound by a pattern.
+ * @param {import('acorn').Node} node
+ * @param {(node: import('acorn').Node) => import('acorn').Node|null} parentOf
+ * @returns {boolean}
+ */
+export function usedAsValue(node, parentOf) {
+  let child = node;
+  let parent = parentOf(node);
+  while (parent && VALUE_WRAPPERS.includes(parent.type) && parent.test !== child) {
+    child = parent;
+    parent = parentOf(parent);
+  }
+  switch (parent?.type) {
+    case 'VariableDeclarator':
+      return parent.init === child;
+    case 'AssignmentExpression':
+      return parent.right === child;
+    case 'Property':
+      return parent.value === child && parentOf(parent)?.type === 'ObjectExpression';
+    case 'CallExpression':
+    case 'NewExpression':
+      return parent.arguments.includes(child);
+    case 'ReturnStatement':
+    case 'ArrayExpression':
+      return true;
+    case 'ArrowFunctionExpression':
+      return parent.body === child;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Classifies a remote function referenced without being called, such as
+ * `const get = octokit.rest.pulls.get` or `const { get } = octokit.rest.pulls`.
+ * @param {import('acorn').Node} node
+ * @param {(node: import('acorn').Node) => import('acorn').Node|null} parentOf
+ * @param {typeof DEFAULT_OPTIONS.js} options
+ * @returns {string|null}
+ */
+export function classifyReference(node, parentOf, options) {
+  const asCall = (callee) => classifyCall({ type: 'CallExpression', callee, arguments: [] }, options);
+  if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init) {
+    for (const prop of node.id.properties) {
+      if (prop.type === 'Property' && !prop.computed) {
+        const label = asCall({ type: 'MemberExpression', object: node.init, property: prop.key, computed: false });
+        if (label !== null) {
+          return label;
+        }
+      }
+    }
+    return null;
+  }
+  if (node.type !== 'Identifier' && node.type !== 'MemberExpression') {
+    return null;
+  }
+  const parent = parentOf(node);
+  if (parent?.type === 'MemberExpression' && parent.object === node) {
+    return null; // only the whole chain is a function value
+  }
+  if (!usedAsValue(node, parentOf)) {
+    return null;
+  }
+  if (parent?.type === 'CallExpression' && classifyCall(parent, options) !== null) {
+    return null; // e.g. `octokit.paginate(octokit.rest.issues.list)`: the outer call is checked
+  }
+  if (parent?.type === 'CallExpression' && wrapsInPlace(parent, node, parentOf)) {
+    return null;
+  }
+  return asCall(node);
+}
+
+/**
+ * Reports whether `call` decorates a remote function in place, as in
+ * `octokit.graphql = wrap(octokit.graphql)`. Callers still call `octokit.graphql(...)` by its
+ * remote name, so those calls are checked where they happen.
+ * @param {import('acorn').Node} call
+ * @param {import('acorn').Node} node
+ * @param {(node: import('acorn').Node) => import('acorn').Node|null} parentOf
+ * @returns {boolean}
+ */
+function wrapsInPlace(call, node, parentOf) {
+  const assignment = parentOf(call);
+  if (assignment?.type !== 'AssignmentExpression' || assignment.right !== call) {
+    return false;
+  }
+  const target = dottedName(assignment.left);
+  return target !== null && target === dottedName(node);
+}
+
 function checkJsFile(ctx, file, options) {
   const analysis = ctx.analyzeJs(file);
   const ordinal = createOrdinals();
   const findings = [];
-  for (const node of analysis.nodes) {
-    if (node.type !== 'CallExpression') {
-      continue;
-    }
-    const label = classifyCall(node, options);
-    if (label === null || insideApprovedHelper(node, analysis.parentOf, options.approvedHelpers)) {
-      continue;
-    }
+  const isApprovedCallee = approvedCallee(file, analysis.nodes, options);
+  const report = (node, label, message) => {
     const unit = analysis.unitOf(node);
     findings.push(
       makeFinding({
@@ -267,9 +418,40 @@ function checkJsFile(ctx, file, options) {
         col: node.loc.start.column + 1,
         symbol: unit.symbol,
         detail: ordinal(unit.symbol, label),
-        message: `remote call \`${label}\` is not wrapped in an approved retry helper (${options.approvedHelpers.join(', ')})`,
+        message,
       }),
     );
+  };
+  const helpers = options.approvedHelpers.join(', ');
+  const checkDefinitions = options.helperSource && !helperFiles(options).includes(file);
+  for (const node of analysis.nodes) {
+    if (checkDefinitions) {
+      for (const ident of declaredIdentifiers(node)) {
+        if (options.approvedHelpers.includes(ident.name)) {
+          report(
+            ident,
+            `defines ${ident.name}`,
+            `\`${ident.name}\` shadows the approved retry helper; import it from ${options.helperSource} or a copy`,
+          );
+        }
+      }
+    }
+    if (node.type !== 'CallExpression') {
+      const label = classifyReference(node, analysis.parentOf, options);
+      if (label !== null && !insideApprovedHelper(node, analysis.parentOf, isApprovedCallee)) {
+        report(
+          node,
+          `reference ${label}`,
+          `remote function \`${label}\` is used as a value; call it directly inside an approved retry helper (${helpers})`,
+        );
+      }
+      continue;
+    }
+    const label = classifyCall(node, options);
+    if (label === null || insideApprovedHelper(node, analysis.parentOf, isApprovedCallee)) {
+      continue;
+    }
+    report(node, label, `remote call \`${label}\` is not wrapped in an approved retry helper (${helpers})`);
   }
   return findings;
 }
