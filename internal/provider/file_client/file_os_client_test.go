@@ -61,6 +61,20 @@ func TestOsFileClientCreate(t *testing.T) {
 			t.Errorf("contents = %q, want %q", got, "short")
 		}
 	})
+	t.Run("sets the permissions of an existing file", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFixture(t, dir, "a.txt", "old")
+		if err := c.Create(dir, "a.txt", "new", "0400"); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		mode, contents, err := c.Read(dir, "a.txt")
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		if mode != "0400" || contents != "new" {
+			t.Errorf("Read = (%q, %q), want (%q, %q)", mode, contents, "0400", "new")
+		}
+	})
 	t.Run("applies permissions the umask would filter", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := c.Create(dir, "a.txt", "x", "0666"); err != nil {
@@ -217,6 +231,72 @@ func TestOsFileClientUpdate(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing")
 		if err := c.Update(missing, "a.txt", missing, "a.txt", "new", "0600"); err == nil {
 			t.Fatal("expected an open error")
+		}
+	})
+	t.Run("recreates a file that was removed", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := c.Update(dir, "a.txt", dir, "a.txt", "new", "0600"); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "new" {
+			t.Errorf("contents = %q, want %q", got, "new")
+		}
+	})
+	t.Run("does not move the file when the rewrite fails", func(t *testing.T) {
+		// A directory can't be opened for writing, so the rewrite fails: the source must stay put.
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "a.txt"), 0700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := c.Update(dir, "a.txt", dir, "b.txt", "new", "0600"); err == nil {
+			t.Fatal("expected an open error")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil {
+			t.Errorf("current path should still exist after a failed update, stat err = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "b.txt")); !os.IsNotExist(err) {
+			t.Errorf("new path should not exist after a failed update, stat err = %v", err)
+		}
+	})
+	t.Run("rewrites the file in place, keeping hard links", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFixture(t, dir, "a.txt", "old")
+		if err := os.Link(filepath.Join(dir, "a.txt"), filepath.Join(dir, "link.txt")); err != nil {
+			t.Skipf("hard links aren't supported here: %v", err)
+		}
+		if err := c.Update(dir, "a.txt", dir, "a.txt", "new", "0600"); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if got := string(readFixture(t, filepath.Join(dir, "link.txt"))); got != "new" {
+			t.Errorf("hard link contents = %q, want %q", got, "new")
+		}
+	})
+}
+
+func TestOsFileClientWriteFile(t *testing.T) {
+	t.Run("returns a refused chmod", func(t *testing.T) {
+		// /dev/null is writable by everyone but owned by root, so chmod on it fails for other users.
+		if runtime.GOOS == "windows" || os.Getuid() == 0 {
+			t.Skip("needs a writable file the test user doesn't own")
+		}
+		info, err := os.Stat(os.DevNull)
+		if err != nil {
+			t.Skipf("can't stat %s: %v", os.DevNull, err)
+		}
+		if err := writeFile(os.DevNull, 0, "x", info.Mode().Perm()^0100); err == nil {
+			t.Error("expected a chmod error")
+		}
+	})
+	t.Run("writes a file that isn't regular without truncating it", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("needs /dev/null")
+		}
+		info, err := os.Stat(os.DevNull)
+		if err != nil {
+			t.Skipf("can't stat %s: %v", os.DevNull, err)
+		}
+		if err := writeFile(os.DevNull, 0, "x", info.Mode().Perm()); err != nil {
+			t.Errorf("writeFile to %s: %v", os.DevNull, err)
 		}
 	})
 }

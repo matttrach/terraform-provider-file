@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,17 +31,7 @@ func (c *OsFileClient) Create(directory string, name string, data string, permis
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, os.FileMode(modeInt))
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err = io.WriteString(f, data); err != nil {
-		return err
-	}
-	// OpenFile filters the mode through the umask and ignores it for an existing file,
-	// so set it explicitly to get exactly the configured permissions.
-	return applyMode(f, os.FileMode(modeInt))
+	return writeFile(path, os.O_CREATE, data, os.FileMode(modeInt))
 }
 
 func (c *OsFileClient) Read(directory string, name string) (rMode string, rContents string, err error) {
@@ -88,24 +79,46 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 
 	currentPath := filepath.Join(currentDirectory, currentName)
 	newPath := filepath.Join(newDirectory, newName)
-	if currentPath != newPath {
-		err = os.Rename(currentPath, newPath)
-		if err != nil {
-			return err
-		}
+	if currentPath == newPath {
+		// Recreate the file if it was removed outside of Terraform.
+		return writeFile(currentPath, os.O_CREATE, data, mode)
 	}
-	f, err := os.OpenFile(newPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	// Rewrite the file before moving it: if the rewrite fails, the file is still at the path in
+	// state, so the next plan finds it and corrects it, rather than losing track of a moved file.
+	if err = writeFile(currentPath, 0, data, mode); err != nil {
+		return err
+	}
+	return os.Rename(currentPath, newPath)
+}
+
+// writeFile writes data to the file at path with exactly the given permissions.
+// flags are added to os.O_WRONLY, such as os.O_CREATE to create a missing file.
+//
+// The file is rewritten in place, rather than replaced by a renamed temporary file, so that its
+// inode, owner, group, hard links and symbolic links are kept. The mode is set before the contents
+// change, so a refused chmod leaves the file as it was.
+func writeFile(path string, flags int, data string, mode os.FileMode) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|flags, mode)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	if _, err = io.WriteString(f, data); err != nil {
+	defer func() {
+		// Close reports write errors that were deferred by the filesystem, such as on NFS.
+		err = errors.Join(err, f.Close())
+	}()
+	// OpenFile filters the mode through the umask and ignores it for an existing file,
+	// so set it explicitly to get exactly the configured permissions.
+	if err = applyMode(f, mode); err != nil {
 		return err
 	}
-	// OpenFile only applies the mode when it creates the file, so set it explicitly
-	// to apply a permissions change to an existing file.
-	return applyMode(f, mode)
+	// Truncate like O_TRUNC, which only applies to regular files.
+	if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() {
+		err = f.Truncate(0)
+	}
+	if err == nil {
+		_, err = io.WriteString(f, data)
+	}
+	return err
 }
 
 // applyMode sets the file's permissions to mode, unless it already has them.
