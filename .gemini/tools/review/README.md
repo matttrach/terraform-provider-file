@@ -27,12 +27,14 @@ for people, `report.json` for scripts and `ledger.json` with every finding and i
 - For `--fix`: the `agy` CLI, signed in. The test writer and fixer run through it, so they run
   under the repository's block-restricted-commands hook (.gemini/hooks/).
 - The agy sessions read a diff that anyone can write, so they do not get your credential
-  variables: names starting with `AWS_`, `ARM_`, `AZURE_`, `TF_VAR_`, `TF_TOKEN_` or `VAULT_`, or
-  containing `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `PRIVATE_KEY` or `API_KEY`, are
-  dropped, except agy's model credentials (`GEMINI_API_KEY`, `GOOGLE_API_KEY`,
-  `GOOGLE_APPLICATION_CREDENTIALS`). The rest passes, because the sessions build and test through
+  variables: names starting with `AWS_`, `ARM_`, `AZURE_`, `CLOUDSDK_`, `TF_VAR_`, `TF_TOKEN_` or
+  `VAULT_`, or containing `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `PRIVATE_KEY` or
+  `API_KEY`, are dropped, except agy's model credentials (`GEMINI_API_KEY`, `GOOGLE_API_KEY`).
+  `GOOGLE_APPLICATION_CREDENTIALS` is dropped too: it points at a cloud credential file, and agy
+  signs in on its own. The rest passes, because the sessions build and test through
   make, Go and Nix. List any other names a session needs in `REVIEW_AGENT_ENV`, separated by commas
-  or spaces. The sessions can still read any file you can.
+  or spaces. The sessions can still read any file you can, including the default gcloud credential
+  files under your home directory.
 
 ## Pipeline
 

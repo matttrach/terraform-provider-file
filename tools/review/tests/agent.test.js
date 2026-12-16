@@ -102,6 +102,8 @@ describe('agentEnv', () => {
       TF_VAR_password: 'tf',
       GITHUB_TOKEN: 'gh',
       GH_TOKEN: 'gh',
+      GOOGLE_APPLICATION_CREDENTIALS: '/home/u/adc.json',
+      CLOUDSDK_CONFIG: '/home/u/.config/gcloud',
       REVIEW_AGENT_CMD: 'claude -p',
       CLAUDE_PATH: 'not a prefix match',
     };
@@ -124,14 +126,20 @@ describe('agentEnv', () => {
 
   test(`passes the exact extra names listed in ${AGENT_ENV_VAR}`, () => {
     const env = {
-      [AGENT_ENV_VAR]: ' AWS_PROFILE, aws_region  GH_TOKEN,,',
+      [AGENT_ENV_VAR]: ' AWS_PROFILE, aws_region  GH_TOKEN,,google_application_credentials',
       AWS_PROFILE: 'p',
       AWS_REGION: 'r',
       AWS_SECRET_ACCESS_KEY: 'aws',
       GH_TOKEN: 'gh',
       GITHUB_TOKEN: 'gh',
+      GOOGLE_APPLICATION_CREDENTIALS: '/adc.json',
     };
-    assert.deepEqual(agentEnv(env), { AWS_PROFILE: 'p', AWS_REGION: 'r', GH_TOKEN: 'gh' });
+    assert.deepEqual(agentEnv(env), {
+      AWS_PROFILE: 'p',
+      AWS_REGION: 'r',
+      GH_TOKEN: 'gh',
+      GOOGLE_APPLICATION_CREDENTIALS: '/adc.json',
+    });
     assert.deepEqual(agentEnv({}), {});
   });
 });

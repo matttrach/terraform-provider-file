@@ -78,15 +78,12 @@ const RUNTIME_NAMES = new Set([
   'LOCALAPPDATA',
 ]);
 
-/** Variables the common agent CLIs read to reach their model. */
-const MODEL_NAMES = new Set([
-  'GOOGLE_API_KEY',
-  'GOOGLE_CLOUD_PROJECT',
-  'GOOGLE_CLOUD_LOCATION',
-  'GOOGLE_APPLICATION_CREDENTIALS',
-  'CLOUDSDK_CONFIG',
-  'OPENAI_API_KEY',
-]);
+/**
+ * Variables the common agent CLIs read to reach their model. `GOOGLE_APPLICATION_CREDENTIALS` and
+ * `CLOUDSDK_CONFIG` are left out: they point at cloud credential files, which may grant far more
+ * than model access. A caller whose agent needs them lists them in `REVIEW_AGENT_ENV`.
+ */
+const MODEL_NAMES = new Set(['GOOGLE_API_KEY', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'OPENAI_API_KEY']);
 
 /** Name prefixes kept for the locale, the XDG directories and the agent CLIs' own settings. */
 const KEPT_PREFIXES = ['LC_', 'XDG_', 'ANTHROPIC_', 'CLAUDE_CODE_', 'GEMINI_', 'GOOGLE_GENAI_', 'COPILOT_'];

@@ -360,6 +360,7 @@ def test_agy_session_env_drops_credentials() -> None:
         "GEMINI_API_KEY": "g",
         "google_api_key": "k",
         "GOOGLE_APPLICATION_CREDENTIALS": "/adc.json",
+        "CLOUDSDK_CONFIG": "/home/u/.config/gcloud",
         "AWS_PROFILE": "p",
         "aws_secret_access_key": "aws",
         "ARM_CLIENT_SECRET": "arm",
@@ -383,7 +384,6 @@ def test_agy_session_env_drops_credentials() -> None:
         "TF_ACC": "1",
         "GEMINI_API_KEY": "g",
         "google_api_key": "k",
-        "GOOGLE_APPLICATION_CREDENTIALS": "/adc.json",
     }
 
 

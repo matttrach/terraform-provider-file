@@ -19,14 +19,18 @@ GRACE_S = 60
 AGENT_ENV_VAR = "REVIEW_AGENT_ENV"
 """Names extra variables (comma or space separated) to pass to agy even when they look secret."""
 
-CREDENTIAL_PREFIXES = ("AWS_", "ARM_", "AZURE_", "TF_VAR_", "TF_TOKEN_", "VAULT_")
+CREDENTIAL_PREFIXES = ("AWS_", "ARM_", "AZURE_", "CLOUDSDK_", "TF_VAR_", "TF_TOKEN_", "VAULT_")
 """Name prefixes of cloud, Terraform and Vault settings, which hold or select credentials."""
 
 CREDENTIAL_WORDS = ("SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY", "API_KEY")
 """Words that mark a variable as a credential wherever they appear in its name."""
 
-MODEL_NAMES = frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"})
-"""Credentials agy may use to reach its model, kept although they match a credential word."""
+MODEL_NAMES = frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY"})
+"""Credentials agy may use to reach its model, kept although they match a credential word.
+
+`GOOGLE_APPLICATION_CREDENTIALS` is not one: it points at a cloud credential file, which may grant
+far more than model access, and agy signs in on its own. List it in `REVIEW_AGENT_ENV` if needed.
+"""
 
 type ProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
 
