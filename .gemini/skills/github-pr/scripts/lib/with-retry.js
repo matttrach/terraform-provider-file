@@ -7,17 +7,21 @@
  * `.gemini/skills/<skill>/scripts/lib/with-retry.js` and the rule fails if any copy drifts.
  *
  * The delay before retry number n (0-based) is `min(baseDelayMs * multiplier ** n, maxDelayMs)`,
- * optionally randomized with "equal jitter" (`d / 2 + random() * d / 2`), which keeps the
- * exponential lower bound `d / 2`.
+ * optionally with up to 25% jitter added (still capped at `maxDelayMs`). No retry ever waits less
+ * than `MIN_DELAY_MS` (3 seconds): smaller `baseDelayMs` and `maxDelayMs` values are raised to it.
  */
+
+export const MIN_DELAY_MS = 3000;
 
 export const DEFAULT_RETRY_OPTIONS = Object.freeze({
   maxAttempts: 4,
-  baseDelayMs: 500,
-  maxDelayMs: 30000,
+  baseDelayMs: MIN_DELAY_MS,
+  maxDelayMs: 60000,
   multiplier: 2,
   jitter: true,
 });
+
+const JITTER = 0.25;
 
 const RETRYABLE_STATUSES = [408, 429, 500, 502, 503, 504];
 
@@ -42,7 +46,7 @@ function positiveOr(value, fallback) {
 
 /**
  * Applies defaults. Invalid values are never an error: they fall back to the defaults so backoff
- * is always exponential and bounded.
+ * is always exponential and bounded. Delays below `MIN_DELAY_MS` are raised to it.
  * @param {object} [options]
  * @returns {object}
  */
@@ -50,8 +54,8 @@ function normalize(options = {}) {
   return {
     ...options,
     maxAttempts: Math.floor(positiveOr(options.maxAttempts, DEFAULT_RETRY_OPTIONS.maxAttempts)),
-    baseDelayMs: positiveOr(options.baseDelayMs, DEFAULT_RETRY_OPTIONS.baseDelayMs),
-    maxDelayMs: positiveOr(options.maxDelayMs, DEFAULT_RETRY_OPTIONS.maxDelayMs),
+    baseDelayMs: Math.max(MIN_DELAY_MS, positiveOr(options.baseDelayMs, DEFAULT_RETRY_OPTIONS.baseDelayMs)),
+    maxDelayMs: Math.max(MIN_DELAY_MS, positiveOr(options.maxDelayMs, DEFAULT_RETRY_OPTIONS.maxDelayMs)),
     multiplier: options.multiplier > 1 ? options.multiplier : DEFAULT_RETRY_OPTIONS.multiplier,
     jitter: options.jitter ?? DEFAULT_RETRY_OPTIONS.jitter,
   };
@@ -104,10 +108,10 @@ function defaultSleep(ms) {
  * @param {(attempt: number) => T | Promise<T>} fn - Receives the 0-based attempt number
  * @param {object} [options]
  * @param {number} [options.maxAttempts] - Total attempts including the first (default 4)
- * @param {number} [options.baseDelayMs] - Delay before the first retry (default 500)
- * @param {number} [options.maxDelayMs] - Cap for every delay (default 30000)
+ * @param {number} [options.baseDelayMs] - Delay before the first retry (default and minimum 3000)
+ * @param {number} [options.maxDelayMs] - Cap for every delay (default 60000, minimum 3000)
  * @param {number} [options.multiplier] - Growth factor, must be > 1 (default 2)
- * @param {boolean} [options.jitter] - Equal jitter (default true)
+ * @param {boolean} [options.jitter] - Add up to 25% random jitter (default true)
  * @param {(err: any) => boolean} [options.isRetryable] - Default `isRetryableError`
  * @param {(info: { attempt: number, delayMs: number, error: any }) => void} [options.onRetry]
  * @param {(ms: number) => Promise<void>} [options.sleep] - Test seam
@@ -127,7 +131,7 @@ export async function withRetry(fn, options = {}) {
         throw err;
       }
       const backoff = computeBackoffMs(attempt, o);
-      const delayMs = o.jitter ? backoff / 2 + random() * (backoff / 2) : backoff;
+      const delayMs = o.jitter ? Math.min(o.maxDelayMs, backoff * (1 + JITTER * random())) : backoff;
       o.onRetry?.({ attempt: attempt + 1, delayMs, error: err });
       await sleep(delayMs);
     }

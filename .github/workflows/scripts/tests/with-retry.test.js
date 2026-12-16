@@ -43,20 +43,27 @@ test('every copy is byte-identical to the canonical helper', () => {
 
 for (const file of [CANONICAL, ...COPIES]) {
   describe(file, async () => {
-    const { DEFAULT_RETRY_OPTIONS, computeBackoffMs, isRetryableError, withRetry } = await import(
+    const { DEFAULT_RETRY_OPTIONS, MIN_DELAY_MS, computeBackoffMs, isRetryableError, withRetry } = await import(
       pathToFileURL(path.join(REPO_ROOT, file)).href
     );
 
     test('computeBackoffMs grows exponentially and is capped', () => {
-      const opts = { baseDelayMs: 100, maxDelayMs: 1000, multiplier: 2 };
+      const opts = { baseDelayMs: 4000, maxDelayMs: 40000, multiplier: 2 };
       assert.deepEqual(
         [0, 1, 2, 3, 4, 10].map((n) => computeBackoffMs(n, opts)),
-        [100, 200, 400, 800, 1000, 1000],
+        [4000, 8000, 16000, 32000, 40000, 40000],
       );
-      assert.equal(computeBackoffMs(-3, opts), 100);
-      assert.equal(computeBackoffMs(Number.NaN, opts), 100);
-      assert.equal(computeBackoffMs(1e6, opts), 1000);
-      assert.equal(computeBackoffMs(2, { baseDelayMs: 10, maxDelayMs: 1e6, multiplier: 3 }), 90);
+      assert.equal(computeBackoffMs(-3, opts), 4000);
+      assert.equal(computeBackoffMs(Number.NaN, opts), 4000);
+      assert.equal(computeBackoffMs(1e6, opts), 40000);
+      assert.equal(computeBackoffMs(2, { baseDelayMs: 5000, maxDelayMs: 1e6, multiplier: 3 }), 45000);
+    });
+
+    test('computeBackoffMs never goes below the 3-second minimum', () => {
+      assert.equal(MIN_DELAY_MS, 3000);
+      assert.equal(computeBackoffMs(0, { baseDelayMs: 10 }), 3000);
+      assert.equal(computeBackoffMs(1, { baseDelayMs: 10 }), 6000);
+      assert.equal(computeBackoffMs(5, { maxDelayMs: 100 }), 3000);
     });
 
     test('computeBackoffMs replaces invalid options with defaults', () => {
@@ -105,20 +112,20 @@ for (const file of [CANONICAL, ...COPIES]) {
       const retries = [];
       const result = await withRetry(fn, {
         maxAttempts: 5,
-        baseDelayMs: 10,
+        baseDelayMs: 5000,
         jitter: false,
         sleep: rec.sleep,
         onRetry: (info) => retries.push(info),
       });
       assert.equal(result, 'ok after 3');
       assert.equal(calls(), 4);
-      assert.deepEqual(rec.sleeps, [10, 20, 40]);
+      assert.deepEqual(rec.sleeps, [5000, 10000, 20000]);
       assert.deepEqual(
         retries.map((r) => [r.attempt, r.delayMs, r.error]),
         [
-          [1, 10, transient],
-          [2, 20, transient],
-          [3, 40, transient],
+          [1, 5000, transient],
+          [2, 10000, transient],
+          [3, 20000, transient],
         ],
       );
     });
@@ -134,7 +141,7 @@ for (const file of [CANONICAL, ...COPIES]) {
         },
       );
       assert.equal(calls(), 3);
-      assert.deepEqual(rec.sleeps, [1, 2]);
+      assert.deepEqual(rec.sleeps, [3000, 6000]);
     });
 
     test('uses defaults for attempts and delays', async () => {
@@ -142,7 +149,7 @@ for (const file of [CANONICAL, ...COPIES]) {
       const { fn, calls } = failing(100, transient);
       await assert.rejects(withRetry(fn, { jitter: false, sleep: rec.sleep, maxAttempts: 0 }));
       assert.equal(calls(), DEFAULT_RETRY_OPTIONS.maxAttempts);
-      assert.deepEqual(rec.sleeps, [500, 1000, 2000]);
+      assert.deepEqual(rec.sleeps, [3000, 6000, 12000]);
     });
 
     test('fails fast on non-retryable errors, including sync throws', async () => {
@@ -173,32 +180,39 @@ for (const file of [CANONICAL, ...COPIES]) {
       assert.equal(calls(), 3);
     });
 
-    test('equal jitter stays within [d/2, d]', async () => {
-      for (const [random, expected] of [
-        [0, [50, 100]],
-        [0.5, [75, 150]],
-        [0.999, [99.95, 199.9]],
+    test('jitter adds up to 25% and stays within [3s, maxDelayMs]', async () => {
+      for (const [random, options, expected] of [
+        [0, {}, [3000, 6000]],
+        [0.5, {}, [3375, 6750]],
+        [0.75, {}, [3562.5, 7125]],
+        [0.75, { maxDelayMs: 3500 }, [3500, 3500]],
+        [0, { baseDelayMs: 1, maxDelayMs: 1 }, [3000, 3000]],
       ]) {
         const rec = recorder();
         const { fn } = failing(2, transient);
-        await withRetry(fn, { baseDelayMs: 100, sleep: rec.sleep, random: () => random });
+        await withRetry(fn, { ...options, sleep: rec.sleep, random: () => random });
         assert.deepEqual(rec.sleeps, expected);
       }
     });
 
-    test('really sleeps by default', async () => {
+    test('really sleeps by default', async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
       const { fn, calls } = failing(1, transient);
-      const started = Date.now();
-      assert.equal(await withRetry(fn, { baseDelayMs: 5, jitter: false }), 'ok after 1');
+      const pending = withRetry(fn, { jitter: false });
+      await new Promise((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(MIN_DELAY_MS - 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(calls(), 1);
+      t.mock.timers.tick(1);
+      assert.equal(await pending, 'ok after 1');
       assert.equal(calls(), 2);
-      assert.ok(Date.now() - started >= 4);
     });
 
     test('uses Math.random for jitter by default', async () => {
       const rec = recorder();
       const { fn } = failing(1, transient);
-      await withRetry(fn, { baseDelayMs: 100, sleep: rec.sleep });
-      assert.ok(rec.sleeps[0] >= 50 && rec.sleeps[0] <= 100, `delay ${rec.sleeps[0]}`);
+      await withRetry(fn, { sleep: rec.sleep });
+      assert.ok(rec.sleeps[0] >= 3000 && rec.sleeps[0] <= 3750, `delay ${rec.sleeps[0]}`);
     });
   });
 }
