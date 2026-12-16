@@ -5,13 +5,9 @@ export function renamed(url) {
   return retry(() => fetch(url));
 }
 
-// Remote functions taken as values inside the retry callback are retried with it.
-export function aliasedInside(octokit) {
-  return retry(() => {
-    const get = octokit.rest.pulls.get;
-    const { listFiles } = octokit.rest.pulls;
-    return Promise.all([get({}), listFiles({})]);
-  });
+// Remote functions called directly inside the retry callback are retried with it.
+export function calledInside(octokit) {
+  return retry(() => Promise.all([octokit.rest.pulls.get({}), octokit.rest.pulls.listFiles({})]));
 }
 
 // Bindings, tests and reads through a remote function are not values that can be called later.

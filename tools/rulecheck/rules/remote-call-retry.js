@@ -518,8 +518,10 @@ function checkJsFile(ctx, file, options) {
       }
     }
     if (node.type !== 'CallExpression') {
+      // A value is reported even inside an approved helper's callback: it can be stored outside
+      // the callback (`withRetry(() => { saved = fetch; })`) and called later without a retry.
       const label = classifyReference(node, analysis.parentOf, options);
-      if (label !== null && !insideApprovedHelper(node, analysis.parentOf, isApprovedCallee)) {
+      if (label !== null) {
         report(
           node,
           `reference ${label}`,

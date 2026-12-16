@@ -95,12 +95,13 @@ produces a byte-identical report.
   and usually does not retry. Without `helperSource`, any callee with an approved name counts.
 - **Remote functions passed around as values are reported.** `const get = octokit.rest.pulls.get`,
   `const { get } = octokit.rest.pulls`, `{ fetch: fetch }` or `run(fetch)` would let a call escape the check, so the
-  reference itself is a finding. Exempt: references inside an approved helper's callback, arguments of a call that is
+  reference itself is a finding, even inside an approved helper's callback, where it could be stored outside the
+  callback (`withRetry(() => { saved = fetch; })`) and called later without a retry. Exempt: arguments of a call that is
   itself remote (`octokit.paginate(octokit.rest.pulls.list)`), the object of a member expression (other than `.bind`),
   and decorating a function in place (`octokit.graphql = wrap(octokit.graphql)`), because callers still use the remote
   name. The check has no scope analysis, so a local variable named `fetch` that is passed as a value is reported too.
   Go reports a sink used as a value the same way: package functions (`get := http.Get`), method values (`c.Do`) and
-  method expressions (`(*http.Client).Do`), with the same exemption inside an approved helper's callback. Go resolves
+  method expressions (`(*http.Client).Do`), inside an approved helper's callback too. Go resolves
   names with type information, so a local named like a sink is not reported.
 - **The retry policy covers every language; detection does not.** Every remote call retries an explicit list of
   retryable errors with exponential backoff and never waits less than 3 seconds (`withRetry`, `internal/retry.Do`
