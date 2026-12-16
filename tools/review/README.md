@@ -43,9 +43,9 @@ node tools/review/cli.js --help
   stdin. For agents that take the prompt as an argument instead, put `{prompt_file}` in the command;
   it is replaced with the path of a temporary file that holds the prompt, for example
   `REVIEW_AGENT_CMD='copilot -p "Follow the instructions in {prompt_file}"'`.
-- The agent's report is streamed to stdout (and to `--out <file>`). Its last `VERDICT: PASS` or
-  `VERDICT: FAIL` line decides the exit code: 0 for PASS, 1 for FAIL, 2 when the agent fails or gives
-  no verdict.
+- The agent's report is streamed to stdout (and to `--out <file>`). Its last non-empty line must be
+  `VERDICT: PASS` or `VERDICT: FAIL`, and decides the exit code: 0 for PASS, 1 for FAIL, 2 when the
+  agent fails or ends with anything else.
 
 ## Configuration
 

@@ -18,7 +18,8 @@ fixed rubric and the scope as its briefing. It gets no plan, task description or
 Commands:
   prompt                 Print the review prompt
   run                    Send the prompt to a fresh agent process and gate on its verdict. Exits 0 on
-                         VERDICT: PASS, 1 on VERDICT: FAIL, and 2 if the agent fails or gives no verdict
+                         VERDICT: PASS, 1 on VERDICT: FAIL, and 2 if the agent fails or its last line
+                         is not a verdict
 
 Scope (choose one):
   --changes              The diff from the merge base with --base to the working tree, plus untracked
@@ -145,7 +146,7 @@ async function review({ agent, prompt, root, out, io, run }) {
   }
   const verdict = parseVerdict(result.stdout);
   if (verdict === null) {
-    io.stderr.write('review: the agent gave no VERDICT line\n');
+    io.stderr.write('review: the agent did not end with a VERDICT line\n');
     return 2;
   }
   io.stderr.write(`review: ${verdict}\n`);

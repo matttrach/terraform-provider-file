@@ -253,7 +253,7 @@ describe('cli run', () => {
       run: runner({ agent: { code: 0, stdout: 'looks fine\n', stderr: '' } }).run,
     });
     assert.equal(silent.code, 2);
-    assert.equal(silent.stderr, 'review: the agent gave no VERDICT line\n');
+    assert.equal(silent.stderr, 'review: the agent did not end with a VERDICT line\n');
   });
 });
 

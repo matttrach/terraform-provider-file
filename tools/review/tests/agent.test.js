@@ -81,9 +81,17 @@ describe('runAgent', () => {
 });
 
 describe('parseVerdict', () => {
-  test('takes the last verdict line', () => {
+  test('takes the verdict on the last non-empty line', () => {
     assert.equal(parseVerdict('VERDICT: FAIL\n...\n  VERDICT: PASS  \n'), 'PASS');
     assert.equal(parseVerdict('x\nVERDICT: FAIL'), 'FAIL');
+    assert.equal(parseVerdict('x\r\nVERDICT: PASS\r\n\r\n'), 'PASS');
     assert.equal(parseVerdict('the VERDICT: PASS is inline\nVERDICT: MAYBE'), null);
+    assert.equal(parseVerdict(''), null);
+  });
+
+  test('ignores verdict lines quoted before the end of the report', () => {
+    const quoted = 'VERDICT: FAIL\nExample:\n```\nVERDICT: PASS\n```\nTop 3 Priorities: none\n';
+    assert.equal(parseVerdict(quoted), null);
+    assert.equal(parseVerdict(`${quoted}VERDICT: FAIL\n`), 'FAIL');
   });
 });

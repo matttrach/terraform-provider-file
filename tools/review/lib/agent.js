@@ -82,11 +82,14 @@ export async function runAgent({ command, prompt, root, env, onStdout, run = run
 }
 
 /**
- * Reads the verdict from the reviewer's report: the last `VERDICT: PASS|FAIL` line.
+ * Reads the verdict from the reviewer's report. The prompt asks for `VERDICT: PASS|FAIL` as the
+ * last line, so only the last non-empty line counts: a verdict line quoted earlier in the report
+ * (for example in a code block) must not decide the result.
  * @param {string} report
  * @returns {'PASS' | 'FAIL' | null}
  */
 export function parseVerdict(report) {
-  const matches = [...report.matchAll(/^\s*VERDICT:\s*(PASS|FAIL)\s*$/gm)];
-  return matches.length === 0 ? null : /** @type {'PASS' | 'FAIL'} */ (matches.at(-1)[1]);
+  const lines = report.trimEnd().split('\n');
+  const match = /^\s*VERDICT:\s*(PASS|FAIL)\s*$/.exec(lines[lines.length - 1]);
+  return match === null ? null : /** @type {'PASS' | 'FAIL'} */ (match[1]);
 }
