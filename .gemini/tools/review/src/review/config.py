@@ -11,11 +11,13 @@ Repository-local files (outside .gemini, so a sync never overwrites them):
 import json
 import tomllib
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 DEFAULT_PROJECT = "vertex-ai-206179"
+CONTEXT_FILES = ("rubric", "risk_profile", "product_map")
+"""Config paths whose contents are sent to the models; they must stay inside the repository."""
 
 
 class Models(BaseModel):
@@ -157,6 +159,21 @@ class Config(BaseModel):
     def resolve(self, path: Path) -> Path:
         """A config path made absolute against the repository root."""
         return path if path.is_absolute() else self.repo / path
+
+    @model_validator(mode="after")
+    def _confine_context_files(self) -> Self:
+        """Rejects a rubric, risk profile or product map outside the repository root.
+
+        Their contents go to the review models, and the repository's own config names them, so a
+        branch must not be able to point them at a file elsewhere on the machine (by an absolute
+        path, `..`, or a symbolic link, dangling or not).
+        """
+        root = self.repo.resolve()
+        for name in CONTEXT_FILES:
+            value: Path | None = getattr(self, name)
+            if value is not None and not self.resolve(value).resolve().is_relative_to(root):
+                raise ValueError(f"{name}: {value} is outside the repository root {root}")
+        return self
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

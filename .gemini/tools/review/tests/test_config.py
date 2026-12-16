@@ -1,6 +1,7 @@
 """Configuration loading."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -95,6 +96,34 @@ def test_invalid_values_raise(tmp_path: Path) -> None:
 def test_config_requires_a_repo() -> None:
     with pytest.raises(ValidationError):
         Config.model_validate({})
+
+
+@pytest.mark.parametrize("name", ["rubric", "risk_profile", "product_map"])
+def test_context_files_must_stay_inside_the_repo(tmp_path: Path, name: str) -> None:
+    repo = tmp_path / "repo"
+    (repo / "audit").mkdir(parents=True)
+    outside = tmp_path / "secret.md"
+    outside.write_text("secret")
+    (repo / "audit" / "link.md").symlink_to(outside)
+    (repo / "audit" / "dangling.md").symlink_to(tmp_path / "missing.md")
+    for value in (str(outside), "../secret.md", "audit/../../secret.md", "audit/link.md"):
+        with pytest.raises(ValidationError, match=f"{name}: .* is outside the repository root"):
+            load_config(repo, {name: value})
+    with pytest.raises(ValidationError, match="is outside the repository root"):
+        load_config(repo, {name: "audit/dangling.md"})
+    (repo / "audit" / "inside.md").write_text("ok")
+    (repo / "audit" / "inner-link.md").symlink_to(repo / "audit" / "inside.md")
+    for value in ("audit/inside.md", "audit/inner-link.md", "audit/missing.md"):
+        assert load_config(repo, {name: value}).resolve(Path(value)) == repo / value
+    absolute = load_config(repo, {name: str(repo / "audit" / "inside.md")})
+    assert getattr(absolute, name) == repo / "audit" / "inside.md"
+
+
+def test_review_json_rubric_cannot_climb_out_of_audit_to_leave_the_repo(tmp_path: Path) -> None:
+    (tmp_path / "audit").mkdir()
+    (tmp_path / "audit" / "review.json").write_text(json.dumps({"rubric": "../../x.md"}))
+    with pytest.raises(ValidationError, match=re.escape("rubric: audit/../../x.md is outside")):
+        load_config(tmp_path)
 
 
 def test_thinking_defaults_and_partial_overrides(tmp_path: Path) -> None:
