@@ -5,14 +5,16 @@ A checkpoint records:
 - a commit object of the tracked files' working-tree state (`git stash create`, which touches
   neither the tree nor the stash list), or HEAD when the tree is clean;
 - the index as a tree object (`git write-tree`);
-- a content hash of every tracked and untracked, non-ignored file;
+- a permission and content hash of every tracked and untracked, non-ignored file;
 - the bytes of untracked files, which git cannot restore.
 
-Restoring rewrites only the files whose hash changed and deletes files created since.
+Restoring rewrites only the files whose hash changed, puts their permissions and symlinks back
+and deletes files created since. It never writes through a symlink.
 """
 
 import hashlib
 import os
+import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,18 +59,29 @@ def _list(repo: Path, *args: str) -> list[str]:
 
 
 def _hash(path: Path) -> str | None:
+    """`link:<target>` for a symlink, `<octal mode>:<sha256>` for a regular file, else None.
+
+    The mode is part of the hash so a permission-only change (chmod +x, read-only) is detected
+    and restored like a content change.
+    """
     try:
         if path.is_symlink():
             return "link:" + os.readlink(path)
         if not path.is_file():
             return None
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        mode = stat.S_IMODE(path.stat().st_mode)
+        return f"{mode:o}:{hashlib.sha256(path.read_bytes()).hexdigest()}"
     except OSError:
         return None
 
 
+def _recorded_mode(digest: str) -> int:
+    """The permission bits a regular file's `_hash` digest recorded."""
+    return int(digest.split(":", 1)[0], 8)
+
+
 def snapshot_hashes(repo: Path) -> dict[str, str]:
-    """Content hashes of all tracked and untracked, non-ignored files."""
+    """Permission and content hashes of all tracked and untracked, non-ignored files."""
     hashes: dict[str, str] = {}
     for rel in _list(repo, "--cached", "--others", "--exclude-standard"):
         digest = _hash(repo / rel)
@@ -136,16 +149,26 @@ class Checkpoint:
                 if path.is_symlink() or path.is_file():
                     path.unlink()
                 continue
-            if path.is_symlink() or (path.exists() and not path.is_file()):
+            if path.exists() and not path.is_symlink() and not path.is_file():
                 raise CheckpointError(f"cannot restore {rel}: it is no longer a regular file")
+            recorded = self.hashes[rel]
+            if path.is_symlink():
+                path.unlink()  # never write through a link an agent made
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if recorded.startswith("link:"):
+                path.unlink(missing_ok=True)
+                path.symlink_to(recorded.removeprefix("link:"))
+                continue
             if rel in self.tracked:
                 content = _git_bytes(self.repo, "show", f"{self.tree_ref}:{rel}")
             elif rel in self.untracked:
                 content = self.untracked[rel]
             else:
                 raise CheckpointError(f"cannot restore large untracked file {rel}")
-            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and not os.access(path, os.W_OK):
+                path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
             path.write_bytes(content)
+            path.chmod(_recorded_mode(recorded))
         _git(self.repo, "read-tree", self.index_tree)
         _refresh_index(self.repo)
         left = self.changed()

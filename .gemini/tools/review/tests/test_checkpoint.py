@@ -1,6 +1,7 @@
 """Working-tree checkpoints."""
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,60 @@ def test_symlinks_are_tracked_by_target(git_repo: Path) -> None:
     assert point.changed() == ["made-link"]
     point.restore()
     assert not (git_repo / "made-link").is_symlink()
+
+
+def test_a_permission_only_change_is_detected_and_restored(git_repo: Path) -> None:
+    readme = git_repo / "README.md"
+    readme.chmod(0o644)
+    point = Checkpoint.take(git_repo)
+    readme.chmod(0o755)
+    assert point.changed() == ["README.md"]
+    assert point.restore() == ["README.md"]
+    assert stat.S_IMODE(readme.stat().st_mode) == 0o644
+
+
+def test_a_file_made_read_only_or_unreadable_is_restored(git_repo: Path) -> None:
+    (git_repo / "notes.txt").write_text("untracked\n")
+    (git_repo / "README.md").chmod(0o644)
+    (git_repo / "notes.txt").chmod(0o600)
+    point = Checkpoint.take(git_repo)
+    (git_repo / "README.md").write_text("changed\n")
+    (git_repo / "README.md").chmod(0o444)
+    (git_repo / "notes.txt").chmod(0)
+    assert point.restore() == ["README.md", "notes.txt"]
+    assert (git_repo / "README.md").read_text() == "readme\n"
+    assert stat.S_IMODE((git_repo / "README.md").stat().st_mode) == 0o644
+    assert (git_repo / "notes.txt").read_text() == "untracked\n"
+    assert stat.S_IMODE((git_repo / "notes.txt").stat().st_mode) == 0o600
+
+
+def test_restore_never_writes_through_a_symlink(git_repo: Path) -> None:
+    outside = git_repo / "ignored-target.txt"
+    (git_repo / ".gitignore").write_text("ignored-target.txt\n")
+    commit_all(git_repo)
+    outside.write_text("keep me\n")
+    point = Checkpoint.take(git_repo)
+    (git_repo / "README.md").unlink()
+    (git_repo / "README.md").symlink_to(outside.name)
+    assert point.restore() == ["README.md"]
+    assert not (git_repo / "README.md").is_symlink()
+    assert (git_repo / "README.md").read_text() == "readme\n"
+    assert outside.read_text() == "keep me\n"
+
+
+def test_symlinks_are_put_back(git_repo: Path) -> None:
+    (git_repo / "retarget").symlink_to("README.md")
+    (git_repo / "replaced").symlink_to("README.md")
+    (git_repo / "removed").symlink_to("README.md")
+    point = Checkpoint.take(git_repo)
+    (git_repo / "retarget").unlink()
+    (git_repo / "retarget").symlink_to("elsewhere")
+    (git_repo / "replaced").unlink()
+    (git_repo / "replaced").write_text("a regular file now\n")
+    (git_repo / "removed").unlink()
+    assert point.restore() == ["removed", "replaced", "retarget"]
+    for name in ("removed", "replaced", "retarget"):
+        assert os.readlink(git_repo / name) == "README.md"
 
 
 def test_restore_reports_changes_it_could_not_undo(
