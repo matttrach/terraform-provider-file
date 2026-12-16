@@ -6,8 +6,9 @@
 //
 //	min(BaseDelay * Multiplier^n, MaxDelay)
 //
-// optionally randomized with "equal jitter" (d/2 + rand[0, d/2]), which keeps
-// the exponential lower bound d/2 intact.
+// optionally with up to 25% jitter added (d + rand[0, d/4]), still capped at
+// MaxDelay. No retry ever waits less than MinDelay (3 seconds): smaller
+// BaseDelay and MaxDelay values are raised to it.
 package retry
 
 import (
@@ -19,35 +20,45 @@ import (
 	"time"
 )
 
+// MinDelay is the shortest wait before any retry. Every remote API call in
+// this repository backs off for at least this long.
+const MinDelay = 3 * time.Second
+
 // Default option values, applied when the corresponding Options field is left
 // at its zero value (or set to an invalid value, see Options).
 const (
 	DefaultMaxAttempts = 4
-	DefaultBaseDelay   = 500 * time.Millisecond
-	DefaultMaxDelay    = 30 * time.Second
+	DefaultBaseDelay   = MinDelay
+	DefaultMaxDelay    = 60 * time.Second
 	DefaultMultiplier  = 2.0
 )
 
+// jitterFraction is the largest share of a delay that jitter adds.
+const jitterFraction = 0.25
+
 // Options configures Do and Backoff.
 //
-// Invalid values are never an error: they are normalized to the defaults so
-// that backoff is always exponential and bounded. Specifically MaxAttempts < 1,
-// BaseDelay <= 0, MaxDelay <= 0 and Multiplier <= 1 (including NaN) are all
-// replaced by the corresponding Default* constant.
+// Invalid values are never an error: they are normalized so that backoff is
+// always exponential, bounded and never shorter than MinDelay. Specifically
+// MaxAttempts < 1, MaxDelay <= 0 and Multiplier <= 1 (including NaN) are
+// replaced by the corresponding Default* constant, and BaseDelay or MaxDelay
+// values below MinDelay are raised to MinDelay.
 type Options struct {
 	// MaxAttempts is the total number of calls to fn, including the first one.
 	MaxAttempts int
-	// BaseDelay is the delay before the first retry.
+	// BaseDelay is the delay before the first retry (at least MinDelay).
 	BaseDelay time.Duration
-	// MaxDelay caps every individual delay.
+	// MaxDelay caps every individual delay (at least MinDelay).
 	MaxDelay time.Duration
 	// Multiplier is the growth factor between consecutive delays; must be > 1.
 	Multiplier float64
-	// Jitter enables equal jitter: d/2 + rand[0, d/2].
+	// Jitter adds up to 25% to each delay: d + rand[0, d/4], capped at MaxDelay.
 	Jitter bool
 	// IsRetryable decides whether an error should be retried. When nil, every
 	// error is retried except context.Canceled and context.DeadlineExceeded.
 	// Errors marked with Permanent are never retried, regardless of this func.
+	// Remote API calls must pass a func that matches an explicit list of
+	// retryable errors (for example HTTP 408, 429 and 5xx).
 	IsRetryable func(error) bool
 }
 
@@ -92,16 +103,18 @@ func Permanent(err error) error {
 }
 
 // withDefaults returns a copy of o with invalid or zero fields replaced by the
-// package defaults.
+// package defaults and delays raised to at least MinDelay.
 func (o Options) withDefaults() Options {
 	if o.MaxAttempts < 1 {
 		o.MaxAttempts = DefaultMaxAttempts
 	}
-	if o.BaseDelay <= 0 {
-		o.BaseDelay = DefaultBaseDelay
+	if o.BaseDelay < MinDelay {
+		o.BaseDelay = MinDelay
 	}
 	if o.MaxDelay <= 0 {
 		o.MaxDelay = DefaultMaxDelay
+	} else if o.MaxDelay < MinDelay {
+		o.MaxDelay = MinDelay
 	}
 	if !(o.Multiplier > 1) {
 		o.Multiplier = DefaultMultiplier
@@ -138,14 +151,19 @@ func Backoff(attempt int, opts Options) time.Duration {
 }
 
 // delay returns the actual wait before retry number attempt, applying jitter
-// when enabled.
+// when enabled. Jitter only adds time, so the wait is never below Backoff (and
+// so never below MinDelay), and it never exceeds MaxDelay.
 func delay(attempt int, o Options) time.Duration {
 	d := Backoff(attempt, o)
 	if !o.Jitter {
 		return d
 	}
-	half := d / 2
-	return half + time.Duration(randFloat()*float64(d-half))
+	j := float64(d) * (1 + jitterFraction*randFloat())
+	// Compared as floats so a delay near MaxInt64 cannot overflow.
+	if j >= float64(o.MaxDelay) {
+		return o.MaxDelay
+	}
+	return time.Duration(j)
 }
 
 // Do calls fn until it succeeds, returns a non-retryable error, MaxAttempts is

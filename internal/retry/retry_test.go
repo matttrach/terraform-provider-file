@@ -48,8 +48,14 @@ func failN(n int, failErr error) (func(context.Context) error, *int) {
 
 var errFlaky = errors.New("flaky")
 
+func TestDelayConstants(t *testing.T) {
+	if MinDelay != 3*time.Second || DefaultBaseDelay != MinDelay || DefaultMaxDelay != time.Minute {
+		t.Fatalf("MinDelay=%v DefaultBaseDelay=%v DefaultMaxDelay=%v", MinDelay, DefaultBaseDelay, DefaultMaxDelay)
+	}
+}
+
 func TestBackoff(t *testing.T) {
-	base := 100 * time.Millisecond
+	base := 5 * time.Second
 	opts := Options{BaseDelay: base, MaxDelay: time.Hour, Multiplier: 2}
 	cases := []struct {
 		name    string
@@ -64,11 +70,11 @@ func TestBackoff(t *testing.T) {
 		{"attempt 4 is 16x base", 4, opts, 16 * base},
 		{"negative attempt treated as 0", -5, opts, base},
 		{"multiplier 3", 2, Options{BaseDelay: base, MaxDelay: time.Hour, Multiplier: 3}, 9 * base},
-		{"capped at MaxDelay", 10, Options{BaseDelay: base, MaxDelay: time.Second, Multiplier: 2}, time.Second},
+		{"capped at MaxDelay", 10, Options{BaseDelay: base, MaxDelay: time.Minute, Multiplier: 2}, time.Minute},
 		{"exactly MaxDelay", 3, Options{BaseDelay: base, MaxDelay: 8 * base, Multiplier: 2}, 8 * base},
 		{"huge attempt does not overflow", math.MaxInt, opts, time.Hour},
 		{"huge attempt with max MaxDelay", 10_000, Options{BaseDelay: base, MaxDelay: math.MaxInt64, Multiplier: 2}, math.MaxInt64},
-		{"63 doublings of 1ns caps at MaxInt64", 63, Options{BaseDelay: 1, MaxDelay: math.MaxInt64, Multiplier: 2}, math.MaxInt64},
+		{"63 doublings of a raised 1ns base caps at MaxInt64", 63, Options{BaseDelay: 1, MaxDelay: math.MaxInt64, Multiplier: 2}, math.MaxInt64},
 		{"defaults attempt 0", 0, Options{}, DefaultBaseDelay},
 		{"defaults attempt 3", 3, Options{}, 8 * DefaultBaseDelay},
 		{"defaults cap", 100, Options{}, DefaultMaxDelay},
@@ -76,6 +82,9 @@ func TestBackoff(t *testing.T) {
 		{"invalid multiplier 0.5 uses default", 2, Options{BaseDelay: base, MaxDelay: time.Hour, Multiplier: 0.5}, 4 * base},
 		{"NaN multiplier uses default", 2, Options{BaseDelay: base, MaxDelay: time.Hour, Multiplier: math.NaN()}, 4 * base},
 		{"negative delays use defaults", 1, Options{BaseDelay: -1, MaxDelay: -1}, 2 * DefaultBaseDelay},
+		{"BaseDelay below MinDelay is raised", 0, Options{BaseDelay: time.Millisecond}, MinDelay},
+		{"raised BaseDelay doubles from MinDelay", 1, Options{BaseDelay: time.Millisecond}, 2 * MinDelay},
+		{"MaxDelay below MinDelay is raised", 5, Options{MaxDelay: time.Second}, MinDelay},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,7 +100,7 @@ func TestBackoffIsMonotonicAndBounded(t *testing.T) {
 	prev := time.Duration(0)
 	for i := 0; i < 200; i++ {
 		d := Backoff(i, opts)
-		if d < prev || d > opts.MaxDelay || d <= 0 {
+		if d < prev || d > opts.MaxDelay || d < MinDelay {
 			t.Fatalf("Backoff(%d) = %v, prev %v: not monotonic/bounded", i, d, prev)
 		}
 		prev = d
@@ -115,14 +124,14 @@ func TestDoSuccessFirstTry(t *testing.T) {
 func TestDoSuccessAfterFailures(t *testing.T) {
 	rec := stubSeams(t, 0)
 	fn, calls := failN(3, errFlaky)
-	opts := Options{MaxAttempts: 5, BaseDelay: 10 * time.Millisecond, MaxDelay: time.Second}
+	opts := Options{MaxAttempts: 5, BaseDelay: 4 * time.Second, MaxDelay: time.Minute}
 	if err := Do(context.Background(), fn, opts); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if *calls != 4 {
 		t.Fatalf("calls = %d, want 4", *calls)
 	}
-	want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond}
+	want := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second}
 	if !slices.Equal(rec.sleeps, want) {
 		t.Fatalf("sleeps = %v, want %v", rec.sleeps, want)
 	}
@@ -131,7 +140,7 @@ func TestDoSuccessAfterFailures(t *testing.T) {
 func TestDoExhaustsMaxAttempts(t *testing.T) {
 	rec := stubSeams(t, 0)
 	fn, calls := failN(100, errFlaky)
-	opts := Options{MaxAttempts: 5, BaseDelay: time.Second, MaxDelay: 5 * time.Second}
+	opts := Options{MaxAttempts: 5, BaseDelay: 3 * time.Second, MaxDelay: 20 * time.Second}
 	err := Do(context.Background(), fn, opts)
 	if !errors.Is(err, errFlaky) {
 		t.Fatalf("err = %v, want wrapping %v", err, errFlaky)
@@ -142,8 +151,8 @@ func TestDoExhaustsMaxAttempts(t *testing.T) {
 	if *calls != 5 {
 		t.Fatalf("calls = %d, want 5", *calls)
 	}
-	// No sleep after the final attempt; the 4th delay (8s) is capped to MaxDelay (5s).
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second}
+	// No sleep after the final attempt; the 4th delay (24s) is capped to MaxDelay (20s).
+	want := []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 20 * time.Second}
 	if !slices.Equal(rec.sleeps, want) {
 		t.Fatalf("sleeps = %v, want %v", rec.sleeps, want)
 	}
@@ -172,7 +181,7 @@ func TestDoDefaultsApplied(t *testing.T) {
 	if *calls != DefaultMaxAttempts {
 		t.Fatalf("calls = %d, want %d", *calls, DefaultMaxAttempts)
 	}
-	want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+	want := []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second}
 	if !slices.Equal(rec.sleeps, want) {
 		t.Fatalf("sleeps = %v, want %v", rec.sleeps, want)
 	}
@@ -247,7 +256,8 @@ func TestDoCustomIsRetryable(t *testing.T) {
 	if calls != 3 || len(seen) != 3 {
 		t.Fatalf("calls = %d, IsRetryable calls = %d, want 3/3", calls, len(seen))
 	}
-	want := []time.Duration{time.Millisecond, 2 * time.Millisecond}
+	// A 1ms BaseDelay is raised to MinDelay.
+	want := []time.Duration{MinDelay, 2 * MinDelay}
 	if !slices.Equal(rec.sleeps, want) {
 		t.Fatalf("sleeps = %v, want %v", rec.sleeps, want)
 	}
@@ -276,7 +286,7 @@ func TestDoContextCanceledDuringSleep(t *testing.T) {
 	if !strings.Contains(err.Error(), "1 attempt(s)") {
 		t.Fatalf("message %q missing attempt count", err)
 	}
-	if !slices.Equal(rec.sleeps, []time.Duration{time.Second}) {
+	if !slices.Equal(rec.sleeps, []time.Duration{MinDelay}) {
 		t.Fatalf("sleeps = %v", rec.sleeps)
 	}
 }
@@ -317,21 +327,22 @@ func TestRealRandFloatInRange(t *testing.T) {
 }
 
 func TestDoJitterBounds(t *testing.T) {
+	ms := time.Millisecond
 	cases := []struct {
 		name string
 		r    float64
 		want []time.Duration
 	}{
-		// d/2 + r*(d/2): r=0 gives the exponential lower bound d/2.
-		{"rand 0 gives d/2", 0, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond}},
-		{"rand 0.5 gives 3d/4", 0.5, []time.Duration{75 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond}},
-		{"rand 1 gives d", 1, []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}},
+		// d + r*(d/4): r=0 keeps the exponential delay, which starts at MinDelay.
+		{"rand 0 gives d", 0, []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second}},
+		{"rand 0.5 gives 9d/8", 0.5, []time.Duration{3375 * ms, 6750 * ms, 13500 * ms}},
+		{"rand 1 gives 5d/4", 1, []time.Duration{3750 * ms, 7500 * ms, 15 * time.Second}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := stubSeams(t, tc.r)
 			fn, _ := failN(100, errFlaky)
-			_ = Do(context.Background(), fn, Options{BaseDelay: 100 * time.Millisecond, Jitter: true})
+			_ = Do(context.Background(), fn, Options{Jitter: true})
 			if !slices.Equal(rec.sleeps, tc.want) {
 				t.Fatalf("sleeps = %v, want %v", rec.sleeps, tc.want)
 			}
@@ -339,15 +350,15 @@ func TestDoJitterBounds(t *testing.T) {
 	}
 }
 
-func TestJitterOddDurationReachesUpperBound(t *testing.T) {
+func TestJitterIsCappedAtMaxDelay(t *testing.T) {
 	stubSeams(t, 1)
-	o := Options{BaseDelay: 3, MaxDelay: time.Hour, Jitter: true}.withDefaults()
-	if got := delay(0, o); got != 3 {
-		t.Fatalf("delay = %v, want 3ns", got)
+	o := Options{MaxDelay: 3500 * time.Millisecond, Jitter: true}.withDefaults()
+	if got := delay(0, o); got != 3500*time.Millisecond {
+		t.Fatalf("delay = %v, want 3.5s", got)
 	}
-	stubSeams(t, 0)
-	if got := delay(0, o); got != 1 {
-		t.Fatalf("delay = %v, want 1ns", got)
+	huge := Options{MaxDelay: math.MaxInt64, Jitter: true}.withDefaults()
+	if got := delay(10_000, huge); got != math.MaxInt64 {
+		t.Fatalf("delay = %v, want MaxInt64", got)
 	}
 }
 
@@ -360,15 +371,16 @@ func TestDoJitterWithRealRandStaysInBounds(t *testing.T) {
 	}
 	t.Cleanup(func() { sleep = origSleep })
 	fn, _ := failN(100, errFlaky)
-	opts := Options{MaxAttempts: 8, BaseDelay: 100 * time.Millisecond, MaxDelay: 2 * time.Second, Jitter: true}
+	opts := Options{MaxAttempts: 8, MaxDelay: 30 * time.Second, Jitter: true}
 	_ = Do(context.Background(), fn, opts)
 	if len(sleeps) != 7 {
 		t.Fatalf("got %d sleeps, want 7", len(sleeps))
 	}
 	for i, d := range sleeps {
-		upper := Backoff(i, opts)
-		if d < upper/2 || d > upper {
-			t.Fatalf("sleep[%d] = %v outside [%v, %v]", i, d, upper/2, upper)
+		lower := Backoff(i, opts)
+		upper := min(lower+lower/4, opts.MaxDelay)
+		if d < lower || d > upper || d < MinDelay {
+			t.Fatalf("sleep[%d] = %v outside [%v, %v]", i, d, lower, upper)
 		}
 	}
 }
