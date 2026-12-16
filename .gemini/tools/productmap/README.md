@@ -82,6 +82,8 @@ or configuration errors (for example an unreadable map, invalid JSON or a missin
 - `provider.source` is the provider's source address. `provider.directory` is where the build
   puts the provider binary, relative to the root; the default is `bin`.
 - `surface` and `matrix` are paths relative to the map; the matrix defaults to `MATRIX.md`.
+- `surface`, `matrix` and `provider.directory` must resolve inside the root, after following
+  symbolic links. The tool exits with `2` before it reads or writes a path outside it.
 - `tests.include` and `tests.exclude` are globs relative to the root that select the files to
   scan for annotations. `node_modules` is always skipped.
 - `permutations` optionally replaces the default permutations of a kind.

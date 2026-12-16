@@ -256,6 +256,65 @@ describe('cli matrix and check', () => {
   });
 });
 
+describe('cli keeps map paths inside the root', () => {
+  test('rejects a surface or matrix path that leaves the root before reading or writing', async () => {
+    const outside = tempDir({ 'surface.json': serializeSurface(SURFACE) });
+    const cases = [
+      [
+        { surface: '../../outside.json' },
+        'check',
+        /surface file \.\.\/\.\.\/outside\.json is outside the repository root/,
+      ],
+      [{ surface: path.join(outside, 'surface.json') }, 'check', /surface file .* is outside the repository root/],
+      [{ matrix: '../../MATRIX.md' }, 'matrix', /matrix file \.\.\/\.\.\/MATRIX\.md is outside the repository root/],
+      [{ matrix: path.join(outside, 'MATRIX.md') }, 'matrix', /matrix file .* is outside the repository root/],
+      [{ matrix: '../../MATRIX.md' }, 'surface', /matrix file .* is outside the repository root/],
+    ];
+    for (const [paths, command, pattern] of cases) {
+      const dir = repo({ map: { ...fullMap(), ...paths } });
+      const result = await run([command, '--root', dir, '--schema', path.join(dir, 'nope.json')]);
+      assert.equal(result.code, 2, `${command} ${JSON.stringify(paths)}`);
+      assert.match(result.stderr, pattern);
+      assert.equal(result.stdout, '');
+      assert.equal(fs.existsSync(path.join(dir, '..', 'MATRIX.md')), false);
+    }
+    assert.deepEqual(fs.readdirSync(outside), ['surface.json']);
+  });
+
+  test('follows symbolic links out of the root', async () => {
+    const outside = tempDir({ 'surface.json': serializeSurface(SURFACE) });
+    const dir = repo({ map: { ...fullMap(), surface: 'link/surface.json', matrix: 'link/new/MATRIX.md' } });
+    fs.symlinkSync(outside, path.join(dir, 'product-map/link'));
+    const result = await run(['matrix', '--root', dir]);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /surface file link\/surface\.json is outside the repository root/);
+    assert.deepEqual(fs.readdirSync(outside), ['surface.json']);
+  });
+
+  test('accepts a missing matrix in a missing directory inside the root', async () => {
+    const dir = repo({ map: { ...fullMap(), matrix: 'generated/coverage/MATRIX.md' } });
+    const result = await run(['check', '--root', dir]);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /product-map\/generated\/coverage\/MATRIX\.md is stale/);
+  });
+
+  test('rejects a provider directory outside the root before running terraform', async () => {
+    const calls = [];
+    const readProviderSchema = async (options) => {
+      calls.push(options);
+      return SCHEMA;
+    };
+    const map = fullMap();
+    map.provider.directory = '../bin';
+    const dir = repo({ map, surface: null });
+    const result = await run(['surface', '--root', dir], undefined, { readProviderSchema });
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /provider directory \.\.\/bin is outside the repository root/);
+    assert.deepEqual(calls, []);
+    assert.equal(fs.existsSync(path.join(dir, 'product-map/surface.json')), false);
+  });
+});
+
 describe('cli with a features-only map', () => {
   const FEATURE = [
     '@audience:contributors @feature:tooling',

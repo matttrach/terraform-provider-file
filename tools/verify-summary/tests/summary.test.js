@@ -95,6 +95,22 @@ describe('productmapSection', () => {
     assert.equal(problems.length, 1);
     assert.match(problems[0], /^Could not evaluate the product map: /);
   });
+
+  test('reports a surface path outside the repository instead of reading it', () => {
+    const outside = tempDir({ 'surface.json': '{' });
+    const files = repoFiles();
+    const map = JSON.parse(files['product-map/map.json']);
+    files['product-map/map.json'] = JSON.stringify({ ...map, surface: path.join(outside, 'surface.json') });
+    const root = tempDir(files);
+    const problems = [];
+    const text = productmapSection(root, 'product-map/map.json', problems).join('\n');
+    assert.match(
+      text,
+      /Could not evaluate the product map: the product map's surface file .* is outside the repository root/,
+    );
+    assert.equal(problems.length, 1);
+    assert.doesNotMatch(text, /not valid JSON/);
+  });
 });
 
 describe('copilotSection', () => {
