@@ -508,8 +508,12 @@ test('verify-pr-requirements.mjs tests', async (t) => {
     assert.ok(failedReason.includes('Release-please PRs are strictly exempt'));
   });
 
-  // Runs a PR that meets every other requirement with the given review threads.
-  const verifyWithThreads = async (threads) => {
+  // Runs a PR that meets every other requirement with the given review threads, or with the
+  // responses of the given graphql function.
+  const verifyWithThreads = async (
+    threads,
+    graphql = async () => ({ repository: { pullRequest: { reviewThreads: { nodes: threads } } } }),
+  ) => {
     let failedReason = '';
     const core = {
       info: () => {},
@@ -546,7 +550,7 @@ test('verify-pr-requirements.mjs tests', async (t) => {
           { state: 'COMMENTED', author_association: 'NONE', user: { login: 'copilot', type: 'Bot' } },
         ];
       },
-      graphql: async () => ({ repository: { pullRequest: { reviewThreads: { nodes: threads } } } }),
+      graphql,
     };
     await verifyPR({ github: mockGithub, context: createMockContext(403), core, process: createMockProcess(403) });
     return failedReason;
@@ -596,5 +600,53 @@ test('verify-pr-requirements.mjs tests', async (t) => {
     ]);
 
     assert.strictEqual(failedReason, '');
+  });
+
+  await t.test('PR checks the threads and comments past the first page', async () => {
+    // Page 1 has a resolved thread whose verdict is on its second comment page; page 2 has an
+    // unresolved thread. Both are only visible with pagination.
+    const first = copilotThread('a.go', 1);
+    first.id = 'T1';
+    first.comments.pageInfo = { hasNextPage: true, endCursor: 'C1' };
+    const second = { ...copilotThread('b.go', 2, 'audit: rejected'), isResolved: false };
+    const calls = [];
+    const graphql = async (query, variables) => {
+      calls.push(variables);
+      if (variables.id === 'T1') {
+        return {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ body: 'audit: accepted', author: { login: 'human-author' } }],
+            },
+          },
+        };
+      }
+      const page =
+        variables.cursor === 'P1'
+          ? { nodes: [second] }
+          : { pageInfo: { hasNextPage: true, endCursor: 'P1' }, nodes: [first] };
+      return { repository: { pullRequest: { reviewThreads: page } } };
+    };
+
+    const failedReason = await verifyWithThreads(null, graphql);
+
+    assert.deepStrictEqual(
+      calls.map((v) => v.cursor),
+      [null, 'P1', 'C1'],
+    );
+    assert.ok(failedReason.includes('1 unresolved thread(s)'));
+    assert.ok(!failedReason.includes('**Copilot Audit**'));
+  });
+
+  await t.test('PR treats a missing thread or comment page as empty', async () => {
+    const thread = copilotThread('a.go', 1, 'audit: accepted');
+    thread.id = 'T1';
+    thread.comments.pageInfo = { hasNextPage: true, endCursor: 'C1' };
+    const graphql = async (query, variables) =>
+      variables.id === 'T1' ? { node: null } : { repository: { pullRequest: { reviewThreads: { nodes: [thread] } } } };
+
+    assert.strictEqual(await verifyWithThreads(null, graphql), '');
+    assert.strictEqual(await verifyWithThreads(null, async () => ({ repository: null })), '');
   });
 });

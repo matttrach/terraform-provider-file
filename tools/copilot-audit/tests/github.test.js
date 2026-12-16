@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { REVIEW_THREADS_QUERY, fetchReviewThreads } from '../lib/github.js';
-import { copilotThread, page } from './fixtures.js';
+import { REVIEW_THREADS_QUERY, THREAD_COMMENTS_QUERY, fetchReviewThreads } from '../lib/github.js';
+import { comment, commentsPage, copilotThread, page } from './fixtures.js';
 
 const noSleep = { sleep: async () => {}, random: () => 0 };
 
@@ -68,6 +68,44 @@ describe('fetchReviewThreads', () => {
   test('reports a missing pull request', async () => {
     const { run } = fakeGh([{ code: 0, stdout: '{"data":{"repository":{"pullRequest":null}}}', stderr: '' }]);
     await assert.rejects(fetchReviewThreads({ pr: 9, root: '/r', run }), /pull request #9 was not found/);
+  });
+
+  test('pages through the comments of a long thread', async () => {
+    const long = copilotThread(null);
+    long.id = 'T1';
+    long.comments.pageInfo = { hasNextPage: true, endCursor: 'C1' };
+    const reply = comment('author', 'audit: rejected');
+    const more = comment('author', 'audit: accepted');
+    const { run, calls } = fakeGh([
+      { code: 0, stdout: page([long]), stderr: '' },
+      { code: 0, stdout: commentsPage([reply], 'C2'), stderr: '' },
+      { code: 0, stdout: commentsPage([more]), stderr: '' },
+    ]);
+    const [got] = await fetchReviewThreads({ pr: 7, root: '/repo', run });
+    assert.deepEqual(got.comments.nodes.slice(-2), [reply, more]);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[1].args, [
+      'api',
+      'graphql',
+      '-f',
+      `query=${THREAD_COMMENTS_QUERY}`,
+      '-f',
+      'id=T1',
+      '-f',
+      'cursor=C1',
+    ]);
+    assert.deepEqual(calls[2].args.slice(-2), ['-f', 'cursor=C2']);
+  });
+
+  test('reports a missing review thread', async () => {
+    const long = copilotThread(null);
+    long.id = 'T9';
+    long.comments.pageInfo = { hasNextPage: true, endCursor: 'C1' };
+    const { run } = fakeGh([
+      { code: 0, stdout: page([long]), stderr: '' },
+      { code: 0, stdout: '{"data":{"node":null}}', stderr: '' },
+    ]);
+    await assert.rejects(fetchReviewThreads({ pr: 7, root: '/r', run }), /review thread T9 was not found/);
   });
 
   test('runs the real gh by default', async () => {

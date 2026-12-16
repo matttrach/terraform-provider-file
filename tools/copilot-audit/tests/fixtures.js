@@ -31,3 +31,10 @@ export function page(nodes, endCursor = null) {
     },
   });
 }
+
+/** One GraphQL page of a review thread's comments, as gh prints it. */
+export function commentsPage(nodes, endCursor = null) {
+  return JSON.stringify({
+    data: { node: { comments: { pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes } } },
+  });
+}

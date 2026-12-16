@@ -17,6 +17,60 @@ async function withRetry(core, fn, retries = 3, delay = 2000) {
   }
 }
 
+const COMMENT_FIELDS = 'pageInfo { hasNextPage endCursor } nodes { body url author { login } }';
+
+const REVIEW_THREADS_QUERY = `
+  query($owner: String!, $repo: String!, $pullNumber: Int!, $cursor: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pullNumber) {
+        reviewThreads(first: 100, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id isResolved path line comments(first: 100) { ${COMMENT_FIELDS} } }
+        }
+      }
+    }
+  }
+`;
+
+const THREAD_COMMENTS_QUERY = `
+  query($id: ID!, $cursor: String) {
+    node(id: $id) {
+      ... on PullRequestReviewThread { comments(first: 100, after: $cursor) { ${COMMENT_FIELDS} } }
+    }
+  }
+`;
+
+/**
+ * Fetches every review thread of the pull request with all of its comments: the gate counts every
+ * unresolved thread, and a thread's audit verdict is the last marker in it.
+ * A page without pageInfo is the last page.
+ */
+async function fetchReviewThreads(core, github, owner, repo, pullNumber) {
+  const threads = [];
+  let cursor = null;
+  do {
+    const result = await withRetry(core, () =>
+      github.graphql(REVIEW_THREADS_QUERY, { owner, repo, pullNumber, cursor }),
+    );
+    const page = result.repository?.pullRequest?.reviewThreads;
+    threads.push(...(page?.nodes || []));
+    cursor = page?.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (cursor !== null);
+
+  for (const thread of threads) {
+    let commentCursor = thread.comments?.pageInfo?.hasNextPage ? thread.comments.pageInfo.endCursor : null;
+    while (commentCursor !== null) {
+      const result = await withRetry(core, () =>
+        github.graphql(THREAD_COMMENTS_QUERY, { id: thread.id, cursor: commentCursor }),
+      );
+      const page = result.node?.comments;
+      thread.comments.nodes.push(...(page?.nodes || []));
+      commentCursor = page?.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    }
+  }
+  return threads;
+}
+
 export default async ({ github, context, core, process }) => {
   const owner = context.repo.owner;
   const repo = context.repo.repo;
@@ -261,40 +315,7 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
 
   // 4. Verify Resolved Comments (GraphQL)
   core.info(`Checking for unresolved review comment threads for PR #${pr.number}...`);
-  const gqlQuery = `
-    query($owner: String!, $repo: String!, $pullNumber: Int!) {
-      repository(owner: $owner, name: $repo) {
-        pullRequest(number: $pullNumber) {
-          reviewThreads(first: 100) {
-            nodes {
-              isResolved
-              path
-              line
-              comments(first: 100) {
-                nodes {
-                  body
-                  url
-                  author {
-                    login
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  `;
-
-  const gqlResult = await withRetry(core, () =>
-    github.graphql(gqlQuery, {
-      owner,
-      repo,
-      pullNumber: pr.number,
-    }),
-  );
-
-  const threads = gqlResult.repository?.pullRequest?.reviewThreads?.nodes || [];
+  const threads = await fetchReviewThreads(core, github, owner, repo, pr.number);
   const unresolvedThreads = threads.filter((t) => !t.isResolved);
 
   if (unresolvedThreads.length > 0) {
