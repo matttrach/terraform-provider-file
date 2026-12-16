@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -98,7 +97,7 @@ func (r *LocalSnapshotResource) Schema(_ context.Context, _ resource.SchemaReque
 				Sensitive: true,
 			},
 			"id": schema.StringAttribute{
-				MarkdownDescription: "Unique identifier for the resource. The SHA256 hash of the base64 encoded contents.",
+				MarkdownDescription: "Unique identifier for the resource. The SHA256 hash of the contents that were base64 encoded (the compressed contents when compress is 'true').",
 				Computed:            true,
 			},
 		},
@@ -141,34 +140,50 @@ func (r *LocalSnapshotResource) Create(ctx context.Context, req resource.CreateR
 	tflog.Debug(ctx, fmt.Sprintf("Create Response Object: %+v", *resp))
 }
 
+// Names of the intermediate files in the snapshot's temporary directory. They're fixed rather than
+// derived from the configured name, so a name such as "../x" can't place a file outside the directory.
+const (
+	stagedSource     = "source"
+	stagedCompressed = "compressed"
+	stagedEncoded    = "encoded"
+)
+
 // takeSnapshot copies the file into a private temporary directory, optionally compresses it, and
 // returns the base64 encoded contents and the id (the SHA256 hash of the file that was encoded).
 // All intermediate files live in the temporary directory, so the source directory is never touched
 // and concurrent snapshots of the same file can't collide.
 func (r *LocalSnapshotResource) takeSnapshot(directory string, name string, compress bool) (encoded string, id string, err error) {
-	tempDir := filepath.Join(os.TempDir(), "terraform-provider-file", "snapshot", uuid.New().String())
-	if err = os.MkdirAll(tempDir, os.ModePerm); err != nil {
+	// MkdirTemp creates a uniquely named directory that only the current user can access (0700),
+	// so other local users can't read the staged copy of the file.
+	tempDir, err := os.MkdirTemp("", "terraform-provider-file-snapshot-")
+	if err != nil {
 		return "", "", fmt.Errorf("creating temporary directory: %w", err)
 	}
-	defer os.RemoveAll(tempDir)
+	defer func() {
+		// The staged files hold the snapshot's contents, so a failed cleanup is an error,
+		// unless an earlier error is already being returned.
+		if rmErr := os.RemoveAll(tempDir); rmErr != nil && err == nil {
+			encoded, id, err = "", "", fmt.Errorf("removing temporary directory: %w", rmErr)
+		}
+	}()
 
 	// copy the file to a temporary directory to prevent issues with encoding and compressing large files
-	if err = r.client.Copy(filepath.Join(directory, name), filepath.Join(tempDir, name)); err != nil {
+	if err = r.client.Copy(filepath.Join(directory, name), filepath.Join(tempDir, stagedSource)); err != nil {
 		return "", "", fmt.Errorf("copying file to temporary directory: %w", err)
 	}
 
-	snapshotName := name
+	snapshotName := stagedSource
 	if compress {
-		if err = r.client.Compress(tempDir, name, "compressed_"+name); err != nil {
+		if err = r.client.Compress(tempDir, stagedSource, stagedCompressed); err != nil {
 			return "", "", fmt.Errorf("compressing file: %w", err)
 		}
-		snapshotName = "compressed_" + name
+		snapshotName = stagedCompressed
 	}
 
-	if err = r.client.Encode(tempDir, snapshotName, "encoded_"+name); err != nil {
+	if err = r.client.Encode(tempDir, snapshotName, stagedEncoded); err != nil {
 		return "", "", fmt.Errorf("encoding file: %w", err)
 	}
-	_, encoded, err = r.client.Read(tempDir, "encoded_"+name)
+	_, encoded, err = r.client.Read(tempDir, stagedEncoded)
 	if err != nil {
 		return "", "", fmt.Errorf("reading encoded file: %w", err)
 	}

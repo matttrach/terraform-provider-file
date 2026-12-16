@@ -97,7 +97,7 @@ output "snapshot" {
 
 ### Read-Only
 
-- `id` (String) Unique identifier for the resource. The SHA256 hash of the base64 encoded contents.
+- `id` (String) Unique identifier for the resource. The SHA256 hash of the contents that were base64 encoded (the compressed contents when compress is 'true').
 - `snapshot` (String, Sensitive) Base64 encoded contents of the file specified in the name and directory fields. This data will be added on create and only updated when the update_trigger field changes. Warning! To prevent memory errors the provider generates temporary files to facilitate encoding and compression.
 
 ## Import
