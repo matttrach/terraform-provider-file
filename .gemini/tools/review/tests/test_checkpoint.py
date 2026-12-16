@@ -62,6 +62,28 @@ def test_clean_tree_uses_head(git_repo: Path) -> None:
     assert point.file_text("README.md") == "readme\n"
 
 
+@pytest.mark.parametrize("staged", [False, True])
+def test_a_tracked_deletion_is_kept_by_restore(git_repo: Path, staged: bool) -> None:
+    """A file already deleted at the checkpoint is part of its state: restore keeps it deleted."""
+    (git_repo / "gone.txt").write_text("committed\n")
+    commit_all(git_repo, "add gone.txt")
+    if staged:
+        run_git(git_repo, "rm", "-q", "gone.txt")
+    else:
+        (git_repo / "gone.txt").unlink()
+    status_before = run_git(git_repo, "status", "--porcelain")
+    point = Checkpoint.take(git_repo)
+    assert "gone.txt" not in point.hashes
+    assert point.file_text("gone.txt") is None
+    assert point.changed() == []
+
+    (git_repo / "gone.txt").write_text("recreated by an agent\n")
+    assert point.changed() == ["gone.txt"]
+    assert point.restore() == ["gone.txt"]
+    assert not (git_repo / "gone.txt").exists()
+    assert run_git(git_repo, "status", "--porcelain") == status_before
+
+
 def test_checkpoint_after_a_restore_of_identical_content(git_repo: Path) -> None:
     """read-tree drops stat data; `git stash create` used to fail on the unchanged file."""
     point = Checkpoint.take(git_repo)

@@ -9,7 +9,9 @@ A checkpoint records:
 - the bytes of untracked files, which git cannot restore.
 
 Restoring rewrites only the files whose hash changed, puts their permissions and symlinks back
-and deletes files created since. It never writes through a symlink.
+and deletes files created since. It never writes through a symlink. A tracked file that was
+already deleted when the checkpoint was taken has no hash, so it is absent from the checkpoint's
+state: restore deletes it again if it reappears.
 """
 
 import hashlib
