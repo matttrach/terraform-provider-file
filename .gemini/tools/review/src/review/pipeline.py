@@ -155,7 +155,9 @@ class Pipeline:
                 continue
             pending = self._prioritize(pending + self._fix())
             if self._ledger.reopened():
+                # A fix that didn't hold stops the run before the review is finished.
                 self._stop_note("stall: a fixed finding was reported again")
+                self.result.triage_complete = False
                 break
         if pending:
             # The loop stopped early: units review never reached stay unreviewed.

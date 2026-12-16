@@ -406,6 +406,9 @@ def test_reported_again_after_a_fix_is_a_stall(tmp_path: Path) -> None:
     assert result.stop_reason == "stall: a fixed finding was reported again"
     assert result.rounds == 2
     assert run.records()[0].reopened
+    # The fix is still recorded as kept, but the run stopped short, so it isn't a clean exit.
+    assert not result.triage_complete
+    assert result.exit_code is ExitCode.BUDGET
 
 
 def test_failed_fix_ends_the_run_with_the_blocker_open(tmp_path: Path) -> None:
