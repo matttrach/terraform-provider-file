@@ -299,6 +299,41 @@ func TestLocalResourceModifyPlan(t *testing.T) {
 			name: "protected and key both known only at apply time",
 			req:  modifyPlanRequest(withKey(withProtected(unprotected, unknown), unknown), withKey(withProtected(unprotected, unknown), unknown), nil),
 		},
+		{
+			// Creating destroys nothing, so Create can still reject the key if protected resolves to false.
+			name: "create with a key and protected known only at apply time",
+			req:  modifyPlanRequest(withKey(withProtected(unprotected, unknown), planTestKey), withKey(withProtected(unprotected, unknown), planTestKey), nil),
+		},
+		{
+			// protected forces a replacement, so if it resolved to false Create would reject the key
+			// after the existing file was destroyed.
+			name: "replace with a key and protected known only at apply time",
+			req: modifyPlanRequest(
+				withKey(withProtected(unprotected, unknown), planTestKey),
+				withKey(withProtected(unprotected, unknown), planTestKey),
+				withKey(unprotected, ""),
+			),
+			wantErr: "can't be checked against hmac_secret_key",
+		},
+		{
+			name: "replace with protected and key both known only at apply time",
+			req: modifyPlanRequest(
+				withKey(withProtected(unprotected, unknown), unknown),
+				withKey(withProtected(unprotected, unknown), unknown),
+				withKey(unprotected, ""),
+			),
+			wantErr: "can't be checked against hmac_secret_key",
+		},
+		{
+			// Without a configured key there is no key to reject; Create verifies the id once
+			// protected is known.
+			name: "replace with protected known only at apply time and no key configured",
+			req: modifyPlanRequest(
+				withProtected(unprotected, unknown),
+				withKey(withProtected(unprotected, unknown), unknown),
+				withKey(unprotected, ""),
+			),
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

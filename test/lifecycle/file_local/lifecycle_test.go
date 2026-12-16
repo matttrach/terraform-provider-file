@@ -524,3 +524,53 @@ func TestLifecycleFileLocalApplyTimeKeyUnprotected(t *testing.T) {
 		}},
 	)
 }
+
+// TestLifecycleFileLocalApplyTimeProtectedWithKey checks that a key with a protected value that is
+// only known at apply time fails the plan when an existing file would be replaced. protected
+// forces a replacement, so if it resolved to false Create would reject the key only after the old
+// file was destroyed. Creating a file destroys nothing, so Create can still reject it then.
+func TestLifecycleFileLocalApplyTimeProtectedWithKey(t *testing.T) {
+	t.Parallel()
+	ws := lifecycle.New(t)
+	const key = "known-key"
+	// A new terraform_data's output is unknown until apply; it resolves to false.
+	protectedFrom := func(label string) string {
+		return fmt.Sprintf("resource \"terraform_data\" %q {\n  input = false\n}\n\n", label)
+	}
+	u := fileLocal{label: "u", dir: "local.dir", name: "u.txt", contents: "plain"}
+	// Setting protected also requires an id.
+	withApplyTimeProtected := func(f fileLocal, label string) fileLocal {
+		f.extra = fmt.Sprintf("  protected       = terraform_data.%s.output\n  hmac_secret_key = %q\n  id              = %q\n",
+			label, key, lifecycle.HMAC(f.contents, key))
+		return f
+	}
+
+	ws.Steps(
+		lifecycle.Step{Name: "create with a key and an apply-time protected is rejected by Create", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, "")
+			w.Config(protectedFrom("create") + withApplyTimeProtected(u, "create").hcl())
+			requireApplyRejected(t, w, "Key set on an unprotected file")
+			w.RequireAbsent("u.txt")
+		}},
+		lifecycle.Step{Name: "create without a key succeeds", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Config(u.hcl())
+			w.Apply()
+			w.RequireFile("u.txt", "plain", 0o600)
+		}},
+		lifecycle.Step{Name: "replacing with a key and an apply-time protected fails plan and apply and keeps the file", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			const rejected = "Protected only known at apply time"
+			lifecycle.RestoreOnFailure(t, func() { w.Config(u.hcl()) })
+			w.Config(protectedFrom("replace") + withApplyTimeProtected(u, "replace").hcl())
+			requirePlanRejected(t, w, rejected)
+			requireApplyRejected(t, w, rejected)
+			w.RequireState("file_local.u")
+			w.RequireFile("u.txt", "plain", 0o600)
+			w.Config(u.hcl())
+		}},
+		lifecycle.Step{Name: "destroy removes the file", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Destroy()
+			w.RequireState()
+			w.RequireAbsent("u.txt")
+		}},
+	)
+}

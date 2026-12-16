@@ -103,7 +103,8 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"Terraform sends no configuration when it destroys a resource, so destroying or replacing a protected file " +
 					"(including rotating its key or unprotecting it) needs the existing file's key in the `TF_FILE_HMAC_SECRET_KEY` environment variable. " +
 					"To rotate the key in one apply, set the old key in the environment variable and the new key in this argument. " +
-					"Leave it unset or empty when 'protected' is false: a key on an unprotected file is rejected when the configuration is validated, or when the plan is made if the key is only known at apply time.",
+					"Leave it unset or empty when 'protected' is false: a key on an unprotected file is rejected when the configuration is validated, or when the plan is made if the key is only known at apply time. " +
+					"When this is set, replacing an existing file also needs 'protected' to be known when the plan is made.",
 				Optional:  true,
 				Computed:  true,
 				Sensitive: true,
@@ -156,8 +157,9 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 // plan (Terraform reports an inconsistent result) and, as the key forces a replacement, every later
 // plan would replace the file again. Unprotecting a file therefore also means removing the argument.
 // Values that are only known at apply time are not checked here: ModifyPlan rejects a key that is
-// only known at apply time on an unprotected file, and Create and Update check again before they
-// change anything.
+// only known at apply time on an unprotected file, and a key with a protected value that is only
+// known at apply time when an existing file would be replaced. Create and Update check again
+// before they change anything.
 func (r *LocalResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config LocalResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
@@ -206,9 +208,10 @@ func (r *LocalResource) Configure(_ context.Context, req resource.ConfigureReque
 // the key in the environment variable. Rotating a key works in one apply with the old key in the
 // environment variable and the new key in the argument.
 // Create, Update and Delete repeat these checks at apply time.
-// It also rejects a key that is only known at apply time on an unprotected file, which
-// ValidateConfig can't check: the key forces a replacement, so Create would reject it only after
-// the old file was destroyed.
+// It also rejects what ValidateConfig can't check because a value is only known at apply time: a
+// key on an unprotected file, and a key with a protected value that is only known at apply time
+// when an existing file would be replaced. The key and protected force a replacement, so Create
+// would reject them only after the old file was destroyed.
 func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if !req.State.Raw.IsNull() && req.Plan.Raw.Equal(req.State.Raw) {
 		return // no changes to the file
@@ -220,16 +223,28 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if configuredKey.IsUnknown() {
-		// The key forces a replacement, so if Create rejected it on an unprotected file the old file
-		// would already be destroyed: reject it now. Unchanged plans returned above, so this only
-		// fails plans that change the file.
+	if configuredKey.IsUnknown() || configuredKey.ValueString() != "" {
+		// The key and protected both force a replacement, so if Create rejected a key on an
+		// unprotected file the old file would already be destroyed: reject it now. Unchanged plans
+		// returned above, so this only fails plans that change the file.
 		var protected types.Bool
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("protected"), &protected)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
-		if !protected.IsUnknown() && !protected.ValueBool() {
+		if protected.IsUnknown() && !req.State.Raw.IsNull() {
+			// ValidateConfig skips an unknown protected, and if it resolved to false Create would
+			// reject the key after the replacement destroyed the existing file. Creating a file
+			// without state destroys nothing, so Create can still check it then.
+			resp.Diagnostics.AddAttributeError(
+				path.Root("protected"),
+				"Protected only known at apply time",
+				"protected is only known at apply time, so it can't be checked against hmac_secret_key before "+
+					"the replacement destroys the existing file. Set protected to a value that is known at plan time.",
+			)
+			return
+		}
+		if configuredKey.IsUnknown() && !protected.IsUnknown() && !protected.ValueBool() {
 			resp.Diagnostics.AddAttributeError(
 				path.Root("hmac_secret_key"),
 				"Key set on an unprotected file",
@@ -238,6 +253,8 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 			)
 			return
 		}
+	}
+	if configuredKey.IsUnknown() {
 		// Create, Update and Delete verify the ids with the key once it is known.
 		return
 	}
@@ -366,8 +383,9 @@ func (r *LocalResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// A key known only at apply time skipped ValidateConfig, and ModifyPlan rejects it on an
-	// unprotected file; check again now that it is known, before writing anything.
+	// A key or protected known only at apply time skipped ValidateConfig, and ModifyPlan rejects
+	// them when the old file would be destroyed first; check again now that they are known, before
+	// writing anything.
 	// An unset protected is planned unknown (it is computed), and Create treats it as false.
 	resp.Diagnostics.Append(unprotectedKeyDiagnostics(types.BoolValue(protected), configuredKey)...)
 	if resp.Diagnostics.HasError() {
