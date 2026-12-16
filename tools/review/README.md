@@ -36,8 +36,11 @@ node tools/review/cli.js --help
 
 - `--changes` collects everything from the merge base with the base ref to the working tree:
   committed, staged and unstaged changes, plus untracked files (listed by name for the reviewer to
-  read). Long diffs are cut at `--max-diff-bytes`, and the prompt tells the reviewer how to read the
-  rest. With nothing to review, the command exits 0 without starting an agent.
+  read). Long diffs are cut at `--max-diff-bytes`, and the prompt tells the reviewer to read the
+  rest of the listed files one path at a time, never through a plain `git diff`, which would show
+  the excluded paths. Both diffs use `--find-renames`, so a file moved out of an excluded path stays
+  out even when `diff.renames` is off; a move that also changes about half the file or more still
+  shows as an add. With nothing to review, the command exits 0 without starting an agent.
 - `--codebase` lists the tracked files in scope.
 - `run` starts the agent command without a shell, in the repository root, and sends it the prompt on
   stdin. For agents that take the prompt as an argument instead, put `{prompt_file}` in the command;

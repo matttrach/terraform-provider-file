@@ -111,8 +111,9 @@ but report findings about the change only.
     const fence = fenceFor(text);
     out.push(`${fence}diff\n${text.endsWith('\n') ? text : `${text}\n`}${fence}\n`);
     if (truncated) {
+      // A plain `git diff` would also show the excluded paths, so the hint names one listed path at a time.
       out.push(
-        `The diff above is cut at ${maxDiffBytes} bytes. Run \`git diff ${mergeBase}\` to read the rest before you give a verdict.\n`,
+        `The diff above is cut at ${maxDiffBytes} bytes. Do not run a plain \`git diff\` for the rest: it would show paths you must not read. Instead, before you give a verdict, read the rest of the changed files listed above; for what changed in one of them, run \`git diff ${mergeBase} -- <path>\` with that listed path only.\n`,
       );
     }
   }

@@ -59,16 +59,18 @@ describe('buildPrompt', () => {
     assert.doesNotMatch(prompt, /Do not read these paths|New files|```diff/);
   });
 
-  test('cuts a long diff, closes the fence and says how to read the rest', () => {
+  test('cuts a long diff, closes the fence and says how to read the rest without excluded paths', () => {
     const prompt = buildPrompt({
       mode: 'changes',
       rubric: 'r',
-      exclude: [],
+      exclude: ['plans/'],
       changes: { ...CHANGES, diff: 'a'.repeat(50) },
       maxDiffBytes: 10,
     });
     assert.match(prompt, /```diff\na{10}\n```\n/);
-    assert.match(prompt, /cut at 10 bytes\. Run `git diff abc123` to read the rest/);
+    assert.match(prompt, /cut at 10 bytes\. Do not run a plain `git diff` for the rest/);
+    assert.match(prompt, /run `git diff abc123 -- <path>` with that listed path only/);
+    assert.doesNotMatch(prompt, /Run `git diff abc123`/);
   });
 
   test('codebase mode lists the files in scope', () => {

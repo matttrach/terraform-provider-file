@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { URL, fileURLToPath } from 'node:url';
+import { runCommand } from '../lib/exec.js';
 import { collectChanges, diffWithoutExcluded, listTrackedFiles, unquotePath, withoutExcluded } from '../lib/git.js';
 import { fakeGit } from './fixtures.js';
 
@@ -8,8 +12,8 @@ describe('collectChanges', () => {
   test('diffs the working tree against the merge base and lists untracked files', async () => {
     const { run, calls } = fakeGit({
       'merge-base origin/main HEAD': 'abc123\n',
-      'diff --no-color --no-ext-diff abc123': 'diff --git a/x b/x\n',
-      'diff --no-color --name-status abc123': 'M\tx\nA\ty  \n\n',
+      'diff --no-color --no-ext-diff --find-renames abc123': 'diff --git a/x b/x\n',
+      'diff --no-color --find-renames --name-status abc123': 'M\tx\nA\ty  \n\n',
       'ls-files --others --exclude-standard': 'new.go\nplans/secret.md\n',
     });
     const changes = await collectChanges({ root: '/repo', base: 'origin/main', exclude: ['plans/'], run });
@@ -37,8 +41,8 @@ describe('collectChanges', () => {
       'diff --git a/plans/p.md b/plans/p.md\nindex 1..2 100644\n--- a/plans/p.md\n+++ b/plans/p.md\n@@ -1 +1 @@\n-a\n+b\n';
     const { run } = fakeGit({
       'merge-base origin/main HEAD': 'abc123\n',
-      'diff --no-color --no-ext-diff abc123': kept + excluded,
-      'diff --no-color --name-status abc123':
+      'diff --no-color --no-ext-diff --find-renames abc123': kept + excluded,
+      'diff --no-color --find-renames --name-status abc123':
         'M\tx\nM\tplans/p.md\nR090\tplans/old.md\tdocs/new.md\nC100\tdocs/a.md\tplans/b.md\nR100\t.gemini/a.md\tdocs/a.md\n',
       'ls-files --others --exclude-standard': '.gemini/x.md\nnew.go\n',
     });
@@ -52,6 +56,33 @@ describe('collectChanges', () => {
     assert.equal(changes.diff, kept);
     assert.deepEqual(changes.files, ['M\tx', 'R100\t.gemini/a.md\tdocs/a.md']);
     assert.deepEqual(changes.untracked, ['new.go']);
+  });
+});
+
+describe('collectChanges with the real git', () => {
+  test('pairs a move out of an excluded path even when the repository turns diff.renames off', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'review-git-'));
+    const git = async (...args) => {
+      const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
+      const result = await runCommand('git', [...identity, '-c', 'core.hooksPath=/dev/null', ...args], { cwd: root });
+      assert.equal(result.code, 0, result.stderr);
+    };
+    try {
+      await git('init', '--quiet', '--initial-branch=main');
+      await git('config', 'diff.renames', 'false');
+      await mkdir(join(root, 'secrets'));
+      await writeFile(join(root, 'secrets', 'key.txt'), 'excluded content\n');
+      await git('add', '.');
+      await git('commit', '--quiet', '-m', 'base');
+      await mkdir(join(root, 'public'));
+      await git('mv', 'secrets/key.txt', 'public/key.txt');
+      const changes = await collectChanges({ root, base: 'main', exclude: ['secrets/'] });
+      assert.equal(changes.diff, '');
+      assert.deepEqual(changes.files, []);
+      assert.deepEqual(changes.untracked, []);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -192,8 +223,8 @@ describe('collectChanges with quoted paths', () => {
   test('leaves excluded quoted paths out of the file and untracked lists', async () => {
     const { run } = fakeGit({
       'merge-base origin/main HEAD': 'abc123\n',
-      'diff --no-color --no-ext-diff abc123': '',
-      'diff --no-color --name-status abc123': 'M\t"plans/\\303\\251"\nM\t"docs/\\303\\251"\n',
+      'diff --no-color --no-ext-diff --find-renames abc123': '',
+      'diff --no-color --find-renames --name-status abc123': 'M\t"plans/\\303\\251"\nM\t"docs/\\303\\251"\n',
       'ls-files --others --exclude-standard': '"plans/\\303\\251.md"\n"new\\303\\251.go"\n',
     });
     const changes = await collectChanges({ root: '/repo', base: 'origin/main', exclude: ['plans/'], run });

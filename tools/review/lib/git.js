@@ -7,6 +7,9 @@ import { runCommand } from './exec.js';
  * Excluded and context path prefixes are left out of the diff, the changed file list and the untracked list.
  * A rename or copy with any path under an excluded prefix is left out too, even when its other path is
  * not: moved out of an excluded path (such as a secrets file), its diff would carry the excluded content.
+ * Both diffs pass `--find-renames`, so a move is seen as one even when the user's config turns
+ * `diff.renames` off. A move edited too much for git to pair (under 50% similar), or past git's
+ * rename limit, still shows as a delete and an add, and the add is kept.
  * Context paths may be read, so a rename or copy is only left out when all its paths are unlisted.
  * Paths git quotes are decoded before they are compared, and the untracked list holds the decoded paths.
  * @param {object} options
@@ -20,11 +23,13 @@ import { runCommand } from './exec.js';
 export async function collectChanges({ root, base, exclude = [], context = [], run = runCommand }) {
   const mergeBase = (await git(run, root, ['merge-base', base, 'HEAD'])).trim();
   const diff = diffWithoutExcluded(
-    await git(run, root, ['diff', '--no-color', '--no-ext-diff', mergeBase]),
+    await git(run, root, ['diff', '--no-color', '--no-ext-diff', '--find-renames', mergeBase]),
     exclude,
     context,
   );
-  const files = lines(await git(run, root, ['diff', '--no-color', '--name-status', mergeBase])).filter(
+  const files = lines(
+    await git(run, root, ['diff', '--no-color', '--find-renames', '--name-status', mergeBase]),
+  ).filter(
     // A --name-status line is the status, then one path (or two for a rename or copy), tab separated.
     (entry) => !unlisted(entry.split('\t').slice(1).map(unquotePath), exclude, context),
   );

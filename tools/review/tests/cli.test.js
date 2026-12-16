@@ -35,8 +35,8 @@ function repo(config = CONFIG) {
 
 const GIT = {
   'merge-base origin/dev HEAD': 'abc\n',
-  'diff --no-color --no-ext-diff abc': 'diff --git a/x b/x\n',
-  'diff --no-color --name-status abc': 'M\tx\n',
+  'diff --no-color --no-ext-diff --find-renames abc': 'diff --git a/x b/x\n',
+  'diff --no-color --find-renames --name-status abc': 'M\tx\n',
   'ls-files --others --exclude-standard': 'plans/p.md\n',
   'ls-files': 'a.go\nplans/p.md\n',
 };
@@ -170,8 +170,8 @@ describe('cli prompt', () => {
     const dir = repo();
     const git = {
       ...GIT,
-      'diff --no-color --no-ext-diff abc': '',
-      'diff --no-color --name-status abc': '',
+      'diff --no-color --no-ext-diff --find-renames abc': '',
+      'diff --no-color --find-renames --name-status abc': '',
       'ls-files --others --exclude-standard': '',
     };
     const { run, agentCalls } = runner({ git });
