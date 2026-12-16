@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/gruntwork-io/terratest/modules/ssh"
@@ -19,20 +18,8 @@ import (
 	util "github.com/rancher/terraform-provider-file/test"
 )
 
-// bundleExcludes keeps local state, build output and the relay itself out of the source bundle.
-var bundleExcludes = []string{
-	"test/data",
-	"test/test_relay",
-	".terraform",
-	".terraform.lock.hcl",
-	"*.tfstate*",
-	"*.test",
-	"report.json",
-}
-
-// bundleSources are the paths, relative to the repository root, that the server needs to build
-// the provider and run the medium suite.
-var bundleSources = []string{"main.go", "go.mod", "go.sum", "internal", "test", "examples"}
+// The source bundle (bundleSources, bundleExcludes and buildBundle) is in bundle_shared_test.go,
+// so that the medium tier can check its contents without deploying anything.
 
 // product-map: workflow.linux-release
 func TestRelay(t *testing.T) {
@@ -166,23 +153,5 @@ func copyTerraformFiles(t *testing.T, src, dst string) {
 		if err := os.WriteFile(filepath.Join(dst, filepath.Base(file)), contents, 0o600); err != nil { //nolint:gosec // see above
 			t.Fatalf("copying %s: %v", file, err)
 		}
-	}
-}
-
-// buildBundle archives the source the server needs into one gzipped tarball, which is much
-// faster to upload than a directory tree.
-func buildBundle(t *testing.T, repoRoot, bundle string) {
-	t.Helper()
-	args := []string{"-czf", bundle}
-	for _, pattern := range bundleExcludes {
-		args = append(args, "--exclude="+pattern)
-	}
-	args = append(args, bundleSources...)
-	cmd := exec.Command("tar", args...)
-	cmd.Dir = repoRoot
-	// Keeps macOS tar from adding AppleDouble (._*) entries.
-	cmd.Env = append(os.Environ(), "COPYFILE_DISABLE=1")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building the source bundle (tar %s): %v\n%s", strings.Join(args, " "), err, output)
 	}
 }
