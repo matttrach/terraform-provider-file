@@ -117,6 +117,13 @@ Settings merge in this order, later wins: built-in defaults, `.gemini/settings.j
 `audit/review.toml`, then flags. The `audit/` files are repository-local; the `.gemini` sync
 never overwrites them.
 
+`rubric`, `risk_profile` and `product_map` must resolve inside the repository (symbolic links
+included), because their contents go to the models; a path outside is a config error.
+
+Trust model: the reviewed branch's own files configure the run, so the `gate` and `test_before`
+commands come from the branch, just as `make test` runs the branch's own Makefile and tests. Only
+run a local review, with or without `--fix`, on a checkout whose tests you would run yourself.
+
 | Field                        | Default                              | Meaning                                                       |
 | ---------------------------- | ------------------------------------ | ------------------------------------------------------------- |
 | `project`, `location`        | `vertex-ai-206179`, `global`         | Vertex AI                                                     |
