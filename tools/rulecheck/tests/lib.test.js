@@ -283,6 +283,12 @@ describe('exec', () => {
     await assert.rejects(runCommand('rulecheck-no-such-command', []), /failed to start rulecheck-no-such-command/);
   });
 
+  test('tolerates a child that exits without reading its input', async () => {
+    const result = await runCommand(process.execPath, ['-e', 'process.exit(0)'], { input: 'x'.repeat(4 * 1024 * 1024) });
+    assert.equal(result.code, 0);
+    assert.match(result.stderr, /^\(stdin: E[A-Z]+\)\n$/);
+  });
+
   test('outputTail keeps the last lines', () => {
     assert.equal(outputTail({ stdout: '1\n2\n', stderr: '3\n' }, 2), '2\n3');
     assert.equal(outputTail({ stdout: 'a', stderr: '' }), 'a');

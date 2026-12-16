@@ -28,6 +28,9 @@ export function runCommand(command, args, options = {}) {
         stderr: Buffer.concat(stderr).toString('utf8'),
       });
     });
+    // A child that exits without reading all of its input closes the pipe (EPIPE). Its exit status
+    // is what matters, so the write error is only noted in stderr instead of crashing the process.
+    child.stdin.on('error', (err) => stderr.push(Buffer.from(`(stdin: ${err.code})\n`)));
     child.stdin.end(options.input ?? '');
   });
 }
