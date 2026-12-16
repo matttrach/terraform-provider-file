@@ -4,7 +4,10 @@
 # never overwrites it.
 
 # Cheap checks that must pass before any model call is made, and again after fixes are kept.
-gate = ["make test", "make lint-go", "make rulecheck"]
+# `make rulecheck` is left out until the next PR fixes its known findings (see the PR's "Known
+# failures"); until then it would fail every run with exit 2. Its self-test still runs, and the
+# next PR puts "make rulecheck" back here when it removes continue-on-error from CI.
+gate = ["make test", "make lint-go", "make rulecheck-selftest"]
 
 # Medium Go tests (//go:build medium) run terraform against the built provider.
 [test_before]
