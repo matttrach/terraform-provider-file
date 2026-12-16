@@ -7,7 +7,8 @@
 #
 # Usage: AWS_REGION=us-west-2 ./test/cleanup.sh <id or id prefix>
 # Needs: leftovers and aws (both in the nix dev shell) and AWS credentials in the environment.
-# Exits 1 when resources or key pairs remain after the retries, so callers can tell.
+# Exits 1 when resources or key pairs remain after the retries, or when they can't be listed, so
+# callers can tell.
 cleanup_id="$1"
 if [ -z "$cleanup_id" ]; then
   echo "No cleanup Id provided. Exiting."
@@ -19,8 +20,22 @@ AWS_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-west-2}}"
 max_attempts=3
 failed=0
 
+# Prints the leftovers whose Id tag matches $1, without the AccessDenied lines (leftovers checks
+# every service, and the role may not read some of them). Fails when leftovers fails for any other
+# reason, so a listing that never ran is not mistaken for "nothing left".
 find_leftovers() {
-  leftovers -d --iaas=aws --aws-region="$AWS_REGION" --filter="Id:$1" | grep -v 'AccessDenied' || true
+  local listed errors status
+  errors="$(mktemp)" || return 1
+  listed="$(leftovers -d --iaas=aws --aws-region="$AWS_REGION" --filter="Id:$1" 2>"$errors")"
+  status=$?
+  cat "$errors" >&2
+  if [ "$status" -ne 0 ] && ! grep -q 'AccessDenied' - "$errors" <<<"$listed"; then
+    rm -f "$errors"
+    echo "Warning: leftovers failed (exit $status) while listing resources with Id $1." >&2
+    return 1
+  fi
+  rm -f "$errors"
+  grep -v 'AccessDenied' <<<"$listed" || true
 }
 
 # Prints the Ids of the key pairs whose Id tag starts with $1, one per line; fails if they cannot be
@@ -33,7 +48,9 @@ find_key_pairs() {
   echo "$listed" | tr '\t' '\n'
 }
 
-resources_to_clear="$(find_leftovers "$IDENTIFIER")"
+if ! resources_to_clear="$(find_leftovers "$IDENTIFIER")"; then
+  failed=1
+fi
 resources_ids="$(echo "$resources_to_clear" | awk -F"Id:" '{print $2}' | awk -F"," '{print $1}' | awk -F")" '{print $1}' | sort | uniq)"
 
 echo "   resources found:"
@@ -51,12 +68,16 @@ if [ -z "$resources_ids" ]; then resources_ids=$IDENTIFIER; fi
 for id in $resources_ids; do
   echo "Clearing leftovers with Id $id in $AWS_REGION..."
   attempts=0
-  resources_to_clear="$(find_leftovers "$id")"
+  if ! resources_to_clear="$(find_leftovers "$id")"; then
+    failed=1
+  fi
   while [ -n "$resources_to_clear" ] && [ $attempts -lt $max_attempts ]; do
     echo -e "found these resources to clear:\n $resources_to_clear\n"
     leftovers --iaas=aws --aws-region="$AWS_REGION" --filter="Id:$id" --no-confirm | grep -v 'AccessDenied' || true
     sleep 10
-    resources_to_clear="$(find_leftovers "$id")"
+    if ! resources_to_clear="$(find_leftovers "$id")"; then
+      failed=1
+    fi
     if [ -n "$resources_to_clear" ]; then
       echo "Some resources failed to clear, retrying in $((attempts * 10)) seconds..."
     fi
