@@ -188,6 +188,15 @@ func TestLifecycleFileLocal(t *testing.T) {
 			w.RequireNoChanges()
 			w.Setenv(hmacKeyEnv, "")
 		}},
+		lifecycle.Step{Name: "a key on an unprotected file fails plan", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			// create would save an empty key, so the configured key would replace the file on every plan
+			keyed := p
+			keyed.extra = "  hmac_secret_key = \"key-two\"\n"
+			w.Config(config(a, b, keyed))
+			requirePlanRejected(t, w, "Key set on an unprotected file")
+			w.Config(config(a, b, p))
+			w.RequireNoChanges()
+		}},
 		// product-map: file_local drift
 		lifecycle.Step{Name: "edited contents drift is restored", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			w.WriteFile("a-renamed.txt", "tampered", 0o600)

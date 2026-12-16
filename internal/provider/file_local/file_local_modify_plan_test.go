@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -303,4 +305,62 @@ func TestLocalResourceModifyPlanDecodeErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLocalResourceValidateConfig checks that a non-empty hmac_secret_key is rejected on an
+// unprotected file, where Create would save an empty key and every later plan would replace the
+// file, and that keys on protected files, empty keys and unknown values are accepted.
+func TestLocalResourceValidateConfig(t *testing.T) {
+	unprotected := func(extra map[string]any) map[string]any {
+		attrs := map[string]any{"name": "unprotected.txt", "contents": "unprotected contents"}
+		for k, v := range extra {
+			attrs[k] = v
+		}
+		return attrs
+	}
+	testCases := []struct {
+		name    string
+		config  map[string]any
+		wantErr bool
+	}{
+		{"key on an unprotected file", unprotected(map[string]any{"protected": false, "hmac_secret_key": planTestKey}), true},
+		{"key with protected left unset", unprotected(map[string]any{"hmac_secret_key": planTestKey}), true},
+		{"no key on an unprotected file", unprotected(map[string]any{"protected": false}), false},
+		{"empty key on an unprotected file", unprotected(map[string]any{"protected": false, "hmac_secret_key": ""}), false},
+		{"key on a protected file", protectedAttrs(planTestID, planTestKey), false},
+		{"key known only at apply time", unprotected(map[string]any{"protected": false, "hmac_secret_key": unknown}), false},
+		{"protected known only at apply time", unprotected(map[string]any{"protected": unknown, "hmac_secret_key": planTestKey}), false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := resource.ValidateConfigRequest{
+				Config: tfsdk.Config{Raw: planObject(tc.config), Schema: getLocalResourceSchema().Schema},
+			}
+			resp := resource.ValidateConfigResponse{}
+			(&LocalResource{}).ValidateConfig(context.Background(), req, &resp)
+			if got := resp.Diagnostics.HasError(); got != tc.wantErr {
+				t.Fatalf("ValidateConfig() error = %v, want %v: %v", got, tc.wantErr, resp.Diagnostics)
+			}
+			if tc.wantErr {
+				d := resp.Diagnostics.Errors()[0]
+				withPath, ok := d.(diag.DiagnosticWithPath)
+				if !ok || !withPath.Path().Equal(path.Root("hmac_secret_key")) {
+					t.Errorf("error is not on hmac_secret_key: %v", d)
+				}
+				if !strings.Contains(d.Summary(), "Key set on an unprotected file") {
+					t.Errorf("summary = %q", d.Summary())
+				}
+			}
+		})
+	}
+	t.Run("undecodable config", func(t *testing.T) {
+		req := resource.ValidateConfigRequest{
+			Config: tfsdk.Config{Raw: tftypes.NewValue(tftypes.String, "not an object"), Schema: getLocalResourceSchema().Schema},
+		}
+		resp := resource.ValidateConfigResponse{}
+		(&LocalResource{}).ValidateConfig(context.Background(), req, &resp)
+		if !resp.Diagnostics.HasError() {
+			t.Fatal("ValidateConfig() succeeded with an undecodable config")
+		}
+	})
 }

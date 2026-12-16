@@ -36,6 +36,7 @@ import (
 var _ resource.Resource = &LocalResource{}
 var _ resource.ResourceWithImportState = &LocalResource{}
 var _ resource.ResourceWithModifyPlan = &LocalResource{}
+var _ resource.ResourceWithValidateConfig = &LocalResource{}
 
 const unprotectedHmacSecret = "this-is-the-hmac-secret-key-that-will-be-used-to-calculate-the-hash-of-unprotected-files"
 
@@ -101,7 +102,8 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"The key saved in state never authorizes a change: removing this argument doesn't let anyone change the file. " +
 					"Terraform sends no configuration when it destroys a resource, so destroying or replacing a protected file " +
 					"(including rotating its key or unprotecting it) needs the existing file's key in the `TF_FILE_HMAC_SECRET_KEY` environment variable. " +
-					"To rotate the key in one apply, set the old key in the environment variable and the new key in this argument.",
+					"To rotate the key in one apply, set the old key in the environment variable and the new key in this argument. " +
+					"Leave it unset or empty when 'protected' is false: a key on an unprotected file is rejected when the configuration is validated.",
 				Optional:  true,
 				Computed:  true,
 				Sensitive: true,
@@ -147,6 +149,30 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 		},
 	}
+}
+
+// ValidateConfig rejects a hmac_secret_key on an unprotected file. Unprotected files use the hard
+// coded key, so Create and Update save an empty key; a configured key would then differ from the
+// plan (Terraform reports an inconsistent result) and, as the key forces a replacement, every later
+// plan would replace the file again. Unprotecting a file therefore also means removing the argument.
+// Values that are only known at apply time are not checked.
+func (r *LocalResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config LocalResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if config.HmacSecretKey.IsUnknown() || config.HmacSecretKey.ValueString() == "" {
+		return
+	}
+	if config.Protected.IsUnknown() || config.Protected.ValueBool() {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(
+		path.Root("hmac_secret_key"),
+		"Key set on an unprotected file",
+		"hmac_secret_key is only used when protected is true. Remove it, or set protected to true and configure the id.",
+	)
 }
 
 // Configure the provider for the resource if necessary.
