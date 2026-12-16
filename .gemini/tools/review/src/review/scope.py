@@ -32,6 +32,8 @@ class FileChange:
     diff: str = ""
     whole_file: bool = False
     deleted: bool = False
+    old_path: str = ""
+    """Where a renamed or copied file came from ("" when it did not move)."""
 
 
 @dataclass
@@ -88,7 +90,7 @@ def split_diff(diff: str) -> list[FileChange]:
 def _chunk_change(chunk: str) -> FileChange | None:
     """The change one `diff --git` chunk describes, or None for binary and unparsable chunks."""
     lines = chunk.splitlines()
-    new_path = old_path = renamed = None
+    new_path = old_path = renamed = source = None
     deleted = False
     for line in lines:
         if line.startswith("+++ "):
@@ -97,6 +99,8 @@ def _chunk_change(chunk: str) -> FileChange | None:
             old_path = line[4:].removeprefix("a/") if line[4:] != "/dev/null" else None
         elif line.startswith("rename to "):
             renamed = line.removeprefix("rename to ")
+        elif line.startswith(("rename from ", "copy from ")):
+            source = line.split(" from ", 1)[1]
         elif line.startswith("deleted file mode "):
             deleted = True
         elif line.startswith(("Binary files ", "GIT binary patch")):
@@ -105,10 +109,17 @@ def _chunk_change(chunk: str) -> FileChange | None:
             break
     if new_path is None and old_path is None:
         path = renamed or _header_path(lines[0])
-        return None if path is None else FileChange(path=path, diff=chunk, deleted=deleted)
+        if path is None:
+            return None
+        return FileChange(path=path, diff=chunk, deleted=deleted, old_path=_moved(source, path))
     if new_path is None:
         return FileChange(path=old_path or "", diff=chunk, deleted=True)
-    return FileChange(path=new_path, diff=chunk)
+    return FileChange(path=new_path, diff=chunk, old_path=_moved(source or old_path, new_path))
+
+
+def _moved(source: str | None, path: str) -> str:
+    """The path a renamed or copied file came from, or "" when it did not move."""
+    return source if source and source != path else ""
 
 
 def worktree_reader(repo: Path) -> Callable[[str], str | None]:
@@ -153,9 +164,18 @@ def _untracked(repo: Path, runner: Runner) -> list[FileChange]:
 
 
 def _filter(scope: Scope, exclude: list[str], context: list[str], skip: list[str]) -> Scope:
+    """Drops changes that are out of scope, and renames or copies out of an excluded path.
+
+    A file moved from an excluded path (such as a secrets file) carries that content, so it is
+    skipped too. Moves from context or generated paths are still reviewed: their content is not
+    secret, and the new file is code.
+    """
     kept: list[FileChange] = []
     for change in scope.changes:
-        if is_reviewable(change.path, exclude, context, skip):
+        moved_from_excluded = bool(change.old_path) and any(
+            change.old_path.startswith(prefix) for prefix in exclude
+        )
+        if is_reviewable(change.path, exclude, context, skip) and not moved_from_excluded:
             kept.append(change)
         else:
             scope.skipped.append(change.path)

@@ -89,6 +89,67 @@ def test_split_diff_keeps_changes_without_content_lines() -> None:
         ("blank.txt", True),
     ]
     assert "new mode 100755" in changes[1].diff
+    assert [c.old_path for c in changes] == ["old name.sh", "", "", ""]
+
+
+MOVED_DIFF = """diff --git a/secrets/key.env b/config.txt
+similarity index 90%
+rename from secrets/key.env
+rename to config.txt
+index 1..2 100644
+--- a/secrets/key.env
++++ b/config.txt
+@@ -1 +1,2 @@
+ TOKEN=x
++more
+diff --git a/a.go b/b.go
+similarity index 80%
+copy from a.go
+copy to b.go
+--- a/a.go
++++ b/b.go
+@@ -1 +1 @@
+-package a
++package b
+diff --git a/c.go b/d.go
+--- a/c.go
++++ b/d.go
+@@ -1 +1 @@
+-package c
++package d
+"""
+
+
+def test_split_diff_records_where_a_moved_file_came_from() -> None:
+    changes = split_diff(MOVED_DIFF)
+    assert [(c.path, c.old_path) for c in changes] == [
+        ("config.txt", "secrets/key.env"),
+        ("b.go", "a.go"),
+        ("d.go", "c.go"),
+    ]
+    assert split_diff(DIFF)[0].old_path == ""
+
+
+def test_renames_out_of_an_excluded_path_are_skipped(git_repo: Path) -> None:
+    (git_repo / "secrets").mkdir()
+    (git_repo / "secrets" / "key.env").write_text("TOKEN=abc\nOTHER=def\nMORE=ghi\n")
+    (git_repo / "rules").mkdir()
+    (git_repo / "rules" / "style.md").write_text("one\ntwo\nthree\n")
+    (git_repo / "old.go").write_text("package a\n\nfunc A() {}\n")
+    commit_all(git_repo)
+    run_git(git_repo, "branch", "base")
+    run_git(git_repo, "mv", "secrets/key.env", "config.txt")
+    run_git(git_repo, "mv", "rules/style.md", "style.md")
+    run_git(git_repo, "mv", "old.go", "new.go")
+    commit_all(git_repo, "move")
+    scope = collect_scope(
+        git_repo, ScopeKind.BRANCH, base="base", exclude=["secrets/"], context=["rules/"]
+    )
+    assert [(c.path, c.old_path) for c in scope.changes] == [
+        ("new.go", "old.go"),
+        ("style.md", "rules/style.md"),
+    ]
+    assert scope.skipped == ["config.txt"]
 
 
 @pytest.mark.parametrize(
