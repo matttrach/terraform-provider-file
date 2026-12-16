@@ -284,7 +284,9 @@ describe('exec', () => {
   });
 
   test('tolerates a child that exits without reading its input', async () => {
-    const result = await runCommand(process.execPath, ['-e', 'process.exit(0)'], { input: 'x'.repeat(4 * 1024 * 1024) });
+    const result = await runCommand(process.execPath, ['-e', 'process.exit(0)'], {
+      input: 'x'.repeat(4 * 1024 * 1024),
+    });
     assert.equal(result.code, 0);
     assert.match(result.stderr, /^\(stdin: E[A-Z]+\)\n$/);
   });
