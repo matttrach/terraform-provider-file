@@ -54,11 +54,11 @@ type Options struct {
 	Multiplier float64
 	// Jitter adds up to 25% to each delay: d + rand[0, d/4], capped at MaxDelay.
 	Jitter bool
-	// IsRetryable decides whether an error should be retried. When nil, every
-	// error is retried except context.Canceled and context.DeadlineExceeded.
+	// IsRetryable decides whether an error should be retried. It must match an
+	// explicit list of retryable errors (for example HTTP 408, 429 and 5xx).
+	// When nil, no error is retried, so a caller that forgets the list makes a
+	// single attempt instead of retrying permanent failures such as a 404.
 	// Errors marked with Permanent are never retried, regardless of this func.
-	// Remote API calls must pass a func that matches an explicit list of
-	// retryable errors (for example HTTP 408, 429 and 5xx).
 	IsRetryable func(error) bool
 }
 
@@ -122,16 +122,14 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// retryable reports whether err should be retried under o.
+// retryable reports whether err should be retried under o. It fails closed:
+// without an IsRetryable func nothing is retried.
 func (o Options) retryable(err error) bool {
 	var p *PermanentError
 	if errors.As(err, &p) {
 		return false
 	}
-	if o.IsRetryable != nil {
-		return o.IsRetryable(err)
-	}
-	return !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+	return o.IsRetryable != nil && o.IsRetryable(err)
 }
 
 // Backoff returns the deterministic, pre-jitter delay before retry number

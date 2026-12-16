@@ -48,6 +48,10 @@ func failN(n int, failErr error) (func(context.Context) error, *int) {
 
 var errFlaky = errors.New("flaky")
 
+// always is an IsRetryable func that retries every error, for tests that
+// exercise the retry loop itself.
+func always(error) bool { return true }
+
 func TestDelayConstants(t *testing.T) {
 	if MinDelay != 3*time.Second || DefaultBaseDelay != MinDelay || DefaultMaxDelay != time.Minute {
 		t.Fatalf("MinDelay=%v DefaultBaseDelay=%v DefaultMaxDelay=%v", MinDelay, DefaultBaseDelay, DefaultMaxDelay)
@@ -124,7 +128,7 @@ func TestDoSuccessFirstTry(t *testing.T) {
 func TestDoSuccessAfterFailures(t *testing.T) {
 	rec := stubSeams(t, 0)
 	fn, calls := failN(3, errFlaky)
-	opts := Options{MaxAttempts: 5, BaseDelay: 4 * time.Second, MaxDelay: time.Minute}
+	opts := Options{MaxAttempts: 5, BaseDelay: 4 * time.Second, MaxDelay: time.Minute, IsRetryable: always}
 	if err := Do(context.Background(), fn, opts); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -140,7 +144,7 @@ func TestDoSuccessAfterFailures(t *testing.T) {
 func TestDoExhaustsMaxAttempts(t *testing.T) {
 	rec := stubSeams(t, 0)
 	fn, calls := failN(100, errFlaky)
-	opts := Options{MaxAttempts: 5, BaseDelay: 3 * time.Second, MaxDelay: 20 * time.Second}
+	opts := Options{MaxAttempts: 5, BaseDelay: 3 * time.Second, MaxDelay: 20 * time.Second, IsRetryable: always}
 	err := Do(context.Background(), fn, opts)
 	if !errors.Is(err, errFlaky) {
 		t.Fatalf("err = %v, want wrapping %v", err, errFlaky)
@@ -164,7 +168,7 @@ func (c *customErr) Error() string { return "custom" }
 
 func TestDoErrorsAsThroughWrapping(t *testing.T) {
 	stubSeams(t, 0)
-	err := Do(context.Background(), func(context.Context) error { return &customErr{code: 7} }, Options{MaxAttempts: 2})
+	err := Do(context.Background(), func(context.Context) error { return &customErr{code: 7} }, Options{MaxAttempts: 2, IsRetryable: always})
 	var ce *customErr
 	if !errors.As(err, &ce) || ce.code != 7 {
 		t.Fatalf("errors.As failed on %v", err)
@@ -174,7 +178,7 @@ func TestDoErrorsAsThroughWrapping(t *testing.T) {
 func TestDoDefaultsApplied(t *testing.T) {
 	rec := stubSeams(t, 0)
 	fn, calls := failN(100, errFlaky)
-	err := Do(context.Background(), fn, Options{})
+	err := Do(context.Background(), fn, Options{IsRetryable: always})
 	if !errors.Is(err, errFlaky) {
 		t.Fatalf("err = %v", err)
 	}
@@ -218,14 +222,20 @@ func TestPermanentNil(t *testing.T) {
 	}
 }
 
-func TestDoContextErrorsNotRetriedByDefault(t *testing.T) {
-	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
-		t.Run(ctxErr.Error(), func(t *testing.T) {
+// TestDoNilIsRetryableRetriesNothing checks that Do fails closed: a caller
+// that forgets the retryable list makes one attempt, so permanent failures
+// (and context errors) are never retried by default.
+func TestDoNilIsRetryableRetriesNothing(t *testing.T) {
+	for _, failErr := range []error{errFlaky, context.Canceled, context.DeadlineExceeded} {
+		t.Run(failErr.Error(), func(t *testing.T) {
 			rec := stubSeams(t, 0)
-			fn, calls := failN(100, ctxErr)
+			fn, calls := failN(100, failErr)
 			err := Do(context.Background(), fn, Options{})
-			if !errors.Is(err, ctxErr) || *calls != 1 || len(rec.sleeps) != 0 {
+			if !errors.Is(err, failErr) || *calls != 1 || len(rec.sleeps) != 0 {
 				t.Fatalf("err=%v calls=%d sleeps=%v", err, *calls, rec.sleeps)
+			}
+			if !strings.Contains(err.Error(), "non-retryable error on attempt 1 of 4") {
+				t.Fatalf("unexpected message %q", err)
 			}
 		})
 	}
@@ -276,7 +286,7 @@ func TestDoContextCanceledDuringSleep(t *testing.T) {
 	rec := stubSeams(t, 0)
 	rec.sleepErr = context.Canceled
 	fn, calls := failN(100, errFlaky)
-	err := Do(context.Background(), fn, Options{MaxAttempts: 5, BaseDelay: time.Second})
+	err := Do(context.Background(), fn, Options{MaxAttempts: 5, BaseDelay: time.Second, IsRetryable: always})
 	if *calls != 1 {
 		t.Fatalf("calls = %d, want 1", *calls)
 	}
@@ -298,7 +308,7 @@ func TestDoRealSleepHonorsCanceledContext(t *testing.T) {
 	cancel()
 	fn, calls := failN(100, errFlaky)
 	start := time.Now()
-	err := Do(ctx, fn, Options{MaxAttempts: 3, BaseDelay: time.Hour, MaxDelay: time.Hour})
+	err := Do(ctx, fn, Options{MaxAttempts: 3, BaseDelay: time.Hour, MaxDelay: time.Hour, IsRetryable: always})
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("Do did not honor context cancellation")
 	}
@@ -342,7 +352,7 @@ func TestDoJitterBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := stubSeams(t, tc.r)
 			fn, _ := failN(100, errFlaky)
-			_ = Do(context.Background(), fn, Options{Jitter: true})
+			_ = Do(context.Background(), fn, Options{Jitter: true, IsRetryable: always})
 			if !slices.Equal(rec.sleeps, tc.want) {
 				t.Fatalf("sleeps = %v, want %v", rec.sleeps, tc.want)
 			}
@@ -371,7 +381,7 @@ func TestDoJitterWithRealRandStaysInBounds(t *testing.T) {
 	}
 	t.Cleanup(func() { sleep = origSleep })
 	fn, _ := failN(100, errFlaky)
-	opts := Options{MaxAttempts: 8, MaxDelay: 30 * time.Second, Jitter: true}
+	opts := Options{MaxAttempts: 8, MaxDelay: 30 * time.Second, Jitter: true, IsRetryable: always}
 	_ = Do(context.Background(), fn, opts)
 	if len(sleeps) != 7 {
 		t.Fatalf("got %d sleeps, want 7", len(sleeps))

@@ -3,10 +3,26 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"example.com/fixture/retry"
 )
+
+// statusError carries the HTTP status of a failed response.
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("status %d", e.code) }
+
+// retryable is the explicit list of retryable failures: 408, 429 and 5xx.
+func retryable(err error) bool {
+	var se *statusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.code == http.StatusRequestTimeout || se.code == http.StatusTooManyRequests || se.code >= 500
+}
 
 // Fetch performs a GET inside the approved retry helper.
 func Fetch(ctx context.Context, c *http.Client, url string) error {
@@ -19,6 +35,10 @@ func Fetch(ctx context.Context, c *http.Client, url string) error {
 		if err != nil {
 			return err
 		}
+		if resp.StatusCode >= 400 {
+			_ = resp.Body.Close()
+			return &statusError{code: resp.StatusCode}
+		}
 		return resp.Body.Close()
-	})
+	}, retry.Options{IsRetryable: retryable})
 }
