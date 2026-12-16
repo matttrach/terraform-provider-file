@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { URL, fileURLToPath } from 'node:url';
-import { collectChanges, diffWithoutExcluded, listTrackedFiles, withoutExcluded } from '../lib/git.js';
+import { collectChanges, diffWithoutExcluded, listTrackedFiles, unquotePath, withoutExcluded } from '../lib/git.js';
 import { fakeGit } from './fixtures.js';
 
 describe('collectChanges', () => {
@@ -105,8 +105,66 @@ describe('diffWithoutExcluded', () => {
       'old mode 100644',
       'new mode 100755',
     );
+    const quotedKept = section('diff --git "a/k\\303\\251" "b/k\\303\\251"', 'old mode 100644', 'new mode 100755');
     const odd = section('diff --git a/plans/x b/plans/y', 'old mode 100644', 'new mode 100755');
-    assert.equal(diffWithoutExcluded(mode + binary + quoted + odd, ['plans/']), binary + quoted + odd);
+    const oddQuoted = section('diff --git "a/plans/x" "b/plans/y"', 'old mode 100644', 'new mode 100755');
+    assert.equal(
+      diffWithoutExcluded(mode + binary + quoted + quotedKept + odd + oddQuoted, ['plans/']),
+      binary + quotedKept + odd + oddQuoted,
+    );
+  });
+
+  test('decodes quoted paths in the ---/+++ and rename lines', () => {
+    const edited = section(
+      'diff --git "a/plans/\\303\\251.txt" "b/plans/\\303\\251.txt"',
+      'index 1..2 100644',
+      '--- "a/plans/\\303\\251.txt"',
+      '+++ "b/plans/\\303\\251.txt"',
+      '@@ -1 +1 @@',
+    );
+    const renamed = section(
+      'diff --git "a/plans/\\303\\251" "b/plans/tab\\there"',
+      'similarity index 100%',
+      'rename from "plans/\\303\\251"',
+      'rename to "plans/tab\\there"',
+    );
+    const kept = section(
+      'diff --git "a/docs/\\303\\251.txt" "b/docs/\\303\\251.txt"',
+      '--- "a/docs/\\303\\251.txt"',
+      '+++ "b/docs/\\303\\251.txt"',
+      '@@ -1 +1 @@',
+    );
+    assert.equal(diffWithoutExcluded(edited + renamed + kept, ['plans/']), kept);
+  });
+});
+
+describe('unquotePath', () => {
+  test('returns an unquoted path unchanged', () => {
+    assert.equal(unquotePath('plans/a b'), 'plans/a b');
+    assert.equal(unquotePath('"'), '"');
+    assert.equal(unquotePath('"plans'), '"plans');
+  });
+
+  test('decodes octal UTF-8 bytes and C-style escapes', () => {
+    assert.equal(unquotePath('"plans/\\303\\251.txt"'), 'plans/é.txt');
+    assert.equal(unquotePath('"a\\tb\\nc\\"d\\\\e\\a\\b\\v\\f\\r"'), 'a\tb\nc"d\\e\x07\b\v\f\r');
+    assert.equal(unquotePath('"é \\q"'), 'é q');
+    assert.equal(unquotePath('"\\12x"'), '12x');
+    assert.equal(unquotePath('"x\\"'), 'x\\');
+  });
+});
+
+describe('collectChanges with quoted paths', () => {
+  test('leaves excluded quoted paths out of the file and untracked lists', async () => {
+    const { run } = fakeGit({
+      'merge-base origin/main HEAD': 'abc123\n',
+      'diff --no-color --no-ext-diff abc123': '',
+      'diff --no-color --name-status abc123': 'M\t"plans/\\303\\251"\nM\t"docs/\\303\\251"\n',
+      'ls-files --others --exclude-standard': '"plans/\\303\\251.md"\n"new\\303\\251.go"\n',
+    });
+    const changes = await collectChanges({ root: '/repo', base: 'origin/main', exclude: ['plans/'], run });
+    assert.deepEqual(changes.files, ['M\t"docs/\\303\\251"']);
+    assert.deepEqual(changes.untracked, ['newé.go']);
   });
 });
 
