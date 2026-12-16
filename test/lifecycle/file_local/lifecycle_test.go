@@ -464,3 +464,63 @@ func TestLifecycleFileLocalKeyArgumentRemoved(t *testing.T) {
 		}},
 	)
 }
+
+// requireApplyRejected fails the step unless an apply errors with a message containing want.
+func requireApplyRejected(t *testing.T, w *lifecycle.Workspace, want string) {
+	t.Helper()
+	out, err := w.ApplyE()
+	if err == nil {
+		t.Fatalf("apply succeeded, want it rejected with %q", want)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
+		t.Errorf("apply output does not contain %q:\n%s", want, out)
+	}
+}
+
+// TestLifecycleFileLocalApplyTimeKeyUnprotected checks that a key on an unprotected file that is
+// only known at apply time, so validation can't see it, fails the plan. The key forces a
+// replacement, so a later failure would come after the old file was destroyed.
+func TestLifecycleFileLocalApplyTimeKeyUnprotected(t *testing.T) {
+	t.Parallel()
+	ws := lifecycle.New(t)
+	const rejected = "Key set on an unprotected file"
+	// A new terraform_data's output is unknown until apply.
+	keyFrom := func(label string) string {
+		return fmt.Sprintf("resource \"terraform_data\" %q {\n  input = \"apply-time-key\"\n}\n\n", label)
+	}
+	u := fileLocal{label: "u", dir: "local.dir", name: "u.txt", contents: "plain"}
+	// protected stays unset: setting it also requires an id.
+	withKey := func(f fileLocal, label string) fileLocal {
+		f.extra = fmt.Sprintf("  hmac_secret_key = terraform_data.%s.output\n", label)
+		return f
+	}
+
+	ws.Steps(
+		lifecycle.Step{Name: "create with an apply-time key fails plan and apply", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			w.Setenv(hmacKeyEnv, "")
+			w.Config(keyFrom("create") + withKey(u, "create").hcl())
+			requirePlanRejected(t, w, rejected)
+			requireApplyRejected(t, w, rejected)
+			w.RequireAbsent("u.txt")
+		}},
+		lifecycle.Step{Name: "create without a key succeeds", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Config(u.hcl())
+			w.Apply()
+			w.RequireFile("u.txt", "plain", 0o600)
+		}},
+		lifecycle.Step{Name: "adding an apply-time key fails plan and apply and keeps the file", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Config(u.hcl()) })
+			w.Config(keyFrom("update") + withKey(u, "update").hcl())
+			requirePlanRejected(t, w, rejected)
+			requireApplyRejected(t, w, rejected)
+			w.RequireState("file_local.u")
+			w.RequireFile("u.txt", "plain", 0o600)
+			w.Config(u.hcl())
+		}},
+		lifecycle.Step{Name: "destroy removes the file", Run: func(_ *testing.T, w *lifecycle.Workspace) {
+			w.Destroy()
+			w.RequireState()
+			w.RequireAbsent("u.txt")
+		}},
+	)
+}

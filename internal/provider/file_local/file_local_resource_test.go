@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -708,6 +709,80 @@ func TestLocalResourceDeleteProtectedKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLocalResourceApplyRejectsUnprotectedKey checks that Create and Update reject a key on an
+// unprotected file that was only known at apply time, so ValidateConfig couldn't check it, before
+// they write anything.
+func TestLocalResourceApplyRejectsUnprotectedKey(t *testing.T) {
+	unprotected := func(name string, contents string, key string) map[string]string {
+		return map[string]string{
+			"id":              "",
+			"name":            name,
+			"directory":       defaultDirectory,
+			"permissions":     defaultPerm,
+			"contents":        contents,
+			"protected":       "false",
+			"hmac_secret_key": key,
+		}
+	}
+	requireRejected := func(t *testing.T, diags diag.Diagnostics) {
+		t.Helper()
+		if !diags.HasError() {
+			t.Fatal("succeeded with a key on an unprotected file")
+		}
+		if got := diags.Errors()[0].Summary(); got != "Key set on an unprotected file" {
+			t.Errorf("error summary = %q", got)
+		}
+	}
+	t.Run("Create", func(t *testing.T) {
+		// An empty protected is unset: unknown in the plan (it is computed) and null in the config.
+		for _, protected := range []string{"false", ""} {
+			t.Run("protected="+strconv.Quote(protected), func(t *testing.T) {
+				const name = "unprotected_key_create.tmp"
+				fit := LocalResource{client: &c.MemoryFileClient{}}
+				data := unprotected(name, "new contents", "apply-time-key")
+				data["protected"] = protected
+				r := getCreateResponseContainer()
+				fit.Create(context.Background(), getCreateRequest(t, data), &r)
+				requireRejected(t, r.Diagnostics)
+				if _, _, err := fit.client.Read(defaultDirectory, name); err == nil || err.Error() != "file not found" {
+					t.Errorf("file was written by a rejected create (read error: %v)", err)
+				}
+			})
+		}
+	})
+	t.Run("Update", func(t *testing.T) {
+		// Protected forces a replacement, so state and plan agree; only the config can leave it unset.
+		for _, protected := range []string{"false", ""} {
+			t.Run("protected="+strconv.Quote(protected), func(t *testing.T) {
+				const name = "unprotected_key_update.tmp"
+				fit := LocalResource{client: &c.MemoryFileClient{}}
+				if err := fit.client.Create(defaultDirectory, name, "old contents", defaultPerm); err != nil {
+					t.Fatalf("Error setting up: %v", err)
+				}
+				t.Cleanup(func() { _ = fit.client.Delete(defaultDirectory, name) })
+				prior := unprotected(name, "old contents", "")
+				prior["id"] = "prior-id"
+				config := unprotected(name, "new contents", "apply-time-key")
+				config["protected"] = protected
+				r := getUpdateResponseContainer()
+				fit.Update(context.Background(), getUpdateRequest(t, map[string]map[string]string{
+					"priorState": prior,
+					"plan":       unprotected(name, "new contents", "apply-time-key"),
+					"config":     config,
+				}), &r)
+				requireRejected(t, r.Diagnostics)
+				_, contents, err := fit.client.Read(defaultDirectory, name)
+				if err != nil {
+					t.Fatalf("Failed to read file after update: %v", err)
+				}
+				if contents != "old contents" {
+					t.Errorf("contents after a rejected update = %q, want %q", contents, "old contents")
+				}
+			})
+		}
+	})
 }
 
 // *** Test Helper Functions *** //

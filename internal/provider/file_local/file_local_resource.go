@@ -103,7 +103,7 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 					"Terraform sends no configuration when it destroys a resource, so destroying or replacing a protected file " +
 					"(including rotating its key or unprotecting it) needs the existing file's key in the `TF_FILE_HMAC_SECRET_KEY` environment variable. " +
 					"To rotate the key in one apply, set the old key in the environment variable and the new key in this argument. " +
-					"Leave it unset or empty when 'protected' is false: a key on an unprotected file is rejected when the configuration is validated.",
+					"Leave it unset or empty when 'protected' is false: a key on an unprotected file is rejected when the configuration is validated, or when the plan is made if the key is only known at apply time.",
 				Optional:  true,
 				Computed:  true,
 				Sensitive: true,
@@ -155,24 +155,34 @@ func (r *LocalResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 // coded key, so Create and Update save an empty key; a configured key would then differ from the
 // plan (Terraform reports an inconsistent result) and, as the key forces a replacement, every later
 // plan would replace the file again. Unprotecting a file therefore also means removing the argument.
-// Values that are only known at apply time are not checked.
+// Values that are only known at apply time are not checked here: ModifyPlan rejects a key that is
+// only known at apply time on an unprotected file, and Create and Update check again before they
+// change anything.
 func (r *LocalResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var config LocalResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if config.HmacSecretKey.IsUnknown() || config.HmacSecretKey.ValueString() == "" {
-		return
+	resp.Diagnostics.Append(unprotectedKeyDiagnostics(config.Protected, config.HmacSecretKey)...)
+}
+
+// unprotectedKeyDiagnostics returns an error on hmac_secret_key when a non-empty key is configured
+// for a file that isn't protected (protected false or unset). Unknown values pass.
+func unprotectedKeyDiagnostics(protected types.Bool, configuredKey types.String) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if configuredKey.IsUnknown() || configuredKey.ValueString() == "" {
+		return diags
 	}
-	if config.Protected.IsUnknown() || config.Protected.ValueBool() {
-		return
+	if protected.IsUnknown() || protected.ValueBool() {
+		return diags
 	}
-	resp.Diagnostics.AddAttributeError(
+	diags.AddAttributeError(
 		path.Root("hmac_secret_key"),
 		"Key set on an unprotected file",
 		"hmac_secret_key is only used when protected is true. Remove it, or set protected to true and configure the id.",
 	)
+	return diags
 }
 
 // Configure the provider for the resource if necessary.
@@ -196,6 +206,9 @@ func (r *LocalResource) Configure(_ context.Context, req resource.ConfigureReque
 // the key in the environment variable. Rotating a key works in one apply with the old key in the
 // environment variable and the new key in the argument.
 // Create, Update and Delete repeat these checks at apply time.
+// It also rejects a key that is only known at apply time on an unprotected file, which
+// ValidateConfig can't check: the key forces a replacement, so Create would reject it only after
+// the old file was destroyed.
 func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if !req.State.Raw.IsNull() && req.Plan.Raw.Equal(req.State.Raw) {
 		return // no changes to the file
@@ -208,6 +221,23 @@ func (r *LocalResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		return
 	}
 	if configuredKey.IsUnknown() {
+		// The key forces a replacement, so if Create rejected it on an unprotected file the old file
+		// would already be destroyed: reject it now. Unchanged plans returned above, so this only
+		// fails plans that change the file.
+		var protected types.Bool
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("protected"), &protected)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if !protected.IsUnknown() && !protected.ValueBool() {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("hmac_secret_key"),
+				"Key set on an unprotected file",
+				"hmac_secret_key is only used when protected is true, and this key is only known at apply time, "+
+					"so it can't be checked to be empty. Remove it, or set protected to true and configure the id.",
+			)
+			return
+		}
 		// Create, Update and Delete verify the ids with the key once it is known.
 		return
 	}
@@ -333,6 +363,13 @@ func (r *LocalResource) Create(ctx context.Context, req resource.CreateRequest, 
 	// authorizes a change (see ModifyPlan).
 	configuredKey, diags := configuredSecretKey(ctx, req.Config)
 	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A key known only at apply time skipped ValidateConfig, and ModifyPlan rejects it on an
+	// unprotected file; check again now that it is known, before writing anything.
+	// An unset protected is planned unknown (it is computed), and Create treats it as false.
+	resp.Diagnostics.Append(unprotectedKeyDiagnostics(types.BoolValue(protected), configuredKey)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -466,6 +503,12 @@ func (r *LocalResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	// when the argument is removed the planned key is the saved key (see ModifyPlan).
 	configuredKey, diags := configuredSecretKey(ctx, req.Config)
 	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// A key known only at apply time skipped ValidateConfig, and ModifyPlan rejects it on an
+	// unprotected file; check again now that it is known, before changing anything.
+	resp.Diagnostics.Append(unprotectedKeyDiagnostics(config.Protected, configuredKey)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}

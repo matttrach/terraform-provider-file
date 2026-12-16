@@ -65,6 +65,32 @@ func withChangedPermissions(attrs map[string]any) map[string]any {
 	return attrs
 }
 
+// withAttr returns a copy of attrs with name set to value, or removed when value is nil.
+func withAttr(attrs map[string]any, name string, value any) map[string]any {
+	out := make(map[string]any, len(attrs)+1)
+	for k, v := range attrs {
+		out[k] = v
+	}
+	if value == nil {
+		delete(out, name)
+	} else {
+		out[name] = value
+	}
+	return out
+}
+
+func withKey(attrs map[string]any, key any) map[string]any {
+	return withAttr(attrs, "hmac_secret_key", key)
+}
+
+func withProtected(attrs map[string]any, protected any) map[string]any {
+	return withAttr(attrs, "protected", protected)
+}
+
+func withoutProtected(attrs map[string]any) map[string]any {
+	return withAttr(attrs, "protected", nil)
+}
+
 func modifyPlanRequest(config, plan, state map[string]any) resource.ModifyPlanRequest {
 	schema := getLocalResourceSchema().Schema
 	null := tftypes.NewValue(getObjectAttributeTypes(), nil)
@@ -251,6 +277,28 @@ func TestLocalResourceModifyPlan(t *testing.T) {
 			name: "destroy an unprotected file without a key",
 			req:  modifyPlanRequest(nil, nil, unprotected),
 		},
+		{
+			// The key forces a replacement, so rejecting it at apply time would come after the
+			// old file is destroyed.
+			name:    "create an unprotected file with a key known only at apply time",
+			req:     modifyPlanRequest(withKey(unprotected, unknown), withKey(unprotected, unknown), nil),
+			wantErr: "only known at apply time",
+		},
+		{
+			// An unset protected is null in the config and unknown in the plan (it is computed).
+			name:    "create with protected unset and a key known only at apply time",
+			req:     modifyPlanRequest(withoutProtected(withKey(unprotected, unknown)), withKey(withProtected(unprotected, unknown), unknown), nil),
+			wantErr: "only known at apply time",
+		},
+		{
+			name:    "replace an unprotected file with a key known only at apply time",
+			req:     modifyPlanRequest(withKey(unprotected, unknown), withKey(unprotected, unknown), withKey(unprotected, "")),
+			wantErr: "only known at apply time",
+		},
+		{
+			name: "protected and key both known only at apply time",
+			req:  modifyPlanRequest(withKey(withProtected(unprotected, unknown), unknown), withKey(withProtected(unprotected, unknown), unknown), nil),
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,6 +339,14 @@ func TestLocalResourceModifyPlanDecodeErrors(t *testing.T) {
 		{"config", func(req *resource.ModifyPlanRequest) {
 			// A config schema without hmac_secret_key makes reading the configured key fail.
 			req.Config = tfsdk.Config{Schema: schema.Schema{}, Raw: tftypes.NewValue(tftypes.Object{}, map[string]tftypes.Value{})}
+		}},
+		{"config protected", func(req *resource.ModifyPlanRequest) {
+			// A config schema with only an unknown hmac_secret_key makes reading protected fail.
+			keyOnly := tftypes.Object{AttributeTypes: map[string]tftypes.Type{"hmac_secret_key": tftypes.String}}
+			req.Config = tfsdk.Config{
+				Schema: schema.Schema{Attributes: map[string]schema.Attribute{"hmac_secret_key": schema.StringAttribute{Optional: true}}},
+				Raw:    tftypes.NewValue(keyOnly, map[string]tftypes.Value{"hmac_secret_key": tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}),
+			}
 		}},
 	}
 	for _, tc := range testCases {
