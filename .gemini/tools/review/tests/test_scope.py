@@ -54,6 +54,43 @@ def test_split_diff() -> None:
     assert split_diff("") == []
 
 
+HEADER_ONLY_DIFF = """diff --git a/old name.sh b/new name.sh
+similarity index 100%
+rename from old name.sh
+rename to new name.sh
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+diff --git a/empty.txt b/empty.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/blank.txt b/blank.txt
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/logo.png b/logo.png
+new file mode 100644
+index 0000000..1234567
+GIT binary patch
+literal 1
+Ic${NkU|-1q00
+
+diff --git "a/caf\\303\\251" "b/caf\\303\\251"
+old mode 100644
+new mode 100755
+"""
+
+
+def test_split_diff_keeps_changes_without_content_lines() -> None:
+    changes = split_diff(HEADER_ONLY_DIFF)
+    assert [(c.path, c.deleted) for c in changes] == [
+        ("new name.sh", False),
+        ("run.sh", False),
+        ("empty.txt", False),
+        ("blank.txt", True),
+    ]
+    assert "new mode 100755" in changes[1].diff
+
+
 @pytest.mark.parametrize(
     ("path", "pattern", "expected"),
     [

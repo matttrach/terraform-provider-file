@@ -64,28 +64,51 @@ def is_reviewable(path: str, exclude: list[str], context: list[str], skip: list[
     return not any(matches(path, pattern) for pattern in skip)
 
 
+def _header_path(header: str) -> str | None:
+    """The path in a `diff --git a/P b/P` header, when both sides name the same unquoted path."""
+    body = header.removeprefix("diff --git a/")
+    half = (len(body) - 3) // 2
+    path = body[:half]
+    return path if path and body == f"{path} b/{path}" else None
+
+
 def split_diff(diff: str) -> list[FileChange]:
-    """Splits `git diff` output into one change per file. Binary files are dropped."""
-    changes: list[FileChange] = []
+    """Splits `git diff` output into one change per file. Binary files are dropped.
+
+    Pure renames, mode-only changes and empty files have no `---`/`+++` lines, so their path comes
+    from the `rename to` line or the `diff --git` header instead.
+    """
     starts = [m.start() for m in _DIFF_HEADER.finditer(diff)]
-    for index, start in enumerate(starts):
-        end = starts[index + 1] if index + 1 < len(starts) else len(diff)
-        chunk = diff[start:end]
-        new_path = old_path = None
-        for line in chunk.splitlines():
-            if line.startswith("+++ "):
-                new_path = line[4:].removeprefix("b/") if line[4:] != "/dev/null" else None
-            elif line.startswith("--- "):
-                old_path = line[4:].removeprefix("a/") if line[4:] != "/dev/null" else None
-            elif line.startswith("@@"):
-                break
-        if new_path is None and old_path is None:
-            continue  # binary, mode-only or rename-only change: nothing to read
-        if new_path is None:
-            changes.append(FileChange(path=old_path or "", diff=chunk, deleted=True))
-        else:
-            changes.append(FileChange(path=new_path, diff=chunk))
-    return changes
+    ends = [*starts[1:], len(diff)]
+    # strict=False: with no chunks, `ends` still holds the end of the diff
+    changes = (_chunk_change(diff[start:end]) for start, end in zip(starts, ends, strict=False))
+    return [change for change in changes if change is not None]
+
+
+def _chunk_change(chunk: str) -> FileChange | None:
+    """The change one `diff --git` chunk describes, or None for binary and unparsable chunks."""
+    lines = chunk.splitlines()
+    new_path = old_path = renamed = None
+    deleted = False
+    for line in lines:
+        if line.startswith("+++ "):
+            new_path = line[4:].removeprefix("b/") if line[4:] != "/dev/null" else None
+        elif line.startswith("--- "):
+            old_path = line[4:].removeprefix("a/") if line[4:] != "/dev/null" else None
+        elif line.startswith("rename to "):
+            renamed = line.removeprefix("rename to ")
+        elif line.startswith("deleted file mode "):
+            deleted = True
+        elif line.startswith(("Binary files ", "GIT binary patch")):
+            return None  # nothing readable to review
+        elif line.startswith("@@"):
+            break
+    if new_path is None and old_path is None:
+        path = renamed or _header_path(lines[0])
+        return None if path is None else FileChange(path=path, diff=chunk, deleted=deleted)
+    if new_path is None:
+        return FileChange(path=old_path or "", diff=chunk, deleted=True)
+    return FileChange(path=new_path, diff=chunk)
 
 
 def worktree_reader(repo: Path) -> Callable[[str], str | None]:
