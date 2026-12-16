@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import { URL, fileURLToPath, pathToFileURL } from 'node:url';
-import { DEFAULT_BASE, USAGE, isMainModule, loadConfig, main } from '../cli.js';
+import { DEFAULT_BASE, USAGE, isMainModule, loadConfig, main, realPath } from '../cli.js';
 import { runCommand } from '../lib/exec.js';
 import { fakeGit } from './fixtures.js';
 
@@ -283,10 +283,17 @@ describe('loadConfig', () => {
       [() => ({ rubric: '../..' }), /the rubric /],
       [() => ({ rubric: 'RUBRIC.md', method: { changes: 'LINK.md' } }), /the changes review method .*LINK\.md /],
       [(up) => ({ rubric: 'RUBRIC.md', method: { codebase: `${up}/NEW.md` } }), /the codebase review method /],
+      // A dangling link to a missing file outside the root, which could be created before the read.
+      [() => ({ rubric: 'DANGLING.md' }), /the rubric .*DANGLING\.md /],
+      [() => ({ rubric: 'RUBRIC.md', method: { changes: 'DANGLING.md' } }), /the changes review method .*DANGLING/],
+      [() => ({ rubric: 'RUBRIC.md', method: { codebase: 'HOP.md' } }), /the codebase review method .*HOP\.md /],
     ];
     for (const [config, pattern] of cases) {
       const dir = tempDir({ 'audit/RUBRIC.md': '- the rubric\n' });
       fs.symlinkSync(secret, path.join(dir, 'audit/LINK.md'));
+      fs.symlinkSync(path.join(outside, 'missing.md'), path.join(dir, 'audit/DANGLING.md'));
+      // A dangling link to another dangling link, which points outside.
+      fs.symlinkSync('DANGLING.md', path.join(dir, 'audit/HOP.md'));
       const json = JSON.stringify(config(path.relative(path.join(dir, 'audit'), outside)));
       fs.writeFileSync(path.join(dir, 'audit/review.json'), json);
       assert.throws(() => loadConfig(dir, 'audit/review.json'), pattern, json);
@@ -302,6 +309,14 @@ describe('loadConfig', () => {
     assert.equal(config.missingMethod.changes, path.join(dir, 'audit/docs/NEW.md'));
   });
 
+  test('accepts a dangling link to a missing file inside the root, which is never read', () => {
+    const dir = repo(JSON.stringify({ rubric: 'RUBRIC.md', method: { changes: 'LATER.md' } }));
+    fs.symlinkSync('docs/LATER.md', path.join(dir, 'audit/LATER.md'));
+    const config = loadConfig(dir, 'audit/review.json');
+    assert.equal(config.method.changes, null);
+    assert.equal(config.missingMethod.changes, path.join(dir, 'audit/LATER.md'));
+  });
+
   test('loads the repository config', () => {
     const config = loadConfig(fileURLToPath(new URL('../../..', import.meta.url)), 'audit/review.json');
     assert.match(config.rubric, /^# Review rubric/);
@@ -311,6 +326,23 @@ describe('loadConfig', () => {
     for (const tool of ['.gemini/tools/review/src/review/scope.py', '.gemini/skills/git/scripts/commit.js']) {
       assert.ok(!config.context.some((prefix) => tool.startsWith(prefix)), tool);
     }
+  });
+});
+
+describe('realPath', () => {
+  test('follows dangling links to where they point', () => {
+    const dir = fs.realpathSync(tempDir({ 'a/file.md': 'x' }));
+    fs.symlinkSync(path.join(dir, 'b/missing.md'), path.join(dir, 'a/dangling.md'));
+    assert.equal(realPath(path.join(dir, 'a/dangling.md')), path.join(dir, 'b/missing.md'));
+    assert.equal(realPath(path.join(dir, 'a/file.md/under')), path.join(dir, 'a/file.md/under'));
+  });
+
+  test('gives up on a link loop and on a path it cannot inspect', () => {
+    const dir = tempDir();
+    fs.symlinkSync('two', path.join(dir, 'one'));
+    fs.symlinkSync('one', path.join(dir, 'two'));
+    assert.throws(() => realPath(path.join(dir, 'one')), /too many levels of symbolic links/);
+    assert.throws(() => realPath(path.join(dir, 'x'.repeat(300))), /cannot inspect .*ENAMETOOLONG/);
   });
 });
 

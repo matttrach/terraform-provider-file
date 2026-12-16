@@ -230,8 +230,9 @@ function prefixList(config, field, file) {
 /**
  * Returns file, or throws when its real path is outside the real path of root. The config is
  * repository data, so the files it names must not make the review read (and send to the agent)
- * files elsewhere. Symbolic links are followed. A path that does not exist is checked through its
- * nearest existing ancestor; the review only reads files, so a missing or dangling one is never read.
+ * files elsewhere. Symbolic links are followed, dangling ones included: a link whose target is
+ * missing now could point outside the root by the time it is read. A path that does not exist is
+ * checked through its nearest existing ancestor.
  * @param {string} root - Repository root
  * @param {string} file - Absolute path named by the config
  * @param {string} what - What the path names, for the error message
@@ -245,20 +246,51 @@ function insideRoot(root, file, what) {
   return file;
 }
 
+/** Symbolic links followed through dangling links before giving up, as the kernel's limit does. */
+const MAX_LINK_HOPS = 40;
+
 /**
  * Returns the real path of p, resolving symbolic links in its nearest existing ancestor when p does
- * not exist. The filesystem root always exists, so the walk ends.
+ * not exist. A dangling symbolic link on the way is replaced by its target, so the result is where
+ * a read would land once the target exists. The filesystem root always exists, so the walk ends.
  * @param {string} p - An absolute path
  * @returns {string}
  */
-function realPath(p) {
+export function realPath(p) {
   const rest = [];
   let current = p;
+  let hops = 0;
   while (!fs.existsSync(current)) {
+    if (isSymlink(current)) {
+      hops += 1;
+      if (hops > MAX_LINK_HOPS) {
+        throw new Error(`cannot resolve ${p}: too many levels of symbolic links`);
+      }
+      current = path.resolve(path.dirname(current), fs.readlinkSync(current));
+      continue;
+    }
     rest.unshift(path.basename(current));
     current = path.dirname(current);
   }
   return path.join(fs.realpathSync(current), ...rest);
+}
+
+/**
+ * Reports whether p itself is a symbolic link. A missing path, or one under a regular file
+ * (ENOTDIR), is not. Any other error (such as a name too long) is thrown, so the check never
+ * passes a path it could not inspect.
+ * @param {string} p
+ * @returns {boolean}
+ */
+function isSymlink(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+      return false;
+    }
+    throw new Error(`cannot inspect ${p}: ${err.message}`, { cause: err });
+  }
 }
 
 function readText(file, what) {
