@@ -164,6 +164,15 @@ The agent roles run on Claude until Gemini 4 Neon answers reliably through `agy`
 returned 403 for 11 of 12 single calls. Each attempt after the first by the test writer or fixer
 uses the `_retry` model; set a `_retry` model to `""` to reuse the first.
 
+### Throttling
+
+Google can place the account on a degraded service with model restrictions, which answers with
+409 or 429. Both backends back off exponentially on those codes (or on errors that mention
+`RESOURCE_EXHAUSTED`, `ABORTED` or a rate limit): up to 5 more attempts after 3, 6, 12, 24 and 48
+seconds, each plus up to 25% jitter and capped at 60 seconds. A run stops backing off once its
+budget or wall clock is spent. Other transient Vertex errors (408 and 5xx) still get one retry
+after 2 seconds. The constants live in `src/review/backoff.py`. Reliability probes never retry.
+
 ### Model reliability
 
 `uv run model-reliability` (or `make model-reliability` from the repository root) sends a one-line prompt through `agy` to each tracked model (Gemini 4

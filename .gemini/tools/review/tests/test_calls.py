@@ -68,6 +68,30 @@ def test_the_thinking_level_reaches_the_backend() -> None:
     assert backend.thinking == ["low", None]
 
 
+class _SpendingBackend:
+    """Spends the whole token budget mid-call, as a long throttled call would."""
+
+    def __init__(self, budget: Budget) -> None:
+        self.budget = budget
+        self.stopping: list[bool] = []
+
+    def generate(self, **kwargs: object) -> tuple[DuplicateCheck, Usage]:
+        should_stop = kwargs["should_stop"]
+        assert callable(should_stop)
+        self.stopping.append(bool(should_stop()))
+        self.budget.charge(10_000)
+        self.stopping.append(bool(should_stop()))
+        raise BackendError("429 RESOURCE_EXHAUSTED")
+
+
+def test_backoff_stops_once_the_budget_is_spent() -> None:
+    budget = Budget(60, 3, 10_000)
+    backend = _SpendingBackend(budget)
+    caller = ModelCaller(backend, budget, Ledger(), 5, 3)  # pyright: ignore[reportArgumentType]
+    assert caller.call("dedup", "lite", "p", DuplicateCheck) is None
+    assert backend.stopping == [False, True]
+
+
 def test_a_failing_model_is_disabled_without_stopping_the_others() -> None:
     def answer(prompt: str) -> dict[str, str]:
         if prompt == "bad":

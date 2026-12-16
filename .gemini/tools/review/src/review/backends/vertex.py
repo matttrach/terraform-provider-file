@@ -1,17 +1,18 @@
 """Vertex AI backend (google-genai): single-shot calls with schema-enforced JSON output."""
 
+import random
 import time
 from collections.abc import Callable
 from typing import Any, Protocol, cast
 
 from pydantic import BaseModel, ValidationError
 
+from review import backoff
 from review.backends.base import BackendError, Usage
 
-RETRYABLE_CODES = frozenset({408, 429, 500, 502, 503, 504})
+RETRYABLE_CODES = frozenset({408, 500, 502, 503, 504})
+"""Transient failures that get one retry. Throttling (409, 429) backs off (review.backoff)."""
 RETRY_DELAY_S = 2.0
-RATE_LIMIT_DELAY_S = 8.0
-"""A quota error (429) waits longer before its one retry."""
 
 
 class _Models(Protocol):
@@ -72,17 +73,24 @@ class _ThinkingUnsupportedError(Exception):
 
 
 class VertexBackend:
-    """Structured calls through google-genai. One retry for transient failures.
+    """Structured calls through google-genai.
 
-    A model that rejects the requested thinking level (400) is asked again once with its default.
+    Throttling (409, 429) is retried with exponential backoff (review.backoff). Other transient
+    failures, empty answers and invalid answers get one retry. A model that rejects the requested
+    thinking level (400) is asked again once with its default.
     """
 
     def __init__(
-        self, client: _Client, config_factory: Any = None, sleep: Any = time.sleep
+        self,
+        client: _Client,
+        config_factory: Any = None,
+        sleep: Any = time.sleep,
+        rand: Callable[[], float] = random.random,
     ) -> None:
         self._client = client
         self._config_factory = config_factory or _default_config
         self._sleep = sleep
+        self._rand = rand
 
     def generate[T: BaseModel](
         self,
@@ -92,50 +100,63 @@ class VertexBackend:
         schema: type[T],
         timeout_s: float,
         thinking: str | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> tuple[T, Usage]:
         """Runs one prompt and validates the answer against `schema`."""
         try:
-            return self._generate(model, prompt, schema, timeout_s, thinking)
+            return self._generate(model, prompt, schema, timeout_s, thinking, should_stop)
         except _ThinkingUnsupportedError:
-            return self._generate(model, prompt, schema, timeout_s, None)
+            return self._generate(model, prompt, schema, timeout_s, None, should_stop)
 
     def _generate[T: BaseModel](
-        self, model: str, prompt: str, schema: type[T], timeout_s: float, thinking: str | None
+        self,
+        model: str,
+        prompt: str,
+        schema: type[T],
+        timeout_s: float,
+        thinking: str | None,
+        should_stop: Callable[[], bool] | None,
     ) -> tuple[T, Usage]:
         config = self._config_factory(schema, timeout_s, thinking)
-        last: Exception | None = None
-        for attempt in range(2):
+        retried = False
+        throttled = 0
+        while True:
             started = time.monotonic()
             try:
                 response = self._client.models.generate_content(
                     model=model, contents=prompt, config=config
                 )
             except Exception as err:
-                last = err
                 code = _status_code(err)
                 if code == 400 and thinking is not None and "thinking" in str(err).lower():
                     raise _ThinkingUnsupportedError from err
-                if attempt == 0 and (code is None or code in RETRYABLE_CODES):
-                    self._sleep(RATE_LIMIT_DELAY_S if code == 429 else RETRY_DELAY_S)
+                if code in backoff.THROTTLE_CODES or (
+                    code is None and backoff.is_throttled_text(str(err))
+                ):
+                    if not backoff.should_retry(throttled, should_stop):
+                        raise BackendError(f"{model}: {err}") from err
+                    self._sleep(backoff.delay_s(throttled, self._rand))
+                    throttled += 1
+                    continue
+                if not retried and (code is None or code in RETRYABLE_CODES):
+                    retried = True
+                    self._sleep(RETRY_DELAY_S)
                     continue
                 raise BackendError(f"{model}: {err}") from err
             usage = _usage(response, time.monotonic() - started)
             text = getattr(response, "text", None)
             if not isinstance(text, str) or not text.strip():
-                last = BackendError(f"{model}: empty response")
-                if attempt == 0:
+                if not retried:
+                    retried = True
                     continue
-                raise last
+                raise BackendError(f"{model}: empty response")
             try:
                 return schema.model_validate_json(text), usage
             except ValidationError as err:
-                last = err
-                if attempt == 0:
+                if not retried:
+                    retried = True
                     continue
                 raise BackendError(f"{model}: invalid structured output: {err}") from err
-        raise BackendError(
-            f"{model}: {last}"
-        )  # pragma: no cover - the loop always returns or raises
 
 
 def _default_config(

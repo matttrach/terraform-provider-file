@@ -2,6 +2,7 @@
 
 import io
 import json
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,10 +22,20 @@ class Agent:
     def __init__(self, *results: AgentResult) -> None:
         self.results = list(results)
         self.calls: list[tuple[str, str, Path]] = []
+        self.stopped: list[bool] = []
 
-    def run(self, *, model: str, prompt: str, timeout_s: float, cwd: Path) -> AgentResult:
+    def run(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        timeout_s: float,
+        cwd: Path,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> AgentResult:
         del timeout_s
         self.calls.append((model, prompt, cwd))
+        self.stopped.append(should_stop is not None and should_stop())
         return self.results.pop(0)
 
 
@@ -66,6 +77,7 @@ def test_probe_runs_outside_the_repository() -> None:
     assert (model, prompt) == ("neon", reliability.PROMPT)
     assert cwd.name.startswith("model-reliability-")
     assert not cwd.exists()
+    assert agent.stopped == [True]  # a probe measures one call, so it never backs off and retries
     assert item == Probe(
         at="2026-12-14T17:00:00+00:00",
         model="neon",

@@ -1,5 +1,6 @@
 """Backend interfaces and the usage they report."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -34,10 +35,12 @@ class StructuredBackend(Protocol):
         schema: type[T],
         timeout_s: float,
         thinking: str | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> tuple[T, Usage]:
         """Runs one prompt. Raises BackendError when no valid answer is available.
 
         `thinking` is a thinking level ("low", "medium", ...); None keeps the model's default.
+        `should_stop` reports that the run's budget is spent, which ends throttling retries.
         """
         ...
 
@@ -55,6 +58,17 @@ class AgentResult:
 class AgentBackend(Protocol):
     """Agent sessions that may edit files in `cwd`."""
 
-    def run(self, *, model: str, prompt: str, timeout_s: float, cwd: Path) -> AgentResult:
-        """Runs one session to completion or until its time box ends."""
+    def run(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        timeout_s: float,
+        cwd: Path,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> AgentResult:
+        """Runs one session to completion or until its time box ends.
+
+        `should_stop` reports that the run's budget is spent, which ends throttling retries.
+        """
         ...

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from review import backoff
 from review.backends.agy import AgyBackend, envelope_usage, parse_envelope
 from review.backends.base import AgentResult, BackendError
 from review.backends.fake import FAKE_USAGE, FakeAgent, FakeBackend
@@ -101,6 +102,7 @@ def _vertex(client: _Client) -> tuple[VertexBackend, list[float]]:
         client,
         config_factory=lambda schema, timeout, thinking: (schema, timeout, thinking),
         sleep=sleeps.append,
+        rand=lambda: 0.0,
     )
     return backend, sleeps
 
@@ -126,12 +128,47 @@ def test_vertex_missing_usage_metadata_counts_zero() -> None:
 
 @pytest.mark.parametrize(
     ("first", "delay"),
-    [(_ApiError(429), 8.0), (_ApiError(503), 2.0), (RuntimeError("network"), 2.0)],
+    [(_ApiError(503), 2.0), (_ApiError(408), 2.0), (RuntimeError("network"), 2.0)],
 )
 def test_vertex_retries_transient_errors_once(first: Exception, delay: float) -> None:
     backend, sleeps = _vertex(_Client(first, _response('{"duplicate_of": ""}')))
     backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
     assert sleeps == [delay]
+
+
+@pytest.mark.parametrize(
+    "throttle",
+    [_ApiError(429), _ApiError(409), RuntimeError("429 RESOURCE_EXHAUSTED. Try again later.")],
+)
+def test_vertex_backs_off_exponentially_on_throttling(throttle: Exception) -> None:
+    client = _Client(*[throttle] * 5, _response('{"duplicate_of": "ok"}'))
+    backend, sleeps = _vertex(client)
+    result, _ = backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert result.duplicate_of == "ok"
+    assert sleeps == [3.0, 6.0, 12.0, 24.0, 48.0]
+
+
+def test_vertex_gives_up_after_the_throttling_retries() -> None:
+    backend, sleeps = _vertex(_Client(*[_ApiError(429)] * 6))
+    with pytest.raises(BackendError, match="code 429"):
+        backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert len(sleeps) == 5
+
+
+def test_vertex_throttling_does_not_use_the_transient_retry() -> None:
+    client = _Client(_ApiError(429), _ApiError(503), _response('{"duplicate_of": "ok"}'))
+    backend, sleeps = _vertex(client)
+    backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert sleeps == [3.0, 2.0]
+
+
+def test_vertex_stops_backing_off_when_the_run_stops() -> None:
+    backend, sleeps = _vertex(_Client(_ApiError(409)))
+    with pytest.raises(BackendError, match="code 409"):
+        backend.generate(
+            model="m", prompt="p", schema=DuplicateCheck, timeout_s=1, should_stop=lambda: True
+        )
+    assert sleeps == []
 
 
 def test_vertex_passes_the_thinking_level() -> None:
@@ -285,3 +322,88 @@ def test_agy_failures_never_raise(tmp_path: Path, outcome: Any, error: str) -> N
     assert not result.ok
     assert result.error == error
     assert result.text == ""
+
+
+class _Runs:
+    def __init__(self, *outcomes: subprocess.CompletedProcess[str]) -> None:
+        self.outcomes = list(outcomes)
+        self.count = 0
+
+    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        del args, kwargs
+        self.count += 1
+        return self.outcomes.pop(0)
+
+
+THROTTLED = _done('{"status": "ERROR", "error": "429 RESOURCE_EXHAUSTED: quota"}', 1)
+
+
+def _agy(runs: _Runs) -> tuple[AgyBackend, list[float]]:
+    sleeps: list[float] = []
+    return AgyBackend(run=runs, sleep=sleeps.append, rand=lambda: 0.0), sleeps
+
+
+@pytest.mark.parametrize(
+    "throttled",
+    [THROTTLED, _done("", 1, "HTTP 409 ABORTED\n"), _done("", 1, "rate limit reached\n")],
+)
+def test_agy_backs_off_on_throttling(tmp_path: Path, throttled: Any) -> None:
+    runs = _Runs(throttled, throttled, _done(ENVELOPE))
+    agent, sleeps = _agy(runs)
+    result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path)
+    assert result.ok
+    assert sleeps == [3.0, 6.0]
+
+
+def test_agy_gives_up_after_the_throttling_retries(tmp_path: Path) -> None:
+    runs = _Runs(*[THROTTLED] * 6)
+    agent, sleeps = _agy(runs)
+    result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path)
+    assert not result.ok
+    assert "429" in result.error
+    assert (runs.count, len(sleeps)) == (6, 5)
+
+
+def test_agy_does_not_retry_other_failures_or_a_stopped_run(tmp_path: Path) -> None:
+    aborted = _done('{"status": "ERROR", "error": "session aborted by user"}', 1)
+    agent, sleeps = _agy(_Runs(aborted))
+    assert not agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path).ok
+    agent, stopped_sleeps = _agy(_Runs(THROTTLED))
+    result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path, should_stop=lambda: True)
+    assert not result.ok
+    assert (sleeps, stopped_sleeps) == ([], [])
+
+
+# ---- backoff ---------------------------------------------------------------------------------
+
+
+def test_backoff_delay_doubles_from_three_seconds_with_capped_jitter() -> None:
+    assert [backoff.delay_s(n, rand=lambda: 0.0) for n in range(6)] == [3, 6, 12, 24, 48, 60]
+    assert backoff.delay_s(0, rand=lambda: 1.0) == 3.75
+    assert backoff.delay_s(4, rand=lambda: 1.0) == 60
+    assert all(backoff.delay_s(0) >= backoff.MIN_DELAY_S for _ in range(20))
+
+
+def test_backoff_should_retry() -> None:
+    assert backoff.should_retry(0, None)
+    assert backoff.should_retry(4, lambda: False)
+    assert not backoff.should_retry(5, None)
+    assert not backoff.should_retry(0, lambda: True)
+
+
+@pytest.mark.parametrize(
+    ("text", "throttled"),
+    [
+        ("429 RESOURCE_EXHAUSTED", True),
+        ("error 409", True),
+        ("status: ABORTED", True),
+        ("Rate limit exceeded", True),
+        ("rate-limited", True),
+        ("session aborted", False),
+        ("resource_exhausted", False),
+        ("exit 4290", False),
+        ("403 PERMISSION_DENIED", False),
+    ],
+)
+def test_backoff_detects_throttling_text(text: str, throttled: bool) -> None:
+    assert backoff.is_throttled_text(text) is throttled

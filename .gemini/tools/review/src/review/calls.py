@@ -52,6 +52,10 @@ class ModelCaller:
         with self._lock:
             return model in self.disabled
 
+    def _stopping(self) -> bool:
+        """Whether the budget is spent, which ends a backend's throttling retries."""
+        return self._budget.stop_reason() is not None
+
     def call[T: BaseModel](
         self, role: str, model: str, prompt: str, schema: type[T], thinking: str | None = None
     ) -> T | None:
@@ -70,6 +74,7 @@ class ModelCaller:
                 schema=schema,
                 timeout_s=self._timeout_s,
                 thinking=thinking,
+                should_stop=self._stopping,
             )
         except BackendError as err:
             self._record(role, model, Usage(seconds=time.monotonic() - started), ok=False)

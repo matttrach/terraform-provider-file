@@ -84,10 +84,20 @@ def classify(result: AgentResult) -> str:
 
 
 def probe(agent: AgentBackend, model: str, clock: Clock) -> Probe:
-    """Calls `model` once from an empty directory, so no repository files or hooks are involved."""
+    """Calls `model` once from an empty directory, so no repository files or hooks are involved.
+
+    The probe never retries, not even with backoff on throttling: it measures how often a single
+    call succeeds, and a throttled call is recorded as rate-limited.
+    """
     at = clock().isoformat(timespec="seconds")
     with tempfile.TemporaryDirectory(prefix="model-reliability-") as cwd:
-        result = agent.run(model=model, prompt=PROMPT, timeout_s=TIMEOUT_S, cwd=Path(cwd))
+        result = agent.run(
+            model=model,
+            prompt=PROMPT,
+            timeout_s=TIMEOUT_S,
+            cwd=Path(cwd),
+            should_stop=lambda: True,
+        )
     return Probe(
         at=at,
         model=model,

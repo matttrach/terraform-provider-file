@@ -98,6 +98,7 @@ class Implementer:
                 prompt=self._test_writer_prompt(record),
                 timeout_s=limits.test_writer_timeout_s,
                 cwd=self._config.repo,
+                should_stop=lambda: not self._budget.can_afford(self.phase_seconds()),
             )
             self._caller.charge_agent("test-writer", model, result.usage, result.ok)
             reason, accepted = self._check_red(record, start)
@@ -168,6 +169,11 @@ class Implementer:
                 ),
                 timeout_s=limits.fixer_timeout_s,
                 cwd=self._config.repo,
+                should_stop=lambda: (
+                    not self._budget.can_afford(
+                        limits.fixer_timeout_s + limits.final_gate_reserve_s
+                    )
+                ),
             )
             self._caller.charge_agent("fixer", model, result.usage, result.ok)
             reason, output = self._check_green(accepted, after_test, output)

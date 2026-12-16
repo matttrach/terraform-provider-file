@@ -1,12 +1,14 @@
 """agy backend: agent sessions that edit the working tree under the repository's agent hooks."""
 
 import json
+import random
 import subprocess
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from review import backoff
 from review.backends.base import AgentResult, Usage
 
 GRACE_S = 60
@@ -53,17 +55,25 @@ def envelope_usage(envelope: dict[str, Any], seconds: float) -> Usage:
 
 
 class AgyBackend:
-    """Runs `agy -p` sessions in print mode with a time box."""
+    """Runs `agy -p` sessions in print mode with a time box.
+
+    A session that fails with throttling (409 or 429 in its error) is run again with exponential
+    backoff (review.backoff). Throttling normally rejects the session before it edits anything.
+    """
 
     def __init__(
         self,
         binary: str = "agy",
         extra_args: Sequence[str] = (),
         run: ProcessRunner = subprocess.run,
+        sleep: Callable[[float], None] = time.sleep,
+        rand: Callable[[], float] = random.random,
     ) -> None:
         self._binary = binary
         self._extra_args = list(extra_args)
         self._run = run
+        self._sleep = sleep
+        self._rand = rand
 
     def command(self, model: str, prompt: str, timeout_s: float) -> list[str]:
         """The agy command line for one session."""
@@ -80,8 +90,29 @@ class AgyBackend:
             *self._extra_args,
         ]
 
-    def run(self, *, model: str, prompt: str, timeout_s: float, cwd: Path) -> AgentResult:
-        """Runs one session. Never raises: failures come back as ok=False."""
+    def run(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        timeout_s: float,
+        cwd: Path,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> AgentResult:
+        """Runs one session, backing off on throttling. Never raises: failures are ok=False."""
+        throttled = 0
+        while True:
+            result = self._run_once(model, prompt, timeout_s, cwd)
+            if (
+                result.ok
+                or not backoff.is_throttled_text(result.error)
+                or not backoff.should_retry(throttled, should_stop)
+            ):
+                return result
+            self._sleep(backoff.delay_s(throttled, self._rand))
+            throttled += 1
+
+    def _run_once(self, model: str, prompt: str, timeout_s: float, cwd: Path) -> AgentResult:
         started = time.monotonic()
         try:
             proc = self._run(
