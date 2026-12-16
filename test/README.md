@@ -142,7 +142,7 @@ Local tests run on a developer's workstation (often macOS) with whatever terrafo
 
 Its options are `-t TEST` (one test), `-c ID` (cleanup only), `-d` (dirty: keep the resources and print the cleanup command), `-w SECONDS` (wait before cleaning up after a failure) and `-b` (skip the build).
 
-`test/cleanup.sh` deletes everything tagged with an identifier or identifier prefix, using `leftovers`, `aws` and `jq` from the nix dev shell. For example, `bash test/run_tests.sh -c tfci-1a2b3c4d` runs it alone. Release CI also runs it with the run's `IDENTIFIER` in an `always()` step, for jobs that are cancelled before the wrapper can clean up. Never kill a large run with `SIGKILL` without noting its identifier.
+`test/cleanup.sh` deletes everything tagged with an identifier or identifier prefix, using `leftovers`, `aws` and `jq` from the nix dev shell. For example, `bash test/run_tests.sh -c tfci-1a2b3c4d` runs it alone. Release CI also runs it with the run's `IDENTIFIER` in a separate `release-test-cleanup` job that runs even when the tests fail or time out, for jobs that are cancelled before the wrapper can clean up. The RC release waits for that job, so resources left behind block the release until they are cleaned up and the job is rerun. Never kill a large run with `SIGKILL` without noting its identifier.
 
 ---
 

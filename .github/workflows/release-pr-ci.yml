@@ -75,6 +75,9 @@ jobs:
   # test/run_tests.sh cleans up on any exit it sees; this catches release tests that are cancelled or
   # time out before it can. It's a separate job because a step in the timed-out job doesn't run.
   # Ids start with IDENTIFIER (the run id), and test/cleanup.sh accepts that prefix.
+  # run_tests.sh exits with the test result even when its own cleanup fails, so this job is also
+  # the release gate for leftovers: rc-release needs it, and test/cleanup.sh fails when resources
+  # remain after its retries.
   release-test-cleanup:
     needs: release-test
     if: always() && needs.release-test.result != 'skipped'
@@ -114,6 +117,7 @@ jobs:
     needs:
       - get-version
       - release-test
+      - release-test-cleanup
     name: 'RC Release'
     runs-on: ubuntu-latest
     container:
