@@ -53,7 +53,14 @@ func testSize(req Request) ([]Finding, error) {
 	return findings, nil
 }
 
-// isSmall reports whether a file is built when no tier tag is set (other tags count as satisfied).
+// maxFreeTags caps the non-tier tags isSmall tries every setting of (2^n evaluations). A
+// constraint with more is checked as a small test, the stricter choice.
+const maxFreeTags = 10
+
+// isSmall reports whether a file can be built with no tier tag set: its build constraint holds
+// with every tier tag false for at least one setting of the other tags. Platform tags (GOOS,
+// GOARCH, custom tags) do not change the tier, so `//go:build !windows` and
+// `//go:build linux && !medium` are small, while `//go:build medium && !windows` is not.
 func isSmall(file *ast.File, tierTags map[string]bool) bool {
 	for _, group := range file.Comments {
 		if group.Pos() >= file.Package {
@@ -67,10 +74,55 @@ func isSmall(file *ast.File, tierTags map[string]bool) bool {
 			if err != nil {
 				continue // `go vet` reports malformed constraints.
 			}
-			return expr.Eval(func(tag string) bool { return !tierTags[tag] })
+			return holdsWithoutTier(expr, tierTags)
 		}
 	}
 	return true
+}
+
+// holdsWithoutTier tries every setting of the constraint's non-tier tags, with tier tags false.
+func holdsWithoutTier(expr constraint.Expr, tierTags map[string]bool) bool {
+	free := freeTags(expr, tierTags)
+	if len(free) > maxFreeTags {
+		return true
+	}
+	for mask := 0; mask < 1<<len(free); mask++ {
+		set := map[string]bool{}
+		for i, tag := range free {
+			set[tag] = mask&(1<<i) != 0
+		}
+		if expr.Eval(func(tag string) bool { return set[tag] }) {
+			return true
+		}
+	}
+	return false
+}
+
+// freeTags lists the distinct non-tier tags in a constraint, in order of first use. It walks the
+// whole expression, since Eval short-circuits and would skip tags.
+func freeTags(expr constraint.Expr, tierTags map[string]bool) []string {
+	var free []string
+	seen := map[string]bool{}
+	var walk func(constraint.Expr)
+	walk = func(e constraint.Expr) {
+		switch e := e.(type) {
+		case *constraint.TagExpr:
+			if !tierTags[e.Tag] && !seen[e.Tag] {
+				seen[e.Tag] = true
+				free = append(free, e.Tag)
+			}
+		case *constraint.NotExpr:
+			walk(e.X)
+		case *constraint.AndExpr:
+			walk(e.X)
+			walk(e.Y)
+		case *constraint.OrExpr:
+			walk(e.X)
+			walk(e.Y)
+		}
+	}
+	walk(expr)
+	return free
 }
 
 func matchingRoot(rel string, roots []string) string {

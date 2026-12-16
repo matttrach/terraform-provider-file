@@ -116,6 +116,7 @@ produces a byte-identical report.
 - **`test-size` is syntactic.** It parses test files with `go/parser` (no type checking). It resolves package
   calls through each file's imports (aliases and dot imports included), and matches `forbiddenMethods` (`TempDir`,
   `Chdir`) on any receiver. With a dot import such as `import . "os"`, an unqualified `WriteFile(...)` is reported;
-  a local function with the same name is reported too, because there is no type information to tell them apart. A file is small when its build constraint holds with every tier tag false and every other tag
-  true, so `//go:build linux` is small and `//go:build medium` is not. Its scope comes from
+  a local function with the same name is reported too, because there is no type information to tell them apart. A file is small when its build constraint can hold with every tier tag false, for some setting of
+  the other tags, so `//go:build linux` and `//go:build !windows` are small and `//go:build medium` and
+  `//go:build medium && !windows` are not. A constraint with more than 10 other tags is checked as small. Its scope comes from
   `rules.test-size.scope.go` if configured, otherwise from the rule's `defaultScope` (`**/*_test.go`).
