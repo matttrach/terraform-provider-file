@@ -14,6 +14,7 @@ from review.scope import (
     is_reviewable,
     matches,
     split_diff,
+    unquote_path,
     worktree_reader,
 )
 
@@ -87,9 +88,87 @@ def test_split_diff_keeps_changes_without_content_lines() -> None:
         ("run.sh", False),
         ("empty.txt", False),
         ("blank.txt", True),
+        ("café", False),
     ]
     assert "new mode 100755" in changes[1].diff
-    assert [c.old_path for c in changes] == ["old name.sh", "", "", ""]
+    assert [c.old_path for c in changes] == ["old name.sh", "", "", "", ""]
+
+
+QUOTED_DIFF = """diff --git "a/secrets/cl\\303\\251.env" "b/secrets/cl\\303\\251.env"
+index 1..2 100644
+--- "a/secrets/cl\\303\\251.env"
++++ "b/secrets/cl\\303\\251.env"
+@@ -1 +1 @@
+-TOKEN=a
++TOKEN=b
+diff --git a/my notes.go b/my notes.go
+index 1..2 100644
+--- a/my notes.go\t
++++ b/my notes.go\t
+@@ -1 +1 @@
+-package a
++package b
+diff --git "a/old\\tname.go" "b/new \\"name\\".go"
+similarity index 100%
+rename from "old\\tname.go"
+rename to "new \\"name\\".go"
+diff --git "a/x\\\\y" "b/x\\\\y"
+deleted file mode 100644
+--- "a/x\\\\y"
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+"""
+
+
+def test_split_diff_decodes_quoted_and_tab_terminated_paths() -> None:
+    changes = split_diff(QUOTED_DIFF)
+    assert [(c.path, c.old_path, c.deleted) for c in changes] == [
+        ("secrets/clé.env", "", False),
+        ("my notes.go", "", False),
+        ('new "name".go', "old\tname.go", False),
+        ("x\\y", "", True),
+    ]
+
+
+def test_split_diff_drops_a_header_it_cannot_parse() -> None:
+    assert split_diff("diff --git a/x b/y\nold mode 100644\nnew mode 100755\n") == []
+
+
+@pytest.mark.parametrize(
+    ("quoted", "path"),
+    [
+        ("plain.txt", "plain.txt"),
+        ('"', '"'),
+        ('""', ""),
+        ('"caf\\303\\251"', "café"),
+        ('"a\\tb\\nc\\"d\\\\e"', 'a\tb\nc"d\\e'),
+        ('"\\a\\b\\v\\f\\r"', "\a\b\v\f\r"),
+        ('"\\q"', "q"),
+        ('"\\12x"', "12x"),
+        ('"end\\"', "end\\"),
+    ],
+)
+def test_unquote_path(quoted: str, path: str) -> None:
+    assert unquote_path(quoted) == path
+
+
+def test_quoted_paths_in_an_excluded_directory_stay_excluded(git_repo: Path) -> None:
+    (git_repo / "secrets").mkdir()
+    (git_repo / "secrets" / "clé.env").write_text("TOKEN=abc\n")
+    (git_repo / "café.go").write_text("package a\n")
+    commit_all(git_repo)
+    (git_repo / "secrets" / "clé.env").write_text("TOKEN=def\n")
+    (git_repo / "secrets" / "nouvé.env").write_text("TOKEN=ghi\n")
+    (git_repo / "café.go").write_text("package b\n")
+    (git_repo / "thé.go").write_text("package c\n")
+    scope = collect_scope(git_repo, ScopeKind.UNCOMMITTED, exclude=["secrets/"])
+    assert [c.path for c in scope.changes] == ["café.go", "thé.go"]
+    assert sorted(scope.skipped) == ["secrets/clé.env", "secrets/nouvé.env"]
+    assert scope.read("café.go") == "package b\n"
+    listed = collect_scope(git_repo, ScopeKind.DIRECTORY, exclude=["secrets/"])
+    assert "café.go" in [c.path for c in listed.changes]
+    assert listed.skipped == ["secrets/clé.env"]
 
 
 MOVED_DIFF = """diff --git a/secrets/key.env b/config.txt

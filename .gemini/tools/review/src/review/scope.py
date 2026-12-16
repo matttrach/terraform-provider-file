@@ -67,11 +67,58 @@ def is_reviewable(path: str, exclude: list[str], context: list[str], skip: list[
 
 
 def _header_path(header: str) -> str | None:
-    """The path in a `diff --git a/P b/P` header, when both sides name the same unquoted path."""
-    body = header.removeprefix("diff --git a/")
-    half = (len(body) - 3) // 2
-    path = body[:half]
-    return path if path and body == f"{path} b/{path}" else None
+    """The decoded path in a `diff --git a/P b/P` header, when both sides name the same path.
+
+    Without a rename the two sides are `a/P b/P` (2 * len(P) + 5 characters), or `"a/P" "b/P"`
+    (2 * len(P) + 9 characters) when git quotes the path.
+    """
+    both = header.removeprefix("diff --git ")
+    quote = '"' if both.startswith('"') else ""
+    path = both[len(quote) + 2 : (len(both) - 1) // 2 - len(quote)]
+    if path and both == f"{quote}a/{path}{quote} {quote}b/{path}{quote}":
+        return unquote_path(f"{quote}{path}{quote}")
+    return None
+
+
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+"""The C-style escapes git uses in a quoted path, besides a backslash and 3 octal digits."""
+
+_OCTAL = re.compile(r"[0-7]{3}")
+
+
+def unquote_path(text: str) -> str:
+    """Decodes a path git quoted for a non-ASCII byte, a control character, `"` or a backslash.
+
+    `"plans/\\303\\251.txt"` is `plans/é.txt`. Any other text is returned unchanged. Matches
+    `unquotePath` in tools/review/lib/git.js.
+    """
+    if len(text) < 2 or not (text.startswith('"') and text.endswith('"')):
+        return text
+    body = text[1:-1]
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        char = body[i]
+        if char != "\\":
+            out += char.encode()
+            i += 1
+        elif _OCTAL.fullmatch(body, i + 1, i + 4):
+            out.append(int(body[i + 1 : i + 4], 8))
+            i += 4
+        else:
+            escaped = body[i + 1] if i + 1 < len(body) else "\\"
+            out += bytes([_ESCAPES[escaped]]) if escaped in _ESCAPES else escaped.encode()
+            i += 2
+    return out.decode("utf-8", errors="replace")
+
+
+def _side_path(text: str, prefix: str) -> str | None:
+    """The decoded path on a `---` or `+++` line, or None for /dev/null.
+
+    Git adds a tab after a path that contains a space, and quotes unusual paths.
+    """
+    path = unquote_path(text.removesuffix("\t"))
+    return None if path == "/dev/null" else path.removeprefix(prefix)
 
 
 def split_diff(diff: str) -> list[FileChange]:
@@ -94,13 +141,13 @@ def _chunk_change(chunk: str) -> FileChange | None:
     deleted = False
     for line in lines:
         if line.startswith("+++ "):
-            new_path = line[4:].removeprefix("b/") if line[4:] != "/dev/null" else None
+            new_path = _side_path(line[4:], "b/")
         elif line.startswith("--- "):
-            old_path = line[4:].removeprefix("a/") if line[4:] != "/dev/null" else None
+            old_path = _side_path(line[4:], "a/")
         elif line.startswith("rename to "):
-            renamed = line.removeprefix("rename to ")
+            renamed = unquote_path(line.removeprefix("rename to "))
         elif line.startswith(("rename from ", "copy from ")):
-            source = line.split(" from ", 1)[1]
+            source = unquote_path(line.split(" from ", 1)[1])
         elif line.startswith("deleted file mode "):
             deleted = True
         elif line.startswith(("Binary files ", "GIT binary patch")):
@@ -160,7 +207,7 @@ _DIFF_ARGS = ("diff", "--no-color", "--no-ext-diff", "--unified=3", "--find-rena
 
 def _untracked(repo: Path, runner: Runner) -> list[FileChange]:
     out = git(repo, "ls-files", "--others", "--exclude-standard", runner=runner)
-    return [FileChange(path=line, whole_file=True) for line in out.splitlines() if line]
+    return [FileChange(path=unquote_path(p), whole_file=True) for p in out.splitlines() if p]
 
 
 def _filter(scope: Scope, exclude: list[str], context: list[str], skip: list[str]) -> Scope:
@@ -211,6 +258,8 @@ def collect_scope(
             scope = Scope(kind, "uncommitted changes", changes, worktree_reader(repo))
         case ScopeKind.DIRECTORY:
             listed = git(repo, "ls-files", "--", directory or ".", runner=runner)
-            changes = [FileChange(path=p, whole_file=True) for p in listed.splitlines() if p]
+            changes = [
+                FileChange(path=unquote_path(p), whole_file=True) for p in listed.splitlines() if p
+            ]
             scope = Scope(kind, f"directory {directory or '.'}", changes, worktree_reader(repo))
     return _filter(scope, exclude, context, skip)
