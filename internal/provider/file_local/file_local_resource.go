@@ -270,6 +270,17 @@ func verifyExisting(id string, contents string, keys []string) error {
 	return err
 }
 
+// verifiedKey returns the first non-empty key that calculates the id from the contents,
+// or an empty string when none of them do.
+func verifiedKey(id string, contents string, keys ...string) string {
+	for _, key := range keys {
+		if key != "" && validateProtected(true, id, key, contents) == nil {
+			return key
+		}
+	}
+	return ""
+}
+
 // We should:
 // - generate reality and state in the Create function
 // - update state to match reality in the Read function
@@ -375,7 +386,10 @@ func (r *LocalResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		// instead the plan fails in ModifyPlan when a protected file's key is missing or wrong.
 		key := unprotectedHmacSecret
 		if state.Protected.ValueBool() {
-			key = secretKey(state.HmacSecretKey)
+			// Only a key that verifies the prior id moves the id to the new contents. Otherwise a wrong key
+			// in the environment would recalculate the id, and then verify that id in ModifyPlan.
+			// Without a verified key the prior id stays, so the plan fails in ModifyPlan.
+			key = verifiedKey(state.ID.ValueString(), sContents, state.HmacSecretKey.ValueString(), os.Getenv(hmacSecretKeyEnv))
 		}
 		if key != "" {
 			id, err := calculateID(contents, key)

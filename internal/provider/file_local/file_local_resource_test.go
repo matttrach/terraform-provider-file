@@ -366,6 +366,71 @@ func TestLocalResourceRead(t *testing.T) {
 		}
 	})
 }
+
+// TestLocalResourceReadDriftKey checks that Read only moves a protected file's id to drifted contents
+// with a key that verifies the prior id, so a wrong key can't recalculate an id that ModifyPlan then accepts.
+func TestLocalResourceReadDriftKey(t *testing.T) {
+	const (
+		name          = "read_drift_key.tmp"
+		priorContents = "this is a test"
+		newContents   = "this is a change in contents in the real file"
+		envKey        = "test-hmac-secret-key-123"
+		wrongKey      = "not-the-key"
+	)
+	// HMAC-SHA256 of "this is a test" with the key "test-hmac-secret-key-123".
+	priorID := "156113a2ce197ae6899691f2eca8629e0d6707ccafeab8e488b68e0a5a68ec31"
+	recalculatedID, err := calculateID(newContents, envKey)
+	if err != nil {
+		t.Fatalf("calculateID() error: %v", err)
+	}
+	testCases := []struct {
+		name     string
+		stateKey string
+		env      string
+		wantID   string
+	}{
+		{"environment key verifies the prior id", "", envKey, recalculatedID},
+		{"saved key verifies the prior id", envKey, "", recalculatedID},
+		{"saved key is wrong, environment key verifies", wrongKey, envKey, recalculatedID},
+		{"wrong environment key keeps the prior id", "", wrongKey, priorID},
+		{"wrong saved key keeps the prior id", wrongKey, "", priorID},
+		{"no key keeps the prior id", "", "", priorID},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TF_FILE_HMAC_SECRET_KEY", tc.env)
+			fit := LocalResource{client: &c.MemoryFileClient{}}
+			if err := fit.client.Create(defaultDirectory, name, newContents, defaultPerm); err != nil {
+				t.Fatalf("Error setting up: %v", err)
+			}
+			defer func() {
+				if err := fit.client.Delete(defaultDirectory, name); err != nil {
+					t.Errorf("Error tearing down: %v", err)
+				}
+			}()
+			state := map[string]string{
+				"id":              priorID,
+				"name":            name,
+				"directory":       defaultDirectory,
+				"permissions":     defaultPerm,
+				"contents":        priorContents,
+				"protected":       "true",
+				"hmac_secret_key": tc.stateKey,
+			}
+			want := map[string]string{}
+			for k, v := range state {
+				want[k] = v
+			}
+			want["contents"] = newContents
+			want["id"] = tc.wantID
+			r := getReadResponseContainer()
+			fit.Read(context.Background(), getReadRequest(t, state), &r)
+			if diff := cmp.Diff(getReadResponse(t, want), r); diff != "" {
+				t.Errorf("Read() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
 func TestLocalResourceUpdate(t *testing.T) {
 	t.Run("Update function", func(t *testing.T) {
 		testCases := []struct {
