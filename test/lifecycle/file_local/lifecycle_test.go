@@ -256,11 +256,11 @@ func TestLifecycleFileLocal(t *testing.T) {
 // hmacKeyEnv is the environment variable holding the key for protected files.
 const hmacKeyEnv = "TF_FILE_HMAC_SECRET_KEY"
 
-// requirePlanRejected fails the step unless a plan errors with a message containing want.
+// requirePlanRejected fails the step unless a plan, run with args, errors with a message containing want.
 // Terraform wraps diagnostics, so whitespace runs in the output compare as single spaces.
-func requirePlanRejected(t *testing.T, w *lifecycle.Workspace, want string) {
+func requirePlanRejected(t *testing.T, w *lifecycle.Workspace, want string, args ...string) {
 	t.Helper()
-	out, err := w.PlanE()
+	out, err := w.PlanE(args...)
 	if err == nil {
 		t.Fatalf("plan succeeded, want it rejected with %q", want)
 	}
@@ -309,6 +309,13 @@ func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 			if out, err := w.ApplyE(); err != nil {
 				t.Fatalf("apply without changes failed without the key: %v\n%s", err, out)
 			}
+			w.RequireFile("p.txt", "env secret", 0o600)
+			w.Setenv(hmacKeyEnv, key)
+		}},
+		lifecycle.Step{Name: "forced replacement without the key fails plan", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key) })
+			w.Setenv(hmacKeyEnv, "")
+			requirePlanRejected(t, w, "no hmac secret key was provided", "-replace=file_local.p")
 			w.RequireFile("p.txt", "env secret", 0o600)
 			w.Setenv(hmacKeyEnv, key)
 		}},
@@ -381,6 +388,16 @@ func TestLifecycleFileLocalKeyArgumentRemoved(t *testing.T) {
 		lifecycle.Step{Name: "removing the key argument plans no changes", Run: func(_ *testing.T, w *lifecycle.Workspace) {
 			w.Config(withoutKey(p).hcl())
 			w.RequireNoChanges()
+		}},
+		lifecycle.Step{Name: "forced replacement rejects the key saved in state at plan time", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			// The unchanged plan returns early, but Terraform plans the new object of a
+			// replacement again without the prior state, which needs a supplied key.
+			requirePlanRejected(t, w, "no hmac secret key was provided", "-replace=file_local.p")
+			if _, err := w.ApplyE("-replace=file_local.p"); err == nil {
+				t.Fatal("forced replacement succeeded with only the key saved in state")
+			}
+			w.RequireState("file_local.p")
+			w.RequireFile("p.txt", "saved secret", 0o600)
 		}},
 		lifecycle.Step{Name: "update rejects the key saved in state", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Config(withoutKey(p).hcl()) })
