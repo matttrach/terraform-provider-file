@@ -21,6 +21,7 @@ import (
 //   - every test under a tiered root (e.g. the terratest module) must declare a tier tag.
 //
 // It parses files syntactically (no type checking) so it works on any module without building it.
+// Calls are resolved through each file's imports, including aliases and dot imports.
 func testSize(req Request) ([]Finding, error) {
 	if len(req.TierTags) == 0 {
 		return nil, errors.New("request has no tierTags")
@@ -99,6 +100,7 @@ func importMatches(importPath string, entries []string) bool {
 func smallTestFindings(req Request, fset *token.FileSet, file *ast.File, rel string, forbiddenCalls, forbiddenMethods map[string]bool) []Finding {
 	var findings []Finding
 	localNames := map[string]string{} // local identifier -> import path
+	var dotImports []string           // `import . "os"`: their functions are called unqualified
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
@@ -108,7 +110,11 @@ func smallTestFindings(req Request, fset *token.FileSet, file *ast.File, rel str
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}
-		localNames[name] = importPath
+		if name == "." {
+			dotImports = append(dotImports, importPath)
+		} else {
+			localNames[name] = importPath
+		}
 		if importMatches(importPath, req.ForbiddenImports) {
 			pos := fset.Position(spec.Pos())
 			findings = append(findings, Finding{
@@ -130,18 +136,7 @@ func smallTestFindings(req Request, fset *token.FileSet, file *ast.File, rel str
 			if !ok {
 				return true
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			var label string
-			if ident, ok := sel.X.(*ast.Ident); ok && localNames[ident.Name] != "" {
-				if qualified := localNames[ident.Name] + "." + sel.Sel.Name; forbiddenCalls[qualified] {
-					label = qualified
-				}
-			} else if forbiddenMethods[sel.Sel.Name] {
-				label = "." + sel.Sel.Name
-			}
+			label := forbiddenCallLabel(call, localNames, dotImports, forbiddenCalls, forbiddenMethods)
 			if label == "" {
 				return true
 			}
@@ -156,4 +151,27 @@ func smallTestFindings(req Request, fset *token.FileSet, file *ast.File, rel str
 		})
 	}
 	return findings
+}
+
+// forbiddenCallLabel names the forbidden function or method a call reaches, or returns "".
+// Unqualified calls are matched against dot-imported packages; without type information a local
+// function with the same name as a forbidden dot-imported one is reported too.
+func forbiddenCallLabel(call *ast.CallExpr, localNames map[string]string, dotImports []string, forbiddenCalls, forbiddenMethods map[string]bool) string {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		for _, importPath := range dotImports {
+			if qualified := importPath + "." + fun.Name; forbiddenCalls[qualified] {
+				return qualified
+			}
+		}
+	case *ast.SelectorExpr:
+		if ident, ok := fun.X.(*ast.Ident); ok && localNames[ident.Name] != "" {
+			if qualified := localNames[ident.Name] + "." + fun.Sel.Name; forbiddenCalls[qualified] {
+				return qualified
+			}
+		} else if forbiddenMethods[fun.Sel.Name] {
+			return "." + fun.Sel.Name
+		}
+	}
+	return ""
 }
