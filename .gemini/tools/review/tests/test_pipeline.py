@@ -546,11 +546,59 @@ def test_units_are_reviewed_highest_risk_first(tmp_path: Path) -> None:
     assert order == [["internal/c.go"], ["internal/b.txt"], ["a_notes.txt"], ["internal/a_test.go"]]
 
 
-def test_disabled_deep_reviewers_are_not_scheduled(tmp_path: Path) -> None:
+def test_disabled_deep_reviewers_are_not_called_and_leave_high_risk_units_unreviewed(
+    tmp_path: Path,
+) -> None:
     run = Run(tmp_path)
     run.caller.disabled.add("pro")
-    run.run()
+    result = run.run()
     assert [m for name, m, _ in run.backend.calls if name == "ReviewResult"] == ["gemini-3.8-flash"]
+    assert (result.units_reviewed, result.units_unreviewed) == (0, 1)
+    assert result.exit_code is ExitCode.BUDGET
+    assert "  1 units need a disabled model and stay unreviewed" in run.logs
+
+
+@pytest.mark.parametrize(("max_rounds", "reviewed"), [(2, True), (1, False)])
+def test_a_high_risk_unit_waits_until_its_deep_review_answers(
+    tmp_path: Path, max_rounds: int, reviewed: bool
+) -> None:
+    # The review model answers, the deep review call fails: the unit is not reviewed yet.
+    run = Run(
+        tmp_path,
+        replies={"ReviewResult": [NO_FINDINGS, BackendError("boom")]},
+        overrides={"limits": {"workers": 1}},
+        max_rounds=max_rounds,
+    )
+    result = run.run()
+    assert "  the review calls failed; 1 units wait for the next" in run.logs
+    deep_calls = [m for name, m, _ in run.backend.calls if name == "ReviewResult" and m == "pro"]
+    if reviewed:
+        assert len(deep_calls) == 2
+        assert (result.rounds, result.units_reviewed, result.units_unreviewed) == (2, 1, 0)
+        assert result.exit_code is ExitCode.OK
+    else:
+        assert len(deep_calls) == 1
+        assert (result.units_reviewed, result.units_unreviewed) == (0, 1)
+        assert result.exit_code is ExitCode.BUDGET
+
+
+def test_a_deep_reviewer_disabled_during_the_round_leaves_the_unit_unreviewed(
+    tmp_path: Path,
+) -> None:
+    run = Run(tmp_path, overrides={"limits": {"workers": 1}})
+
+    def fail_and_disable(prompt: str) -> dict[str, Any]:
+        del prompt
+        run.caller.disabled.add("pro")
+        raise BackendError("boom")
+
+    run.backend.replies["ReviewResult"] = [NO_FINDINGS, fail_and_disable]
+    result = run.run()
+    assert result.rounds == 1
+    assert (result.units_reviewed, result.units_unreviewed) == (0, 1)
+    assert result.exit_code is ExitCode.BUDGET
+    assert "  1 units need a disabled model and stay unreviewed" in run.logs
+    assert not any("wait for the next" in line for line in run.logs)
 
 
 def test_thinking_levels_per_role(tmp_path: Path) -> None:

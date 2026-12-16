@@ -231,10 +231,12 @@ class Pipeline:
     def _review(self, units: list[Unit], round_no: int) -> tuple[list[FindingRecord], list[Unit]]:
         """Reviews units until the round's review deadline.
 
-        Returns the new findings and the units the deadline kept review from reaching.
+        Returns the new findings and the units the deadline or a failed call kept review from
+        finishing. A unit is reviewed only when every model it needs answered: the review model,
+        and every deep review model for a high-risk unit. A unit that needs a disabled model can
+        never finish, so it is counted unreviewed instead of waiting.
         """
         models = self._config.models
-        deep = [model for model in models.deep_review if not self._caller.is_disabled(model)]
         review_until = (
             self._budget.elapsed() + self._budget.remaining() * self._config.limits.review_share
         )
@@ -242,7 +244,9 @@ class Pipeline:
         for unit in units:
             tasks.append((models.review, unit))
             if unit.high_risk:
-                tasks.extend((model, unit) for model in deep)
+                # Disabled models stay in the list: the caller refuses them without a call, and
+                # the unit is reported unreviewed rather than passed without its deep review.
+                tasks.extend((model, unit) for model in models.deep_review)
 
         def review(task: tuple[str, Unit]) -> tuple[bool, ReviewResult | None]:
             if self._budget.elapsed() >= review_until:
@@ -250,25 +254,34 @@ class Pipeline:
             return False, self._review_unit(task[0], task[1])
 
         results = self._map(review, tasks)
-        reviewed: set[str] = set()
+        answered: set[tuple[str, str]] = set()
         new: list[FindingRecord] = []
         for (model, unit), (_, result) in zip(tasks, results, strict=True):
             # No result is a task the deadline deferred or a model call that failed (or was
-            # skipped): either way the unit waits for the next round, unless another model
-            # reviewed it.
+            # refused): the unit is not reviewed until that model answers.
             if result is None:
                 continue
-            reviewed.add(unit.id)
+            answered.add((model, unit.id))
             for finding in result.findings:
                 record = self._add(self._normalize(finding, unit), round_no, model, unit)
                 if record is not None:
                     new.append(record)
         out_of_time = any(late for late, _ in results)
         later: dict[str, Unit] = {}
-        for _, unit in tasks:
-            if unit.id not in reviewed:
+        lost: set[str] = set()
+        for model, unit in tasks:
+            if (model, unit.id) in answered:
+                continue
+            if self._caller.is_disabled(model):
+                lost.add(unit.id)
+            else:
                 later.setdefault(unit.id, unit)
-        self.result.units_reviewed += len(reviewed)
+        lost -= later.keys()
+        unfinished = lost | later.keys()
+        self.result.units_reviewed += len({unit.id for _, unit in tasks} - unfinished)
+        self.result.units_unreviewed += len(lost)
+        if lost:
+            self._log(f"  {len(lost)} units need a disabled model and stay unreviewed")
         if later:
             reason = (
                 "review time for this round is up" if out_of_time else "the review calls failed"
