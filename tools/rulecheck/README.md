@@ -77,8 +77,10 @@ produces a byte-identical report.
     option the rule does not know, or an argument that is not a static string, both the next argument and the
     one after it may be the subcommand, so either one being a network subcommand is reported.
 
-  Aliased clients (for example `const gql = octokit.graphql; gql(...)`) are not detected. Go detection is
-  exact, because it resolves callees with full type information.
+  `.call(...)` and `.apply(...)` on a remote function count as calls to it, with the forwarded arguments.
+  `.bind(...)` is reported where the copy is made. A call through an alias (for example
+  `const gql = octokit.graphql; gql(...)`) is not detected, but the alias itself is reported (see below). Go
+  detection is exact, because it resolves callees with full type information.
 
 - **Octokit's built-in retry is not exponential.** `@octokit/plugin-retry` waits `(retryCount + 1)^2` seconds,
   which is quadratic. Wrap calls in `withRetry` and, when constructing a client that has the plugin, consider
@@ -94,9 +96,12 @@ produces a byte-identical report.
 - **Remote functions passed around as values are reported.** `const get = octokit.rest.pulls.get`,
   `const { get } = octokit.rest.pulls`, `{ fetch: fetch }` or `run(fetch)` would let a call escape the check, so the
   reference itself is a finding. Exempt: references inside an approved helper's callback, arguments of a call that is
-  itself remote (`octokit.paginate(octokit.rest.pulls.list)`), the object of a member expression, and decorating a
-  function in place (`octokit.graphql = wrap(octokit.graphql)`), because callers still use the remote name. The check has
-  no scope analysis, so a local variable named `fetch` that is passed as a value is reported too.
+  itself remote (`octokit.paginate(octokit.rest.pulls.list)`), the object of a member expression (other than `.bind`),
+  and decorating a function in place (`octokit.graphql = wrap(octokit.graphql)`), because callers still use the remote
+  name. The check has no scope analysis, so a local variable named `fetch` that is passed as a value is reported too.
+  Go reports a sink used as a value the same way: package functions (`get := http.Get`), method values (`c.Do`) and
+  method expressions (`(*http.Client).Do`), with the same exemption inside an approved helper's callback. Go resolves
+  names with type information, so a local named like a sink is not reported.
 - **The retry policy covers every language; detection does not.** Every remote call retries an explicit list of
   retryable errors with exponential backoff and never waits less than 3 seconds (`withRetry`, `internal/retry.Do`
   and the Python review tool's `review.backoff` all raise shorter delays to 3 seconds). `remote-call-retry` checks

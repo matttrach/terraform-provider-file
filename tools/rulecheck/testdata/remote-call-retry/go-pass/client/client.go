@@ -42,3 +42,15 @@ func Fetch(ctx context.Context, c *http.Client, url string) error {
 		return resp.Body.Close()
 	}, retry.Options{IsRetryable: retryable})
 }
+
+// Inside keeps a remote function as a value inside the approved callback, where it is retried.
+func Inside(ctx context.Context, url string) error {
+	return retry.Do(ctx, func(context.Context) error {
+		get := (http.Get)
+		resp, err := (get)(url)
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	}, retry.Options{IsRetryable: retryable})
+}
