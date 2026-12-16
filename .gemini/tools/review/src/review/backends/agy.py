@@ -1,10 +1,12 @@
 """agy backend: agent sessions that edit the working tree under the repository's agent hooks."""
 
 import json
+import os
 import random
+import re
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,40 @@ from review.backends.base import AgentResult, Usage
 GRACE_S = 60
 """Extra seconds before the process is killed, so agy can end its own time box cleanly."""
 
+AGENT_ENV_VAR = "REVIEW_AGENT_ENV"
+"""Names extra variables (comma or space separated) to pass to agy even when they look secret."""
+
+CREDENTIAL_PREFIXES = ("AWS_", "ARM_", "AZURE_", "TF_VAR_", "TF_TOKEN_", "VAULT_")
+"""Name prefixes of cloud, Terraform and Vault settings, which hold or select credentials."""
+
+CREDENTIAL_WORDS = ("SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE_KEY", "API_KEY")
+"""Words that mark a variable as a credential wherever they appear in its name."""
+
+MODEL_NAMES = frozenset({"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"})
+"""Credentials agy may use to reach its model, kept although they match a credential word."""
+
 type ProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def session_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment of an agy session: `environ` without the credentials it does not need.
+
+    The sessions read a diff that anyone can write, so a prompt injection in it must not reach
+    the caller's cloud, Terraform, GitHub or signing credentials. They also build and test the
+    repository through make, Go and Nix, whose variables are open-ended, so this drops credential
+    names instead of keeping a fixed list. Names are compared in upper case. The exact names in
+    `REVIEW_AGENT_ENV` and agy's model credentials are kept.
+    """
+    extra = {name.upper() for name in re.split(r"[\s,]+", environ.get(AGENT_ENV_VAR, "")) if name}
+    kept: dict[str, str] = {}
+    for name, value in environ.items():
+        upper = name.upper()
+        secret = upper.startswith(CREDENTIAL_PREFIXES) or any(
+            word in upper for word in CREDENTIAL_WORDS
+        )
+        if not secret or upper in MODEL_NAMES or upper in extra:
+            kept[name] = value
+    return kept
 
 
 def parse_envelope(stdout: str) -> dict[str, Any] | None:
@@ -59,7 +94,8 @@ class AgyBackend:
 
     A session that fails with a retryable API error (review.backoff: throttling such as 409 or
     429, server errors, transport failures) is run again with exponential backoff from 3 seconds
-    up. A session that hit its own time box is not retried.
+    up. A session that hit its own time box is not retried. Sessions get `session_env(environ)`,
+    where `environ` defaults to this process's environment.
     """
 
     def __init__(
@@ -69,12 +105,14 @@ class AgyBackend:
         run: ProcessRunner = subprocess.run,
         sleep: Callable[[float], None] = time.sleep,
         rand: Callable[[], float] = random.random,
+        environ: Mapping[str, str] | None = None,
     ) -> None:
         self._binary = binary
         self._extra_args = list(extra_args)
         self._run = run
         self._sleep = sleep
         self._rand = rand
+        self._environ = os.environ if environ is None else environ
 
     def command(self, model: str, prompt: str, timeout_s: float) -> list[str]:
         """The agy command line for one session."""
@@ -119,6 +157,7 @@ class AgyBackend:
             proc = self._run(
                 self.command(model, prompt, timeout_s),
                 cwd=cwd,
+                env=session_env(self._environ),
                 capture_output=True,
                 text=True,
                 timeout=timeout_s + GRACE_S,

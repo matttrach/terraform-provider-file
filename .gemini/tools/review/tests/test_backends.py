@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from review import backoff
-from review.backends.agy import AgyBackend, envelope_usage, parse_envelope
+from review.backends.agy import (
+    AGENT_ENV_VAR,
+    AgyBackend,
+    envelope_usage,
+    parse_envelope,
+    session_env,
+)
 from review.backends.base import AgentResult, BackendError
 from review.backends.fake import FAKE_USAGE, FakeAgent, FakeBackend
 from review.backends.vertex import VertexBackend
@@ -320,7 +326,8 @@ def _done(stdout: str, code: int = 0, stderr: str = "") -> subprocess.CompletedP
 
 def test_agy_command_and_success(tmp_path: Path) -> None:
     run = _Run(_done(ENVELOPE))
-    agent = AgyBackend("agy", ["--mode", "accept-edits"], run=run)
+    environ = {"PATH": "/bin", "AWS_SECRET_ACCESS_KEY": "aws"}
+    agent = AgyBackend("agy", ["--mode", "accept-edits"], run=run, environ=environ)
     result = agent.run(model="claude", prompt="fix it", timeout_s=300, cwd=tmp_path)
     assert result.ok
     assert result.text == "done"
@@ -340,6 +347,69 @@ def test_agy_command_and_success(tmp_path: Path) -> None:
     ]
     assert run.kwargs["cwd"] == tmp_path
     assert run.kwargs["timeout"] == 360
+    assert run.kwargs["env"] == {"PATH": "/bin"}
+
+
+def test_agy_session_env_drops_credentials() -> None:
+    environ = {
+        "PATH": "/bin",
+        "HOME": "/home/u",
+        "GOPATH": "/home/u/go",
+        "IN_NIX_SHELL": "impure",
+        "TF_ACC": "1",
+        "GEMINI_API_KEY": "g",
+        "google_api_key": "k",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/adc.json",
+        "AWS_PROFILE": "p",
+        "aws_secret_access_key": "aws",
+        "ARM_CLIENT_SECRET": "arm",
+        "AZURE_CLIENT_ID": "az",
+        "TF_VAR_password": "tf",
+        "TF_TOKEN_app_terraform_io": "tfc",
+        "TF_FILE_HMAC_SECRET_KEY": "hmac",
+        "VAULT_ADDR": "v",
+        "GITHUB_TOKEN": "gh",
+        "GH_TOKEN": "gh",
+        "DB_PASSWORD": "pw",
+        "OPENAI_API_KEY": "o",
+        "SIGNING_PRIVATE_KEY": "sk",
+        "SOME_CREDENTIALS_FILE": "/c",
+    }
+    assert session_env(environ) == {
+        "PATH": "/bin",
+        "HOME": "/home/u",
+        "GOPATH": "/home/u/go",
+        "IN_NIX_SHELL": "impure",
+        "TF_ACC": "1",
+        "GEMINI_API_KEY": "g",
+        "google_api_key": "k",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/adc.json",
+    }
+
+
+def test_agy_session_env_keeps_the_listed_names() -> None:
+    environ = {
+        AGENT_ENV_VAR: " aws_profile, GH_TOKEN  ,,",
+        "AWS_PROFILE": "p",
+        "AWS_SECRET_ACCESS_KEY": "aws",
+        "GH_TOKEN": "gh",
+        "GITHUB_TOKEN": "gh",
+    }
+    assert session_env(environ) == {
+        AGENT_ENV_VAR: " aws_profile, GH_TOKEN  ,,",
+        "AWS_PROFILE": "p",
+        "GH_TOKEN": "gh",
+    }
+    assert session_env({}) == {}
+
+
+def test_agy_defaults_to_the_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "review.backends.agy.os", SimpleNamespace(environ={"HOME": "/h", "GH_TOKEN": "gh"})
+    )
+    run = _Run(_done(ENVELOPE))
+    AgyBackend(run=run).run(model="m", prompt="p", timeout_s=1, cwd=Path())
+    assert run.kwargs["env"] == {"HOME": "/h"}
 
 
 @pytest.mark.parametrize(

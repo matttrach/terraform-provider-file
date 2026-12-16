@@ -26,6 +26,13 @@ for people, `report.json` for scripts and `ledger.json` with every finding and i
   `gcloud auth application-default set-quota-project vertex-ai-206179`.
 - For `--fix`: the `agy` CLI, signed in. The test writer and fixer run through it, so they run
   under the repository's block-restricted-commands hook (.gemini/hooks/).
+- The agy sessions read a diff that anyone can write, so they do not get your credential
+  variables: names starting with `AWS_`, `ARM_`, `AZURE_`, `TF_VAR_`, `TF_TOKEN_` or `VAULT_`, or
+  containing `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `PRIVATE_KEY` or `API_KEY`, are
+  dropped, except agy's model credentials (`GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+  `GOOGLE_APPLICATION_CREDENTIALS`). The rest passes, because the sessions build and test through
+  make, Go and Nix. List any other names a session needs in `REVIEW_AGENT_ENV`, separated by commas
+  or spaces. The sessions can still read any file you can.
 
 ## Pipeline
 
