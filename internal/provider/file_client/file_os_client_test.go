@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -314,6 +315,33 @@ func TestOsFileClientUpdateDestination(t *testing.T) {
 			}
 		})
 	}
+	t.Run("leaves the file untouched when the new directory can't be searched", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs directory permissions that apply to the test user")
+		}
+		dir := t.TempDir()
+		writeFixture(t, dir, "a.txt", "old")
+		// Without search (x) permission the directory itself can be stat'ed, but nothing in it.
+		hidden := filepath.Join(dir, "hidden")
+		if err := os.Mkdir(hidden, 0600); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(hidden, 0700) })
+		err := c.Update(dir, "a.txt", hidden, "b.txt", "new", "0640")
+		if err == nil || !strings.Contains(err.Error(), "checking the destination") || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("Update error = %v, want a destination permission error", err)
+		}
+		if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "old" {
+			t.Errorf("contents = %q, want the file untouched (%q)", got, "old")
+		}
+		info, err := os.Stat(filepath.Join(dir, "a.txt"))
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Errorf("mode = %#o, want the file untouched (0600)", info.Mode().Perm())
+		}
+	})
 	t.Run("keeps the rewritten file at the current path when the rename fails", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root can write into a read-only directory")

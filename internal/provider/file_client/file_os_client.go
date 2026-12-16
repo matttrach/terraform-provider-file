@@ -90,7 +90,13 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 	}
 	// os.Rename refuses to replace a directory, so reject one now rather than rewriting the file
 	// and then failing the move. A symbolic link at newPath is replaced, like any other file.
-	if info, statErr := os.Lstat(newPath); statErr == nil && info.IsDir() {
+	// Any error other than a missing destination (such as a directory without search
+	// permission) would also fail the rename, so it is returned before anything changes.
+	info, statErr := os.Lstat(newPath)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return fmt.Errorf("checking the destination: %w", statErr)
+	}
+	if statErr == nil && info.IsDir() {
 		return fmt.Errorf("checking the destination: %s is a directory", newPath)
 	}
 	// Rewrite the file before moving it: if the rewrite fails, the file is still at the path in
