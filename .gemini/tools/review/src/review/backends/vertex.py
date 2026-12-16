@@ -10,10 +10,6 @@ from pydantic import BaseModel, ValidationError
 from review import backoff
 from review.backends.base import BackendError, Usage
 
-RETRYABLE_CODES = frozenset({408, 500, 502, 503, 504})
-"""Transient failures that get one retry. Throttling (409, 429) backs off (review.backoff)."""
-RETRY_DELAY_S = 2.0
-
 
 class _Models(Protocol):
     def generate_content(self, *, model: str, contents: str, config: Any) -> Any: ...
@@ -75,9 +71,10 @@ class _ThinkingUnsupportedError(Exception):
 class VertexBackend:
     """Structured calls through google-genai.
 
-    Throttling (409, 429) is retried with exponential backoff (review.backoff). Other transient
-    failures, empty answers and invalid answers get one retry. A model that rejects the requested
-    thinking level (400) is asked again once with its default.
+    Retryable errors (review.backoff.RETRYABLE_STATUS_CODES, and transport failures that carry no
+    status code) are retried with exponential backoff, from 3 seconds up. An empty or invalid
+    answer is asked again once, after the same backoff delay. Other errors fail at once. A model
+    that rejects the requested thinking level (400) is asked again once with its default.
     """
 
     def __init__(
@@ -118,8 +115,8 @@ class VertexBackend:
         should_stop: Callable[[], bool] | None,
     ) -> tuple[T, Usage]:
         config = self._config_factory(schema, timeout_s, thinking)
-        retried = False
-        throttled = 0
+        retry = 0
+        answer_retried = False
         while True:
             started = time.monotonic()
             try:
@@ -130,33 +127,29 @@ class VertexBackend:
                 code = _status_code(err)
                 if code == 400 and thinking is not None and "thinking" in str(err).lower():
                     raise _ThinkingUnsupportedError from err
-                if code in backoff.THROTTLE_CODES or (
-                    code is None and backoff.is_throttled_text(str(err))
-                ):
-                    if not backoff.should_retry(throttled, should_stop):
-                        raise BackendError(f"{model}: {err}") from err
-                    self._sleep(backoff.delay_s(throttled, self._rand))
-                    throttled += 1
-                    continue
-                if not retried and (code is None or code in RETRYABLE_CODES):
-                    retried = True
-                    self._sleep(RETRY_DELAY_S)
-                    continue
-                raise BackendError(f"{model}: {err}") from err
+                # An error without a status code never reached the API (a transport failure).
+                retryable = code is None or backoff.is_retryable_code(code)
+                if not retryable or not backoff.should_retry(retry, should_stop):
+                    raise BackendError(f"{model}: {err}") from err
+                self._sleep(backoff.delay_s(retry, self._rand))
+                retry += 1
+                continue
             usage = _usage(response, time.monotonic() - started)
             text = getattr(response, "text", None)
+            problem: str
             if not isinstance(text, str) or not text.strip():
-                if not retried:
-                    retried = True
-                    continue
-                raise BackendError(f"{model}: empty response")
-            try:
-                return schema.model_validate_json(text), usage
-            except ValidationError as err:
-                if not retried:
-                    retried = True
-                    continue
-                raise BackendError(f"{model}: invalid structured output: {err}") from err
+                problem = "empty response"
+            else:
+                try:
+                    return schema.model_validate_json(text), usage
+                except ValidationError as err:
+                    problem = f"invalid structured output: {err}"
+            # A bad answer is asked again once, after the same backoff delay.
+            if answer_retried or not backoff.should_retry(retry, should_stop):
+                raise BackendError(f"{model}: {problem}")
+            answer_retried = True
+            self._sleep(backoff.delay_s(retry, self._rand))
+            retry += 1
 
 
 def _default_config(

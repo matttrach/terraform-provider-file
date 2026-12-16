@@ -127,39 +127,37 @@ def test_vertex_missing_usage_metadata_counts_zero() -> None:
 
 
 @pytest.mark.parametrize(
-    ("first", "delay"),
-    [(_ApiError(503), 2.0), (_ApiError(408), 2.0), (RuntimeError("network"), 2.0)],
+    "retryable",
+    [
+        _ApiError(429),
+        _ApiError(409),
+        _ApiError(408),
+        _ApiError(500),
+        _ApiError(503),
+        RuntimeError("network"),
+        RuntimeError("429 RESOURCE_EXHAUSTED. Try again later."),
+    ],
 )
-def test_vertex_retries_transient_errors_once(first: Exception, delay: float) -> None:
-    backend, sleeps = _vertex(_Client(first, _response('{"duplicate_of": ""}')))
-    backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
-    assert sleeps == [delay]
-
-
-@pytest.mark.parametrize(
-    "throttle",
-    [_ApiError(429), _ApiError(409), RuntimeError("429 RESOURCE_EXHAUSTED. Try again later.")],
-)
-def test_vertex_backs_off_exponentially_on_throttling(throttle: Exception) -> None:
-    client = _Client(*[throttle] * 5, _response('{"duplicate_of": "ok"}'))
+def test_vertex_backs_off_exponentially_on_retryable_errors(retryable: Exception) -> None:
+    client = _Client(*[retryable] * 5, _response('{"duplicate_of": "ok"}'))
     backend, sleeps = _vertex(client)
     result, _ = backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
     assert result.duplicate_of == "ok"
     assert sleeps == [3.0, 6.0, 12.0, 24.0, 48.0]
 
 
-def test_vertex_gives_up_after_the_throttling_retries() -> None:
+def test_vertex_gives_up_after_the_retries() -> None:
     backend, sleeps = _vertex(_Client(*[_ApiError(429)] * 6))
     with pytest.raises(BackendError, match="code 429"):
         backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
     assert len(sleeps) == 5
 
 
-def test_vertex_throttling_does_not_use_the_transient_retry() -> None:
+def test_vertex_mixed_retryable_errors_share_one_backoff() -> None:
     client = _Client(_ApiError(429), _ApiError(503), _response('{"duplicate_of": "ok"}'))
     backend, sleeps = _vertex(client)
     backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
-    assert sleeps == [3.0, 2.0]
+    assert sleeps == [3.0, 6.0]
 
 
 def test_vertex_stops_backing_off_when_the_run_stops() -> None:
@@ -209,17 +207,28 @@ def test_vertex_does_not_retry_permanent_errors() -> None:
     assert sleeps == []
 
 
-def test_vertex_gives_up_after_the_retry() -> None:
-    backend, _ = _vertex(_Client(_ApiError(500), _ApiError(500)))
-    with pytest.raises(BackendError, match="code 500"):
-        backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
-
-
 @pytest.mark.parametrize("bad", [None, "  ", "not json", '{"other": 1}'])
 def test_vertex_retries_empty_or_invalid_output_once(bad: str | None) -> None:
-    backend, _ = _vertex(_Client(_response(bad), _response('{"duplicate_of": "ok"}')))
+    backend, sleeps = _vertex(_Client(_response(bad), _response('{"duplicate_of": "ok"}')))
     result, _ = backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
     assert result.duplicate_of == "ok"
+    assert sleeps == [3.0]
+
+
+def test_vertex_bad_answer_retry_continues_the_backoff() -> None:
+    client = _Client(_ApiError(503), _response(""), _response('{"duplicate_of": "ok"}'))
+    backend, sleeps = _vertex(client)
+    backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert sleeps == [3.0, 6.0]
+
+
+def test_vertex_does_not_retry_a_bad_answer_when_the_run_stops() -> None:
+    backend, sleeps = _vertex(_Client(_response("")))
+    with pytest.raises(BackendError, match="empty response"):
+        backend.generate(
+            model="m", prompt="p", schema=DuplicateCheck, timeout_s=1, should_stop=lambda: True
+        )
+    assert sleeps == []
 
 
 def test_vertex_fails_on_repeated_empty_output() -> None:
@@ -344,18 +353,24 @@ def _agy(runs: _Runs) -> tuple[AgyBackend, list[float]]:
 
 
 @pytest.mark.parametrize(
-    "throttled",
-    [THROTTLED, _done("", 1, "HTTP 409 ABORTED\n"), _done("", 1, "rate limit reached\n")],
+    "failed",
+    [
+        THROTTLED,
+        _done("", 1, "HTTP 409 ABORTED\n"),
+        _done("", 1, "rate limit reached\n"),
+        _done('{"status": "ERROR", "error": "503 UNAVAILABLE: model overloaded"}', 1),
+        _done("", 1, "read ECONNRESET\n"),
+    ],
 )
-def test_agy_backs_off_on_throttling(tmp_path: Path, throttled: Any) -> None:
-    runs = _Runs(throttled, throttled, _done(ENVELOPE))
+def test_agy_backs_off_on_retryable_errors(tmp_path: Path, failed: Any) -> None:
+    runs = _Runs(failed, failed, _done(ENVELOPE))
     agent, sleeps = _agy(runs)
     result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path)
     assert result.ok
     assert sleeps == [3.0, 6.0]
 
 
-def test_agy_gives_up_after_the_throttling_retries(tmp_path: Path) -> None:
+def test_agy_gives_up_after_the_retries(tmp_path: Path) -> None:
     runs = _Runs(*[THROTTLED] * 6)
     agent, sleeps = _agy(runs)
     result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path)
@@ -392,18 +407,31 @@ def test_backoff_should_retry() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "throttled"),
+    ("text", "retryable"),
     [
         ("429 RESOURCE_EXHAUSTED", True),
         ("error 409", True),
         ("status: ABORTED", True),
+        ("503 Service Unavailable", True),
+        ("UNAVAILABLE", True),
+        ("DEADLINE_EXCEEDED", True),
+        ("read ECONNRESET", True),
+        ("Connection reset by peer", True),
+        ("the model is overloaded", True),
         ("Rate limit exceeded", True),
         ("rate-limited", True),
         ("session aborted", False),
         ("resource_exhausted", False),
         ("exit 4290", False),
+        ("timed out", False),
         ("403 PERMISSION_DENIED", False),
+        ("400 INVALID_ARGUMENT", False),
     ],
 )
-def test_backoff_detects_throttling_text(text: str, throttled: bool) -> None:
-    assert backoff.is_throttled_text(text) is throttled
+def test_backoff_detects_retryable_text(text: str, retryable: bool) -> None:
+    assert backoff.is_retryable_text(text) is retryable
+
+
+def test_backoff_retryable_codes() -> None:
+    assert all(backoff.is_retryable_code(code) for code in (408, 409, 429, 500, 502, 503, 504))
+    assert not any(backoff.is_retryable_code(code) for code in (None, 400, 401, 403, 404, 501))

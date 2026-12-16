@@ -57,8 +57,9 @@ def envelope_usage(envelope: dict[str, Any], seconds: float) -> Usage:
 class AgyBackend:
     """Runs `agy -p` sessions in print mode with a time box.
 
-    A session that fails with throttling (409 or 429 in its error) is run again with exponential
-    backoff (review.backoff). Throttling normally rejects the session before it edits anything.
+    A session that fails with a retryable API error (review.backoff: throttling such as 409 or
+    429, server errors, transport failures) is run again with exponential backoff from 3 seconds
+    up. A session that hit its own time box is not retried.
     """
 
     def __init__(
@@ -99,18 +100,18 @@ class AgyBackend:
         cwd: Path,
         should_stop: Callable[[], bool] | None = None,
     ) -> AgentResult:
-        """Runs one session, backing off on throttling. Never raises: failures are ok=False."""
-        throttled = 0
+        """Runs one session, backing off on retryable errors. Never raises (failures are not ok)."""
+        retry = 0
         while True:
             result = self._run_once(model, prompt, timeout_s, cwd)
             if (
                 result.ok
-                or not backoff.is_throttled_text(result.error)
-                or not backoff.should_retry(throttled, should_stop)
+                or not backoff.is_retryable_text(result.error)
+                or not backoff.should_retry(retry, should_stop)
             ):
                 return result
-            self._sleep(backoff.delay_s(throttled, self._rand))
-            throttled += 1
+            self._sleep(backoff.delay_s(retry, self._rand))
+            retry += 1
 
     def _run_once(self, model: str, prompt: str, timeout_s: float, cwd: Path) -> AgentResult:
         started = time.monotonic()

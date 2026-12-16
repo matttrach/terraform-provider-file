@@ -164,14 +164,21 @@ The agent roles run on Claude until Gemini 4 Neon answers reliably through `agy`
 returned 403 for 11 of 12 single calls. Each attempt after the first by the test writer or fixer
 uses the `_retry` model; set a `_retry` model to `""` to reuse the first.
 
-### Throttling
+### Retries
 
-Google can place the account on a degraded service with model restrictions, which answers with
-409 or 429. Both backends back off exponentially on those codes (or on errors that mention
-`RESOURCE_EXHAUSTED`, `ABORTED` or a rate limit): up to 5 more attempts after 3, 6, 12, 24 and 48
-seconds, each plus up to 25% jitter and capped at 60 seconds. A run stops backing off once its
-budget or wall clock is spent. Other transient Vertex errors (408 and 5xx) still get one retry
-after 2 seconds. The constants live in `src/review/backoff.py`. Reliability probes never retry.
+Every remote model call retries an explicit list of retryable errors with exponential backoff,
+never sooner than 3 seconds. The lists live in `src/review/backoff.py`: HTTP 408, 409, 429, 500,
+502, 503 and 504; the Google status names `RESOURCE_EXHAUSTED`, `ABORTED`, `UNAVAILABLE` and
+`DEADLINE_EXCEEDED`; connection failures such as `ECONNRESET`; and messages that mention a rate
+limit or an overloaded model. Vertex calls that fail before reaching the API (no status code) are
+retried too. Google can place the account on a degraded service with model restrictions, which
+answers with 409 or 429.
+
+A retryable error gets up to 5 more attempts after 3, 6, 12, 24 and 48 seconds, each plus up to
+25% jitter and capped at 60 seconds. An empty or invalid Vertex answer is asked again once, after
+the next delay in the same schedule. A run stops backing off once its budget or wall clock is
+spent. Other errors, and agy sessions that hit their own time box, fail at once. Reliability
+probes never retry.
 
 ### Model reliability
 
