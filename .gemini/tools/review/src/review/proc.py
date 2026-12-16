@@ -54,11 +54,24 @@ def run_command(
             check=False,
         )
     except subprocess.TimeoutExpired as err:
-        output = err.output if isinstance(err.output, str) else ""
-        return CommandResult(label, -1, output, time.monotonic() - started, timed_out=True)
+        return CommandResult(
+            label, -1, decode_output(err.output), time.monotonic() - started, timed_out=True
+        )
     except OSError as err:
         return CommandResult(label, 127, str(err), time.monotonic() - started)
     return CommandResult(label, proc.returncode, proc.stdout, time.monotonic() - started)
+
+
+def decode_output(output: str | bytes | None) -> str:
+    """The partial output of a timed-out command as text.
+
+    TimeoutExpired keeps it as bytes even with text=True, and None when there was none.
+    """
+    if output is None:
+        return ""
+    if isinstance(output, bytes):
+        return output.decode(errors="replace")
+    return output
 
 
 class GitError(Exception):

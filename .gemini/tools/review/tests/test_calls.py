@@ -9,7 +9,7 @@ from review.backends.fake import FakeBackend
 from review.budget import Budget
 from review.calls import InfrastructureError, ModelCaller
 from review.ledger import Ledger
-from review.proc import GitError, git, run_command
+from review.proc import GitError, decode_output, git, run_command
 from review.schemas import DuplicateCheck
 
 
@@ -136,6 +136,17 @@ def test_run_command(tmp_path: Path) -> None:
     slow = run_command(["sh", "-c", "echo started; sleep 5"], tmp_path, 0.5)
     assert slow.timed_out
     assert not slow.ok
+    # The partial output of a timed-out command is kept, decoded from the bytes that
+    # TimeoutExpired holds.
+    assert slow.output == "started\n"
+
+
+@pytest.mark.parametrize(
+    ("output", "want"),
+    [(None, ""), (b"caf\xc3\xa9 \xff", "café \ufffd"), ("text", "text")],
+)
+def test_decode_output(output: str | bytes | None, want: str) -> None:
+    assert decode_output(output) == want
 
 
 def test_git(git_repo: Path) -> None:

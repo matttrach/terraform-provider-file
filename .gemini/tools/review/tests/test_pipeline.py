@@ -504,6 +504,22 @@ def test_units_review_never_reached_are_reported_unreviewed(tmp_path: Path) -> N
     assert result.exit_code is ExitCode.BUDGET
 
 
+@pytest.mark.parametrize(("max_rounds", "reviewed"), [(2, True), (1, False)])
+def test_a_unit_whose_review_call_failed_waits_for_the_next_round(
+    tmp_path: Path, max_rounds: int, reviewed: bool
+) -> None:
+    run = Run(tmp_path, files={"f.txt": "x\n"}, max_rounds=max_rounds)
+    run.backend.replies["ReviewResult"] = [BackendError("boom")]
+    result = run.run()
+    assert "  the review calls failed; 1 units wait for the next" in run.logs
+    if reviewed:
+        assert (result.rounds, result.units_reviewed, result.units_unreviewed) == (2, 1, 0)
+        assert result.exit_code is ExitCode.OK
+    else:
+        assert (result.units_reviewed, result.units_unreviewed) == (0, 1)
+        assert result.exit_code is ExitCode.BUDGET
+
+
 def test_units_are_reviewed_highest_risk_first(tmp_path: Path) -> None:
     files = {
         "a_notes.txt": "x\n",

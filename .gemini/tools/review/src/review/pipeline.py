@@ -178,11 +178,6 @@ class Pipeline:
             return 1 if product and unit.path.startswith(product) else 2
 
         return sorted(units, key=rank)
-        if self._budget.stop_reason() is not None and not self.result.stop_reason:
-            self._stop(self._budget.stop_reason(), unfinished=self._caller.skipped > 0)
-        if self.result.fixes_kept:
-            self._log("running the final gate")
-            self.result.final_gate = self._gate()
 
     def _stop(self, reason: StopReason | None, unfinished: bool) -> None:
         self.result.stop_reason = str(reason) if reason else ""
@@ -256,11 +251,11 @@ class Pipeline:
 
         results = self._map(review, tasks)
         reviewed: set[str] = set()
-        reached: set[str] = set()
         new: list[FindingRecord] = []
-        for (model, unit), (deferred, result) in zip(tasks, results, strict=True):
-            if not deferred:
-                reached.add(unit.id)
+        for (model, unit), (_, result) in zip(tasks, results, strict=True):
+            # No result is a task the deadline deferred or a model call that failed (or was
+            # skipped): either way the unit waits for the next round, unless another model
+            # reviewed it.
             if result is None:
                 continue
             reviewed.add(unit.id)
@@ -268,14 +263,17 @@ class Pipeline:
                 record = self._add(self._normalize(finding, unit), round_no, model, unit)
                 if record is not None:
                     new.append(record)
+        out_of_time = any(late for late, _ in results)
         later: dict[str, Unit] = {}
         for _, unit in tasks:
-            if unit.id not in reached and unit.id not in reviewed:
+            if unit.id not in reviewed:
                 later.setdefault(unit.id, unit)
         self.result.units_reviewed += len(reviewed)
-        self.result.units_unreviewed += len({unit.id for _, unit in tasks} - reviewed - set(later))
         if later:
-            self._log(f"  review time for this round is up; {len(later)} units wait for the next")
+            reason = (
+                "review time for this round is up" if out_of_time else "the review calls failed"
+            )
+            self._log(f"  {reason}; {len(later)} units wait for the next")
         unique = self._dedup(new)
         self._log(f"  {len(unique)} new findings")
         return unique, list(later.values())
