@@ -3,79 +3,79 @@
   "entries": [
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "closeSessionSafe",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "isEntryPoint",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "copyGeminiDir",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "ensureRootWrapper",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "isMainModule",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "readJsonFile",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "readPlatformManifest",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "resolveTargetProductPaths",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "resolveTargetProductPaths",
       "detail": "catch#2"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "resolveTargetProductPaths",
       "detail": "catch#3"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "resolveTargetRoot",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "syncAgentsDir",
       "detail": "catch#1"
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "syncAgentsDir",
       "detail": "catch#2"
     },
@@ -705,157 +705,157 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "exerciseModel/closeStream",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "exerciseModel",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "isEntryPoint",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "main/onText",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/exercise-agents.js",
+      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "<module>",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "assertTargetDirectory",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "cleanObsoleteFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "collectMakeTargets",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "copyGeminiDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "ensureMakefileTargets",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "isLocalOrExcluded",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "isMainModule",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "main",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "parseArgs",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "pruneStaleEntries",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "readPlatformManifest",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "removeDirIfEmpty",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "removeNestedGeminiDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "reportIgnoredInstalledFiles",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "resolveSourceGemini",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "runValidation",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "stripCompileDocsScript",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "syncAgentsDir",
       "detail": ""
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/gemini-dir-update.js",
+      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "updateGemini",
       "detail": ""
     },
@@ -1109,18 +1109,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
       "symbol": "tallySuggestionsWithFlashLite",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/lib/test-isolate.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/lib/test-isolate.js",
-      "symbol": "testIsolate",
       "detail": ""
     },
     {
