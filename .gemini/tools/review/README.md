@@ -127,7 +127,9 @@ Settings merge in this order, later wins: built-in defaults, `.gemini/settings.j
 never overwrites them.
 
 `rubric`, `risk_profile` and `product_map` must resolve inside the repository (symbolic links
-included), because their contents go to the models; a path outside is a config error.
+included), because their contents go to the models; a path outside is a config error. This catches
+a mistaken path. It does not keep a branch from naming a secret inside the checkout, such as
+`.env`; the trust model below covers that.
 
 Trust model: the reviewed branch's own files configure the run, so the `gate` and `test_before`
 commands come from the branch, just as `make test` runs the branch's own Makefile and tests. Only

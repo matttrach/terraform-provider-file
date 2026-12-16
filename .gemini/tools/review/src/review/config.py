@@ -164,9 +164,11 @@ class Config(BaseModel):
     def _confine_context_files(self) -> Self:
         """Rejects a rubric, risk profile or product map outside the repository root.
 
-        Their contents go to the review models, and the repository's own config names them, so a
-        branch must not be able to point them at a file elsewhere on the machine (by an absolute
-        path, `..`, or a symbolic link, dangling or not).
+        Their contents go to the review models, so a path must not reach a file elsewhere on the
+        machine (by an absolute path, `..`, or a symbolic link, dangling or not). This catches a
+        mistaken or copied path. It is not a boundary against a hostile branch: a path inside the
+        checkout can still name an untracked secret such as `.env`, and the run executes the
+        branch's own gate and tests anyway (see the README's trust model).
         """
         root = self.repo.resolve()
         for name in CONTEXT_FILES:
