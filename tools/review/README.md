@@ -66,6 +66,9 @@ A rename or copy with either path under an `exclude` prefix is left out of the d
 list, because a file moved out of an excluded path (such as a secrets file) carries that content.
 A rename or copy out of a `context` path is still reviewed.
 
+The `rubric` and `method` files must resolve inside the repository root, symbolic links included,
+so a config change cannot make the review read a file elsewhere and send it to the agent.
+
 Change the rubric and the review method in their own pull requests, never in the change they would
 judge.
 

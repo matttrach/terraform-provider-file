@@ -167,7 +167,8 @@ function usageError(io, message) {
 /**
  * Loads the review config: `{ rubric, method?, base?, exclude?, context? }`, with `rubric` and the
  * `method` files relative to the config file. A method file that does not exist yet falls back to the
- * built-in method with a warning, so the config can name a prompt that is still being added.
+ * built-in method with a warning, so the config can name a prompt that is still being added. The
+ * rubric and method files must be inside the root, symbolic links included.
  * @param {string} root
  * @param {string} configRel
  * @returns {{ rubric: string, method: { changes: string | null, codebase: string | null }, missingMethod: { changes: string | null, codebase: string | null }, base: string, exclude: string[], context: string[] }}
@@ -199,15 +200,16 @@ export function loadConfig(root, configRel) {
   const missingMethod = { changes: null, codebase: null };
   const method = { changes: null, codebase: null };
   for (const [mode, rel] of Object.entries(methodFiles)) {
-    const methodFile = path.resolve(path.dirname(file), rel);
+    const methodFile = insideRoot(root, path.resolve(path.dirname(file), rel), `${mode} review method`);
     if (fs.existsSync(methodFile)) {
       method[mode] = readText(methodFile, `${mode} review method`);
     } else {
       missingMethod[mode] = methodFile;
     }
   }
+  const rubricFile = insideRoot(root, path.resolve(path.dirname(file), config.rubric), 'rubric');
   return {
-    rubric: readText(path.resolve(path.dirname(file), config.rubric), 'rubric'),
+    rubric: readText(rubricFile, 'rubric'),
     method,
     missingMethod,
     base: config.base ?? DEFAULT_BASE,
@@ -222,6 +224,40 @@ function prefixList(config, field, file) {
     throw new Error(`${field} in the review config ${file} must be a list of path prefixes`);
   }
   return list;
+}
+
+/**
+ * Returns file, or throws when its real path is outside the real path of root. The config is
+ * repository data, so the files it names must not make the review read (and send to the agent)
+ * files elsewhere. Symbolic links are followed. A path that does not exist is checked through its
+ * nearest existing ancestor; the review only reads files, so a missing or dangling one is never read.
+ * @param {string} root - Repository root
+ * @param {string} file - Absolute path named by the config
+ * @param {string} what - What the path names, for the error message
+ * @returns {string}
+ */
+function insideRoot(root, file, what) {
+  const fromRoot = path.relative(realPath(root), realPath(file));
+  if (fromRoot === '..' || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
+    throw new Error(`the ${what} ${file} is outside the repository root ${root}`);
+  }
+  return file;
+}
+
+/**
+ * Returns the real path of p, resolving symbolic links in its nearest existing ancestor when p does
+ * not exist. The filesystem root always exists, so the walk ends.
+ * @param {string} p - An absolute path
+ * @returns {string}
+ */
+function realPath(p) {
+  const rest = [];
+  let current = p;
+  while (!fs.existsSync(current)) {
+    rest.unshift(path.basename(current));
+    current = path.dirname(current);
+  }
+  return path.join(fs.realpathSync(current), ...rest);
 }
 
 function readText(file, what) {

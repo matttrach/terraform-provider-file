@@ -270,6 +270,37 @@ describe('loadConfig', () => {
     });
   });
 
+  test('rejects rubric and method files outside the root, symbolic links included', () => {
+    const outside = tempDir({ 'secret.md': 'secret\n' });
+    const secret = path.join(outside, 'secret.md');
+    const outsideRoot = /is outside the repository root/;
+    // Each case gets the path from the config directory to the outside directory.
+    const cases = [
+      [(up) => ({ rubric: `${up}/secret.md` }), /the rubric .*secret\.md /],
+      [() => ({ rubric: secret }), /the rubric .*secret\.md /],
+      [() => ({ rubric: 'LINK.md' }), /the rubric .*LINK\.md /],
+      [() => ({ rubric: '../..' }), /the rubric /],
+      [() => ({ rubric: 'RUBRIC.md', method: { changes: 'LINK.md' } }), /the changes review method .*LINK\.md /],
+      [(up) => ({ rubric: 'RUBRIC.md', method: { codebase: `${up}/NEW.md` } }), /the codebase review method /],
+    ];
+    for (const [config, pattern] of cases) {
+      const dir = tempDir({ 'audit/RUBRIC.md': '- the rubric\n' });
+      fs.symlinkSync(secret, path.join(dir, 'audit/LINK.md'));
+      const json = JSON.stringify(config(path.relative(path.join(dir, 'audit'), outside)));
+      fs.writeFileSync(path.join(dir, 'audit/review.json'), json);
+      assert.throws(() => loadConfig(dir, 'audit/review.json'), pattern, json);
+      assert.throws(() => loadConfig(dir, 'audit/review.json'), outsideRoot, json);
+    }
+  });
+
+  test('accepts files reached through a symbolic link inside the root', () => {
+    const dir = repo(JSON.stringify({ rubric: 'LINK.md', method: { changes: 'docs/NEW.md' } }));
+    fs.symlinkSync(path.join(dir, 'audit/RUBRIC.md'), path.join(dir, 'audit/LINK.md'));
+    const config = loadConfig(dir, 'audit/review.json');
+    assert.equal(config.rubric, '- the rubric\n');
+    assert.equal(config.missingMethod.changes, path.join(dir, 'audit/docs/NEW.md'));
+  });
+
   test('loads the repository config', () => {
     const config = loadConfig(fileURLToPath(new URL('../../..', import.meta.url)), 'audit/review.json');
     assert.match(config.rubric, /^# Review rubric/);
