@@ -59,6 +59,9 @@ node tools/review/cli.js --help
 | `exclude` | Path prefixes the reviewer must not read, also left out of the file lists in the prompt                                                                      |
 | `context` | Path prefixes the reviewer may read to learn the rules the code must follow, but must not review; left out of the file lists in the prompt                   |
 
+Keep `context` to instruction files (the system prompt, prompts and agent definitions). The tools and
+scripts under `.gemini/` are code that CI runs, so they are reviewed like any other change.
+
 Change the rubric and the review method in their own pull requests, never in the change they would
 judge.
 

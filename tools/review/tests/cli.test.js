@@ -274,7 +274,11 @@ describe('loadConfig', () => {
     const config = loadConfig(fileURLToPath(new URL('../../..', import.meta.url)), 'audit/review.json');
     assert.match(config.rubric, /^# Review rubric/);
     assert.ok(config.exclude.includes('plans/'));
-    assert.ok(config.context.includes('.gemini/'));
+    assert.ok(config.context.includes('.gemini/system.md'));
+    // The repository's tools are code, so no context prefix may cover them.
+    for (const tool of ['.gemini/tools/review/src/review/scope.py', '.gemini/skills/git/scripts/commit.js']) {
+      assert.ok(!config.context.some((prefix) => tool.startsWith(prefix)), tool);
+    }
   });
 });
 
