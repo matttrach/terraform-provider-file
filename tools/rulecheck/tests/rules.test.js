@@ -132,10 +132,24 @@ describe('remote-call-retry classification', () => {
     ['execFileSync("gh", ["pr", "view"])', 'execFileSync: gh pr view'],
     ['execFileSync("gh", ["auth", "token"])', null],
     ['execFileSync("/usr/bin/git", ["-C", "dir", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["-C", dir, "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--git-dir", dir, "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--work-tree", "w", "--namespace", "n", "fetch"])', 'execFileSync: git fetch'],
+    ['execFileSync("git", ["--git-dir=d", "-P", "--literal-pathspecs", "pull"])', 'execFileSync: git pull'],
+    ['execFileSync("git", ["--frobnicate", "x", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--frobnicate", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", [opt, "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--version", "push"])', null],
+    ['execFileSync("git", ["-C", dir, "status"])', null],
+    ['execFileSync("git", ["--frobnicate", "x", "status"])', null],
+    ['execFileSync("git", [...base, "push"])', null],
     ['execFileSync("git", ["status"])', null],
     ['execFileSync(cmd, [])', null],
     ['execSync("git fetch origin")', 'execSync: git fetch'],
+    ['execSync(`git --git-dir ${dir} push`)', 'execSync: git push'],
+    ['execSync(`git --git-dir=${dir} push`)', 'execSync: git push'],
     ['execSync(`gh api ${path}`)', 'execSync: gh api'],
+    ['execSync(`gh ${sub} view`)', 'execSync: gh'],
     ['execSync(`${tool} run`)', null],
     ['exec("ls -la")', null],
     ['(() => 1)()', null],
@@ -150,18 +164,24 @@ describe('remote-call-retry classification', () => {
   test('helpers handle partial information', () => {
     assert.equal(staticString(undefined), null);
     assert.deepEqual(staticString(call('`a${b}c`')), { text: 'a', complete: false });
-    assert.deepEqual(processCommand(call('execFile("gh", ["pr", x, "y"])'), 'execFile'), {
+    assert.deepEqual(processCommand(call('execFile("gh", ["pr", x, "y", `${z}`, ...r, "w"])'), 'execFile'), {
       program: 'gh',
-      args: ['pr'],
+      args: ['pr', null, 'y', null],
     });
-    assert.deepEqual(processCommand(call('execFile("gh", [, "x"])'), 'execFile'), { program: 'gh', args: [] });
+    assert.deepEqual(processCommand(call('execFile("gh", [, "x"])'), 'execFile'), { program: 'gh', args: [null, 'x'] });
     assert.deepEqual(processCommand(call('spawn("gh")'), 'spawn'), { program: 'gh', args: [] });
     assert.equal(processCommand(call('exec(" ")'), 'exec'), null);
-    assert.deepEqual(processCommand(call('exec(`gh pr ${n}`)'), 'exec'), { program: 'gh', args: ['pr'] });
-    assert.equal(gitSubcommand(['-c', 'k=v', '--no-pager']), null);
-    assert.equal(gitSubcommand(['--no-pager', 'clone']), 'clone');
+    assert.equal(processCommand(call('exec(`${tool} push`)'), 'exec'), null);
+    assert.deepEqual(processCommand(call('exec(`gh pr ${n}`)'), 'exec'), { program: 'gh', args: ['pr', null] });
+    assert.deepEqual(processCommand(call('exec(`gh pr${n} x`)'), 'exec'), { program: 'gh', args: [null, 'x'] });
+    assert.deepEqual(gitSubcommand(['-c', 'k=v', '--no-pager']), []);
+    assert.deepEqual(gitSubcommand(['--no-pager', 'clone']), ['clone']);
+    assert.deepEqual(gitSubcommand(['--unknown', null, 'push']), ['push']);
+    assert.deepEqual(gitSubcommand(['--unknown']), []);
+    assert.deepEqual(gitSubcommand(['-c', null, null]), []);
     assert.equal(remoteProcessLabel({ program: 'curl', args: [] }, DEFAULT_OPTIONS.js), null);
     assert.equal(remoteProcessLabel({ program: 'gh', args: ['--version'] }, DEFAULT_OPTIONS.js), null);
+    assert.equal(remoteProcessLabel({ program: 'gh', args: ['pr', null] }, DEFAULT_OPTIONS.js), 'gh pr');
   });
 });
 

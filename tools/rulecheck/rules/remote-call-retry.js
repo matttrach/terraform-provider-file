@@ -74,7 +74,39 @@ export const DEFAULT_OPTIONS = Object.freeze({
 });
 
 const GLOBAL_OBJECTS = ['globalThis', 'window', 'global'];
-const GIT_OPTIONS_WITH_VALUE = ['-C', '-c'];
+// git global options (git(1)) that take the next argument as their value.
+const GIT_OPTIONS_WITH_VALUE = [
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+  '--attr-source',
+];
+// git global options that take no separate value. `--exec-path` and `--list-cmds` take one only as `=value`.
+const GIT_FLAGS = [
+  '-p',
+  '--paginate',
+  '-P',
+  '--no-pager',
+  '--bare',
+  '--exec-path',
+  '--html-path',
+  '--man-path',
+  '--info-path',
+  '--no-replace-objects',
+  '--no-lazy-fetch',
+  '--no-optional-locks',
+  '--no-advice',
+  '--literal-pathspecs',
+  '--glob-pathspecs',
+  '--noglob-pathspecs',
+  '--icase-pathspecs',
+];
+// git global options that print something and ignore the rest of the command line for running.
+const GIT_TERMINAL_OPTIONS = ['-h', '--help', '-v', '--version'];
 
 /**
  * Returns the dotted segments of a member expression, e.g. `['octokit', 'rest', 'pulls', 'get']`.
@@ -106,10 +138,13 @@ export function staticString(node) {
 }
 
 /**
- * Extracts the program and leading arguments of a child-process call when statically known.
+ * Extracts the program and arguments of a child-process call when the program is statically known.
+ * An argument that is not a static string (a variable, or a template with substitutions) is `null`,
+ * so later arguments keep their positions; the list ends at a spread element, after which positions
+ * are unknown.
  * @param {import('acorn').Node} call
  * @param {string} fnName
- * @returns {{ program: string, args: string[] }|null}
+ * @returns {{ program: string, args: (string|null)[] }|null}
  */
 export function processCommand(call, fnName) {
   const [first, second] = call.arguments;
@@ -118,45 +153,59 @@ export function processCommand(call, fnName) {
     return null;
   }
   if (fnName.startsWith('exec') && !fnName.startsWith('execFile')) {
-    // Shell-style: the whole command line is one string.
-    const tokens = firstString.text.trim().split(/\s+/);
-    if (!firstString.complete && !/\s$/.test(firstString.text)) {
-      tokens.pop(); // the last token continues into a substitution and is unknown
-    }
-    return tokens.length > 0 && tokens[0] !== '' ? { program: tokens[0], args: tokens.slice(1) } : null;
+    // Shell-style: the whole command line is one string. A token that touches a substitution is unknown.
+    const text = first.type === 'TemplateLiteral' ? first.quasis.map((q) => q.value.cooked).join(DYNAMIC) : first.value;
+    const tokens = text
+      .trim()
+      .split(/\s+/)
+      .map((token) => (token.includes(DYNAMIC) ? null : token));
+    return tokens[0] ? { program: tokens[0], args: tokens.slice(1) } : null;
   }
   const args = [];
   if (second?.type === 'ArrayExpression') {
     for (const element of second.elements) {
-      const value = staticString(element ?? undefined);
-      if (value === null || !value.complete) {
+      if (element?.type === 'SpreadElement') {
         break;
       }
-      args.push(value.text);
+      const value = staticString(element ?? undefined);
+      args.push(value?.complete ? value.text : null);
     }
   }
   return { program: firstString.text, args };
 }
 
+/** Stands in for a template substitution while a shell command line is split into tokens. */
+const DYNAMIC = '\u0000';
+
 /**
- * Returns the first git subcommand, skipping global options such as `-C <dir>`.
- * @param {string[]} args
- * @returns {string|null}
+ * Returns the words that may be the git subcommand, skipping global options such as `-C <dir>`.
+ * Usually that is one word. After an option this rule does not know, or a word that is not a static
+ * string (it may be an option), the next word may be a value or the subcommand, so both candidates
+ * are returned: the rule fails closed.
+ * @param {(string|null)[]} args
+ * @returns {string[]}
  */
 export function gitSubcommand(args) {
   for (let i = 0; i < args.length; i++) {
-    if (GIT_OPTIONS_WITH_VALUE.includes(args[i])) {
+    const arg = args[i];
+    if (GIT_TERMINAL_OPTIONS.includes(arg)) {
+      return [];
+    }
+    if (GIT_OPTIONS_WITH_VALUE.includes(arg)) {
       i++;
-    } else if (!args[i].startsWith('-')) {
-      return args[i];
+    } else if (arg !== null && !arg.startsWith('-')) {
+      return [arg];
+    } else if (arg === null || (!GIT_FLAGS.includes(arg) && !/^--[^=]+=/.test(arg))) {
+      const next = args[i + 1];
+      return [...(typeof next === 'string' ? [next] : []), ...gitSubcommand(args.slice(i + 2))];
     }
   }
-  return null;
+  return [];
 }
 
 /**
  * Decides whether a statically known child-process command performs network access.
- * @param {{ program: string, args: string[] }} command
+ * @param {{ program: string, args: (string|null)[] }} command
  * @param {typeof DEFAULT_OPTIONS.js} options
  * @returns {string|null} A label for the remote operation, or null when local/unknown
  */
@@ -167,11 +216,13 @@ export function remoteProcessLabel(command, options) {
       const parts = sub.split(' ');
       return parts.every((part, i) => command.args[i] === part);
     });
-    return local ? null : ['gh', ...command.args.slice(0, 2)].join(' ');
+    const known = command.args.slice(0, 2);
+    const shown = known.includes(null) ? known.slice(0, known.indexOf(null)) : known;
+    return local ? null : ['gh', ...shown].join(' ');
   }
   if (program === 'git') {
-    const sub = gitSubcommand(command.args);
-    return sub !== null && options.gitNetworkSubcommands.includes(sub) ? `git ${sub}` : null;
+    const sub = gitSubcommand(command.args).find((word) => options.gitNetworkSubcommands.includes(word));
+    return sub === undefined ? null : `git ${sub}`;
   }
   return null;
 }

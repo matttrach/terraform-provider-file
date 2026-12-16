@@ -23,8 +23,9 @@ export async function indirect(url) {
   return withRetry(attempt);
 }
 
-export function shellOut(git) {
+export function shellOut(git, dir) {
   execFileSync('gh', ['pr', 'view', '1']); // want: remote-call-retry
   execFileSync('git', ['push', 'origin', 'main']); // want: remote-call-retry
+  execFileSync('git', ['--git-dir', dir, '--no-pager', 'fetch']); // want: remote-call-retry
   return git.fetch('origin'); // want: remote-call-retry
 }

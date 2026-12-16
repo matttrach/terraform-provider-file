@@ -73,6 +73,9 @@ produces a byte-identical report.
   - `<client>.rest.<ns>.<method>`, `.request`, `.graphql`, `.paginate` (Octokit and `actions/github-script`);
   - simple-git `git.push/pull/fetch/clone/listRemote`;
   - `exec*`/`spawn*` running `gh` (except `auth token`, `help`, `version`) or `git push/fetch/pull/clone/ls-remote`.
+    git global options before the subcommand (`-C`, `--git-dir`, `--no-pager` and the rest) are skipped. After an
+    option the rule does not know, or an argument that is not a static string, both the next argument and the
+    one after it may be the subcommand, so either one being a network subcommand is reported.
 
   Aliased clients (for example `const gql = octokit.graphql; gql(...)`) are not detected. Go detection is
   exact, because it resolves callees with full type information.
