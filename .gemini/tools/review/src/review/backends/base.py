@@ -8,10 +8,6 @@ from typing import Protocol
 from pydantic import BaseModel
 
 
-class BackendError(Exception):
-    """A model call failed after its retries (timeout, quota, invalid output, ...)."""
-
-
 @dataclass(frozen=True)
 class Usage:
     """Tokens and wall time of one call."""
@@ -22,6 +18,29 @@ class Usage:
     cached_tokens: int = 0
     total_tokens: int = 0
     seconds: float = 0.0
+
+    def __add__(self, other: "Usage") -> "Usage":
+        """The usage of both calls together, such as the attempts of one retried call."""
+        return Usage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            thinking_tokens=self.thinking_tokens + other.thinking_tokens,
+            cached_tokens=self.cached_tokens + other.cached_tokens,
+            total_tokens=self.total_tokens + other.total_tokens,
+            seconds=self.seconds + other.seconds,
+        )
+
+
+class BackendError(Exception):
+    """A model call failed after its retries (timeout, quota, invalid output, ...).
+
+    `usage` holds what the failed attempts used: an empty or invalid answer still costs tokens, so
+    the caller charges it against the budget.
+    """
+
+    def __init__(self, message: str, usage: Usage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage if usage is not None else Usage()
 
 
 class StructuredBackend(Protocol):

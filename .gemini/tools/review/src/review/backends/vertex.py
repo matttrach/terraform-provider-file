@@ -65,7 +65,11 @@ def _status_code(err: Exception) -> int | None:
 
 
 class _ThinkingUnsupportedError(Exception):
-    """The model rejected the requested thinking level."""
+    """The model rejected the requested thinking level. `usage` is what earlier attempts used."""
+
+    def __init__(self, usage: Usage) -> None:
+        super().__init__("thinking level unsupported")
+        self.usage = usage
 
 
 class VertexBackend:
@@ -75,7 +79,8 @@ class VertexBackend:
     status code that review.backoff.is_retryable_exception accepts) are retried with exponential
     backoff, from 3 seconds up. Timeouts are not retried. An empty or invalid answer is asked again
     once, after the same backoff delay. Other errors fail at once. A model that rejects the
-    requested thinking level (400) is asked again once with its default.
+    requested thinking level (400) is asked again once with its default. The usage returned, or
+    carried by the BackendError, adds up every attempt that got an answer, including bad ones.
     """
 
     def __init__(
@@ -102,9 +107,9 @@ class VertexBackend:
     ) -> tuple[T, Usage]:
         """Runs one prompt and validates the answer against `schema`."""
         try:
-            return self._generate(model, prompt, schema, timeout_s, thinking, should_stop)
-        except _ThinkingUnsupportedError:
-            return self._generate(model, prompt, schema, timeout_s, None, should_stop)
+            return self._generate(model, prompt, schema, timeout_s, thinking, should_stop, Usage())
+        except _ThinkingUnsupportedError as err:
+            return self._generate(model, prompt, schema, timeout_s, None, should_stop, err.usage)
 
     def _generate[T: BaseModel](
         self,
@@ -114,6 +119,7 @@ class VertexBackend:
         timeout_s: float,
         thinking: str | None,
         should_stop: Callable[[], bool] | None,
+        spent: Usage,
     ) -> tuple[T, Usage]:
         config = self._config_factory(schema, timeout_s, thinking)
         retry = 0
@@ -127,7 +133,7 @@ class VertexBackend:
             except Exception as err:
                 code = _status_code(err)
                 if code == 400 and thinking is not None and "thinking" in str(err).lower():
-                    raise _ThinkingUnsupportedError from err
+                    raise _ThinkingUnsupportedError(spent) from err
                 # An error without a status code never got an HTTP answer. Only the listed
                 # transport failures are retried; timeouts and other errors fail at once.
                 if code is None:
@@ -135,23 +141,24 @@ class VertexBackend:
                 else:
                     retryable = backoff.is_retryable_code(code)
                 if not retryable or not backoff.should_retry(retry, should_stop):
-                    raise BackendError(f"{model}: {err}") from err
+                    raise BackendError(f"{model}: {err}", spent) from err
                 self._sleep(backoff.delay_s(retry, self._rand))
                 retry += 1
                 continue
-            usage = _usage(response, time.monotonic() - started)
+            # A bad answer still costs its tokens, so every answer is added up.
+            spent += _usage(response, time.monotonic() - started)
             text = getattr(response, "text", None)
             problem: str
             if not isinstance(text, str) or not text.strip():
                 problem = "empty response"
             else:
                 try:
-                    return schema.model_validate_json(text), usage
+                    return schema.model_validate_json(text), spent
                 except ValidationError as err:
                     problem = f"invalid structured output: {err}"
             # A bad answer is asked again once, after the same backoff delay.
             if answer_retried or not backoff.should_retry(retry, should_stop):
-                raise BackendError(f"{model}: {problem}")
+                raise BackendError(f"{model}: {problem}", spent)
             answer_retried = True
             self._sleep(backoff.delay_s(retry, self._rand))
             retry += 1

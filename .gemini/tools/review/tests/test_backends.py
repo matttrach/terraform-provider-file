@@ -249,9 +249,11 @@ def test_vertex_does_not_retry_permanent_errors() -> None:
 @pytest.mark.parametrize("bad", [None, "  ", "not json", '{"other": 1}'])
 def test_vertex_retries_empty_or_invalid_output_once(bad: str | None) -> None:
     backend, sleeps = _vertex(_Client(_response(bad), _response('{"duplicate_of": "ok"}')))
-    result, _ = backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    result, usage = backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
     assert result.duplicate_of == "ok"
     assert sleeps == [3.0]
+    # The bad answer's tokens count too.
+    assert (usage.input_tokens, usage.output_tokens, usage.total_tokens) == (20, 10, 30)
 
 
 def test_vertex_bad_answer_retry_continues_the_backoff() -> None:
@@ -272,14 +274,39 @@ def test_vertex_does_not_retry_a_bad_answer_when_the_run_stops() -> None:
 
 def test_vertex_fails_on_repeated_empty_output() -> None:
     backend, _ = _vertex(_Client(_response(""), _response(None)))
-    with pytest.raises(BackendError, match="empty response"):
+    with pytest.raises(BackendError, match="empty response") as raised:
         backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert raised.value.usage.total_tokens == 30
 
 
 def test_vertex_fails_on_repeated_invalid_output() -> None:
     backend, _ = _vertex(_Client(_response("{}"), _response("{}")))
-    with pytest.raises(BackendError, match="invalid structured output"):
+    with pytest.raises(BackendError, match="invalid structured output") as raised:
         backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert raised.value.usage.total_tokens == 30
+
+
+def test_vertex_errors_carry_the_usage_of_earlier_answers() -> None:
+    backend, _ = _vertex(_Client(_response(""), _ApiError(403)))
+    with pytest.raises(BackendError, match="code 403") as raised:
+        backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert raised.value.usage.total_tokens == 15
+    backend, _ = _vertex(_Client(_ApiError(403)))
+    with pytest.raises(BackendError) as raised:
+        backend.generate(model="m", prompt="p", schema=DuplicateCheck, timeout_s=1)
+    assert raised.value.usage.total_tokens == 0
+
+
+def test_vertex_keeps_the_usage_from_before_a_thinking_level_retry() -> None:
+    unsupported = _BadRequest("400 INVALID_ARGUMENT. Thinking level is unsupported: MINIMAL")
+    client = _Client(_response(""), unsupported, _response('{"duplicate_of": "ok"}'))
+    backend, _ = _vertex(client)
+    result, usage = backend.generate(
+        model="m", prompt="p", schema=DuplicateCheck, timeout_s=1, thinking="minimal"
+    )
+    assert result.duplicate_of == "ok"
+    assert [call["config"][2] for call in client.calls] == ["minimal", "minimal", None]
+    assert usage.total_tokens == 30
 
 
 # ---- agy -------------------------------------------------------------------------------------
@@ -480,6 +507,23 @@ def test_agy_gives_up_after_the_retries(tmp_path: Path) -> None:
     assert not result.ok
     assert "429" in result.error
     assert (runs.count, len(sleeps)) == (6, 5)
+
+
+def test_agy_adds_up_the_usage_of_every_attempt(tmp_path: Path) -> None:
+    spent = _done(
+        '{"status": "ERROR", "error": "429 RESOURCE_EXHAUSTED", "usage": {"total_tokens": 4}}', 1
+    )
+    agent, _ = _agy(_Runs(spent, spent, _done(ENVELOPE)))
+    result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path)
+    assert result.ok
+    assert result.text == "done"
+    assert result.usage.total_tokens == 19
+    aborted = _done('{"status": "ERROR", "error": "session aborted by user"}', 1)
+    agent, _ = _agy(_Runs(spent, spent, aborted))
+    result = agent.run(model="m", prompt="p", timeout_s=1, cwd=tmp_path)
+    assert not result.ok
+    assert result.error == "status ERROR, exit 1: session aborted by user"
+    assert result.usage.total_tokens == 8
 
 
 def test_agy_does_not_retry_other_failures_or_a_stopped_run(tmp_path: Path) -> None:

@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -142,16 +143,21 @@ class AgyBackend:
         cwd: Path,
         should_stop: Callable[[], bool] | None = None,
     ) -> AgentResult:
-        """Runs one session, backing off on retryable errors. Never raises (failures are not ok)."""
+        """Runs one session, backing off on retryable errors. Never raises (failures are not ok).
+
+        The usage returned adds up every attempt, since a session that failed may have used tokens.
+        """
         retry = 0
+        spent = Usage()
         while True:
             result = self._run_once(model, prompt, timeout_s, cwd)
+            spent += result.usage
             if (
                 result.ok
                 or not backoff.is_retryable_text(result.error)
                 or not backoff.should_retry(retry, should_stop)
             ):
-                return result
+                return replace(result, usage=spent)
             self._sleep(backoff.delay_s(retry, self._rand))
             retry += 1
 

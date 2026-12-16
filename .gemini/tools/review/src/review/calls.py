@@ -2,6 +2,7 @@
 
 import threading
 import time
+from dataclasses import replace
 
 from pydantic import BaseModel
 
@@ -77,7 +78,9 @@ class ModelCaller:
                 should_stop=self._stopping,
             )
         except BackendError as err:
-            self._record(role, model, Usage(seconds=time.monotonic() - started), ok=False)
+            # Charge what the failed attempts used: a bad answer still costs its tokens.
+            spent = replace(err.usage, seconds=time.monotonic() - started)
+            self._record(role, model, spent, ok=False)
             self._failed(role, model, err)
             return None
         with self._lock:

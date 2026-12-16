@@ -29,6 +29,14 @@ def test_call_charges_and_records() -> None:
     ]
 
 
+def test_failed_calls_charge_the_tokens_their_answers_used() -> None:
+    error = BackendError("m: invalid structured output", Usage(input_tokens=30, total_tokens=40))
+    caller, ledger, budget = _caller(FakeBackend(replies={"DuplicateCheck": [error]}))
+    assert caller.call("dedup", "lite", "p", DuplicateCheck) is None
+    assert budget.tokens == 40
+    assert [(u.ok, u.input_tokens, u.total_tokens) for u in ledger.usage] == [(False, 30, 40)]
+
+
 def test_call_is_refused_when_the_budget_is_spent() -> None:
     backend = FakeBackend(default={"DuplicateCheck": {"duplicate_of": ""}})
     caller, ledger, budget = _caller(backend, Budget(60, 3, 100))
