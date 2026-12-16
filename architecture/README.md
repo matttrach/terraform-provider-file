@@ -46,7 +46,6 @@ Client contracts that callers rely on:
 | `github.com/hashicorp/terraform-plugin-framework-validators` | Attribute validators in `file_local`.                          |
 | `github.com/hashicorp/terraform-plugin-log`                  | Structured logging (`tflog`) in resources and data sources.    |
 | `github.com/hashicorp/terraform-plugin-go`                   | `tftypes` values that unit tests use to build plans and state. |
-| `github.com/google/uuid`                                     | Temporary names for snapshot staging files.                    |
 | `github.com/google/go-cmp`                                   | Diffs in unit test assertions.                                 |
 
 The terratest module in `test/` and the tooling module in `tools/` have their own `go.mod` files and
