@@ -19,6 +19,7 @@ skip_build="${SKIP_BUILD:-false}"
 case "$skip_build" in [Tt][Rr][Uu][Ee] | 1 | [Yy][Ee][Ss]) skip_build=true ;; *) skip_build=false ;; esac
 timeout="${TEST_TIMEOUT:-3000s}"
 cleanup_has_run=false
+cleanup_failed=false
 tests_started=false
 test_exit_code=0
 
@@ -31,7 +32,8 @@ removes everything tagged with the run's identifier, however the run ends.
 
 Options:
   -t TEST     Run only tests matching TEST (go test -run)
-  -c ID       Cleanup-only mode: remove resources tagged with ID (or an ID prefix), run no tests
+  -c ID       Cleanup-only mode: remove resources tagged with ID (or an ID prefix), run no tests;
+              exits 1 if any remain
   -d          Dirty mode: skip the cleanup, for investigation (prints the cleanup command)
   -w SECONDS  On failure, wait SECONDS before cleaning up, for investigation
   -b          Skip 'make build' (also SKIP_BUILD=true)
@@ -65,6 +67,7 @@ run_cleanup() {
     sleep "$wait_time"
   fi
   if ! bash "$TEST_DIR/cleanup.sh" "$IDENTIFIER"; then
+    cleanup_failed=true
     echo "WARNING: cleanup failed. Remove the resources with: AWS_REGION=$AWS_REGION bash test/cleanup.sh $IDENTIFIER"
   fi
 }
@@ -135,6 +138,9 @@ echo ""
 if [ -n "$cleanup_id" ]; then
   echo "Cleanup-only mode."
   run_cleanup
+  if [ "$cleanup_failed" = true ]; then
+    exit 1
+  fi
   exit 0
 fi
 
