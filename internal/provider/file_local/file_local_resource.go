@@ -379,26 +379,33 @@ func (r *LocalResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 
 	if contents != sContents {
-		// update state with actual contents
-		state.Contents = types.StringValue(contents)
-		// State should reflect reality, so the id follows the contents, using the same key that Create and Update use.
-		// We can't error here because then the user won't have the chance to update to the proper id,
-		// instead the plan fails in ModifyPlan when a protected file's key is missing or wrong.
+		// State should reflect reality, so the contents and the id follow the file, using the same key that Create
+		// and Update use.
 		key := unprotectedHmacSecret
 		if state.Protected.ValueBool() {
 			// Only a key that verifies the prior id moves the id to the new contents. Otherwise a wrong key
 			// in the environment would recalculate the id, and then verify that id in ModifyPlan.
-			// Without a verified key the prior id stays, so the plan fails in ModifyPlan.
 			key = verifiedKey(state.ID.ValueString(), sContents, state.HmacSecretKey.ValueString(), os.Getenv(hmacSecretKeyEnv))
-		}
-		if key != "" {
-			id, err := calculateID(contents, key)
-			if err != nil {
-				resp.Diagnostics.AddError("Error reading file: ", "Problem calculating id from key: "+err.Error())
+			if key == "" {
+				// Without a verified key, saving the new contents with the prior id would leave an id that no key
+				// can ever verify against them, so the file could never be changed or destroyed again. Failing
+				// keeps the prior contents and id in state, and a refresh with the key moves both.
+				resp.Diagnostics.AddError(
+					"Error reading file: ",
+					fmt.Sprintf("the protected file %s changed outside Terraform, and no key verifies its id. "+
+						"Set %s to the file's key and run again; until then the state keeps the prior contents and id.",
+						filepath.Join(sDirectory, sName), hmacSecretKeyEnv),
+				)
 				return
 			}
-			state.ID = types.StringValue(id)
 		}
+		id, err := calculateID(contents, key)
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading file: ", "Problem calculating id from key: "+err.Error())
+			return
+		}
+		state.Contents = types.StringValue(contents)
+		state.ID = types.StringValue(id)
 	}
 
 	if perm != sPerm {

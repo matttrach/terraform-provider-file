@@ -367,8 +367,10 @@ func TestLocalResourceRead(t *testing.T) {
 	})
 }
 
-// TestLocalResourceReadDriftKey checks that Read only moves a protected file's id to drifted contents
+// TestLocalResourceReadDriftKey checks that Read only moves a protected file's contents and id to drifted contents
 // with a key that verifies the prior id, so a wrong key can't recalculate an id that ModifyPlan then accepts.
+// Without such a key Read fails and writes no state, so the prior contents and id stay and a later refresh with
+// the key can still verify them.
 func TestLocalResourceReadDriftKey(t *testing.T) {
 	const (
 		name          = "read_drift_key.tmp"
@@ -387,14 +389,14 @@ func TestLocalResourceReadDriftKey(t *testing.T) {
 		name     string
 		stateKey string
 		env      string
-		wantID   string
+		wantID   string // empty when Read must fail
 	}{
 		{"environment key verifies the prior id", "", envKey, recalculatedID},
 		{"saved key verifies the prior id", envKey, "", recalculatedID},
 		{"saved key is wrong, environment key verifies", wrongKey, envKey, recalculatedID},
-		{"wrong environment key keeps the prior id", "", wrongKey, priorID},
-		{"wrong saved key keeps the prior id", wrongKey, "", priorID},
-		{"no key keeps the prior id", "", "", priorID},
+		{"wrong environment key fails and keeps the prior state", "", wrongKey, ""},
+		{"wrong saved key fails and keeps the prior state", wrongKey, "", ""},
+		{"no key fails and keeps the prior state", "", "", ""},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,14 +419,26 @@ func TestLocalResourceReadDriftKey(t *testing.T) {
 				"protected":       "true",
 				"hmac_secret_key": tc.stateKey,
 			}
+			r := getReadResponseContainer()
+			fit.Read(context.Background(), getReadRequest(t, state), &r)
+			if tc.wantID == "" {
+				if !r.Diagnostics.HasError() {
+					t.Fatalf("Read() succeeded, want an error for drift without a verifying key")
+				}
+				if detail := r.Diagnostics.Errors()[0].Detail(); !strings.Contains(detail, "changed outside Terraform") {
+					t.Errorf("Read() error = %q, want it to say the file changed outside Terraform", detail)
+				}
+				if !r.State.Raw.IsNull() {
+					t.Errorf("Read() wrote state %v, want the prior state kept", r.State.Raw)
+				}
+				return
+			}
 			want := map[string]string{}
 			for k, v := range state {
 				want[k] = v
 			}
 			want["contents"] = newContents
 			want["id"] = tc.wantID
-			r := getReadResponseContainer()
-			fit.Read(context.Background(), getReadRequest(t, state), &r)
 			if diff := cmp.Diff(getReadResponse(t, want), r); diff != "" {
 				t.Errorf("Read() mismatch (-want +got):\n%s", diff)
 			}

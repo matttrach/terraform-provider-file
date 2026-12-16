@@ -345,6 +345,24 @@ func TestLifecycleFileLocalProtectedEnv(t *testing.T) {
 			w.Setenv(hmacKeyEnv, key)
 			w.Config(cfg(p))
 		}},
+		lifecycle.Step{Name: "drift without the key fails refresh, then the key restores the file", Run: func(t *testing.T, w *lifecycle.Workspace) {
+			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key); w.WriteFile("p.txt", "env secret", 0o600) })
+			w.Setenv(hmacKeyEnv, "")
+			w.WriteFile("p.txt", "tampered", 0o600)
+			// A saved refresh would have stored the drifted contents with the old id, which no key verifies.
+			if out, err := w.ApplyE("-refresh-only"); err == nil {
+				t.Fatalf("refresh-only apply succeeded without the key:\n%s", out)
+			} else if !strings.Contains(strings.Join(strings.Fields(out), " "), "changed outside Terraform") {
+				t.Errorf("refresh-only output does not explain the drift:\n%s", out)
+			}
+			requirePlanRejected(t, w, "changed outside Terraform")
+			w.RequireFile("p.txt", "tampered", 0o600)
+			w.Setenv(hmacKeyEnv, key)
+			lifecycle.RequireAction(t, w.Plan(), "file_local.p", lifecycle.ActionUpdate)
+			w.Apply()
+			w.RequireFile("p.txt", "env secret", 0o600)
+			w.RequireNoChanges()
+		}},
 		lifecycle.Step{Name: "destroy without the key fails", Run: func(t *testing.T, w *lifecycle.Workspace) {
 			lifecycle.RestoreOnFailure(t, func() { w.Setenv(hmacKeyEnv, key) })
 			w.Setenv(hmacKeyEnv, "")
