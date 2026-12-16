@@ -206,4 +206,9 @@ if [ "$test_exit_code" -ne 0 ]; then
   echo "Large tests FAILED (exit code $test_exit_code)."
   exit "$test_exit_code"
 fi
+# Passing tests that leave AWS resources behind are not a success.
+if [ "$cleanup_failed" = true ]; then
+  echo "Large tests PASSED, but cleanup FAILED: AWS resources may be left behind." >&2
+  exit 1
+fi
 echo "Large tests PASSED."
