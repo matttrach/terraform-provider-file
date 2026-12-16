@@ -14,15 +14,15 @@ dependency, describe it here in the same pull request.
 on the machine that runs Terraform. It has no remote API and no provider configuration. The entry
 point is `main.go`, which serves the provider defined in `internal/provider`.
 
-| Package                                  | Contents                                                                                                                                                         |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `internal/provider`                      | `FileProvider`: metadata, an empty schema and the list of resources and data sources.                                                                            |
-| `internal/provider/file_local`           | The `file_local` resource and data source: one file, its contents, permissions and optional protection.                                                          |
-| `internal/provider/file_local_directory` | The `file_local_directory` resource and data source: a directory, its permissions and the files it contains.                                                     |
-| `internal/provider/file_local_snapshot`  | The `file_local_snapshot` resource and data source: a copy of a file's contents kept in state, optionally compressed, so it survives changes to the source file. |
-| `internal/provider/file_client`          | The `FileClient` interface with an OS implementation and an in-memory implementation.                                                                            |
-| `internal/provider/directory_client`     | The `DirectoryClient` interface with an OS implementation and an in-memory implementation.                                                                       |
-| `internal/retry`                         | `retry.Do`, the approved exponential-backoff helper for remote calls (required by the `remote-call-retry` rule). The provider makes no remote calls today.       |
+| Package                                  | Contents                                                                                                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal/provider`                      | `FileProvider`: metadata, an empty schema and the list of resources and data sources.                                                                                                       |
+| `internal/provider/file_local`           | The `file_local` resource and data source: one file, its contents, permissions and optional protection.                                                                                     |
+| `internal/provider/file_local_directory` | The `file_local_directory` resource and data source: a directory, its permissions and the files it contains.                                                                                |
+| `internal/provider/file_local_snapshot`  | The `file_local_snapshot` resource and data source: a copy of a file's contents kept in state, optionally compressed, so it survives changes to the source file.                            |
+| `internal/provider/file_client`          | The `FileClient` interface with an OS implementation and an in-memory implementation.                                                                                                       |
+| `internal/provider/directory_client`     | The `DirectoryClient` interface with an OS implementation and an in-memory implementation.                                                                                                  |
+| `internal/retry`                         | `retry.Do`, the approved exponential-backoff helper for remote calls (required by the `remote-call-retry` rule; never waits less than 3 seconds). The provider makes no remote calls today. |
 
 ### Clients
 

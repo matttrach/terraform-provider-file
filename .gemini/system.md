@@ -78,6 +78,10 @@ Prioritize tools strictly in order: **Skills > Native Tools > Shell Commands**.
   - Standardize all script automation on non-blocking, asynchronous operations (e.g., promisified `execFile`/`spawn` over `execSync`/`spawnSync`).
   - Always wrap script execution in an `async main()` entrypoint.
   - Declare all I/O-, network-, or disk-bound utilities as `async` functions and explicitly `await` them.
+- **Remote API Retries:**
+  - Every remote API call, in any product or tool (GitHub, Vertex AI, `agy` and other model APIs, AWS, registries), has an explicit list of retryable errors and retries only those, with exponential backoff. No retry waits less than 3 seconds. Typical entries: HTTP 408, 429 and 5xx, 409 from Google model APIs, throttling status names (`RESOURCE_EXHAUSTED`, `UNAVAILABLE`) and transient network errors. Everything else fails fast.
+  - Use the approved helpers, which already hold the lists and the 3-second minimum: `withRetry` (JS), `internal/retry.Do` (Go), `review.backoff` (the Python review tool) and `lib/backoff.js` (the orchestrator and the model exercise). A new caller that needs a different list passes its own predicate; it does not lower the minimum.
+  - When running sub-agents or parallel model calls, treat a retryable API error the same way: wait at least 3 seconds, doubling each time, before trying again.
 - **Troubleshooting Protocol:**
   - If a script, tool, or phase manager fails:
     1. Present the error stack trace directly to the user.

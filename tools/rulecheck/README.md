@@ -84,6 +84,10 @@ produces a byte-identical report.
   with byte-identical copies in `.gemini/skills/{git,github-ci,github-issues,github-pr}/scripts/lib/`. Skills must
   be self-contained, which is why the copies exist. `remote-call-retry` reports a missing or drifted copy.
   `.gemini/` is synced from upstream, so a sync that drops or changes a copy shows up here.
+- **The retry policy covers every language; detection does not.** Every remote call retries an explicit list of
+  retryable errors with exponential backoff and never waits less than 3 seconds (`withRetry`, `internal/retry.Do`
+  and the Python review tool's `review.backoff` all raise shorter delays to 3 seconds). `remote-call-retry` checks
+  JS and Go only. Python callers are held to the same policy by code review ([audit/REVIEW_RUBRIC.md](../../audit/REVIEW_RUBRIC.md)).
 - **`no-untested-code` coverage sources.**
   - JS runs the configured `node --test` globs with `NODE_V8_COVERAGE`. Raw V8 ranges map exactly onto AST
     offsets. LCOV does not: it misses uncalled callbacks on covered lines.

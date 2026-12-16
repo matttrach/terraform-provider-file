@@ -47,7 +47,7 @@ Framework. It manages local files, directories and file snapshots.
 ## 4. Code quality
 
 - Go errors are wrapped with context and returned, not swallowed or turned into panics.
-- Remote calls go through the approved retry helpers (`internal/retry.Do`, `withRetry`).
+- Remote calls go through the approved retry helpers (`internal/retry.Do`, `withRetry`, `review.backoff` in Python, the orchestrator's `lib/backoff.js`): an explicit list of retryable errors, exponential backoff, never less than 3 seconds before a retry.
 - No dead code, duplicated logic, or unexplained `//nolint` and lint suppressions.
 - Shell scripts are safe under `set -euo pipefail` and quote their variables.
 
