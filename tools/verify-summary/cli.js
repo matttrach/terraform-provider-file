@@ -78,7 +78,13 @@ export async function main(argv, io, deps = {}) {
   }
   io.stdout.write(summary);
   if (values.out) {
-    fs.appendFileSync(path.resolve(io.cwd, values.out), summary);
+    try {
+      fs.appendFileSync(path.resolve(io.cwd, values.out), summary);
+    } catch (err) {
+      // An --out that can't be written (a missing directory, no permission) is an input error, not a crash.
+      io.stderr.write(`verify-summary: cannot append the summary to ${values.out}: ${err.message}\n`);
+      return 2;
+    }
   }
   // The summary is still printed, so the readable sections reach the reviewer, but an
   // unreadable input makes it incomplete and must not look like success.

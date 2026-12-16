@@ -45,6 +45,15 @@ test('prints the summary and appends it to --out', async () => {
   assert.equal(fs.readFileSync(path.join(root, 'summary.md'), 'utf8'), `existing\n${out.stdout}`);
 });
 
+test('exits 2 with a diagnostic when --out cannot be written', async () => {
+  const root = tempDir(repoFiles());
+  const { out, io: streams } = io(root);
+  assert.equal(await main(['--out', 'missing-dir/summary.md'], streams), 2);
+  assert.match(out.stdout, /^# Verification summary/);
+  assert.match(out.stderr, /^verify-summary: cannot append the summary to missing-dir\/summary\.md: ENOENT/);
+  assert.equal(fs.existsSync(path.join(root, 'missing-dir')), false);
+});
+
 test('compares the baseline with --base', async () => {
   const root = tempDir(repoFiles());
   const calls = [];
