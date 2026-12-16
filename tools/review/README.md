@@ -43,6 +43,17 @@ node tools/review/cli.js --help
   stdin. For agents that take the prompt as an argument instead, put `{prompt_file}` in the command;
   it is replaced with the path of a temporary file that holds the prompt, for example
   `REVIEW_AGENT_CMD='copilot -p "Follow the instructions in {prompt_file}"'`.
+- The agent gets only part of your environment, because the diff it reads can carry a prompt
+  injection: the system, locale, terminal, proxy and CA variables (such as `PATH`, `HOME`, `LANG`,
+  `LC_*`, `XDG_*`, `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS`), and the model settings of the common
+  agent CLIs (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `GEMINI_*`, `GOOGLE_GENAI_*`, `COPILOT_*`,
+  `GOOGLE_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`,
+  `GOOGLE_APPLICATION_CREDENTIALS`, `CLOUDSDK_CONFIG` and `OPENAI_API_KEY`). Everything else, such
+  as `AWS_*`, `ARM_*`, `TF_*`, `GITHUB_TOKEN` and `GH_TOKEN`, is dropped. If your agent needs more
+  (for example `GH_TOKEN` for Copilot, or `AWS_PROFILE` for Claude on Bedrock), list the exact names
+  in `REVIEW_AGENT_ENV`, separated by commas or spaces. This limits what an injection can read from
+  the environment; the agent can still read any file you can, so run it as a user without access to
+  credentials you would not hand to it.
 - The agent's report is streamed to stdout (and to `--out <file>`). Its last non-empty line must be
   `VERDICT: PASS` or `VERDICT: FAIL`, and decides the exit code: 0 for PASS, 1 for FAIL, 2 when the
   agent fails or ends with anything else.

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { PROMPT_FILE, parseVerdict, runAgent, splitCommand } from '../lib/agent.js';
+import { AGENT_ENV_VAR, PROMPT_FILE, agentEnv, parseVerdict, runAgent, splitCommand } from '../lib/agent.js';
 
 describe('splitCommand', () => {
   test('splits on whitespace and honours quotes', () => {
@@ -36,14 +36,14 @@ describe('runAgent', () => {
       command: 'claude -p',
       prompt: 'P',
       root: '/repo',
-      env: { A: '1' },
+      env: { PATH: '/bin', AWS_SECRET_ACCESS_KEY: 'secret' },
       onStdout,
       run,
       tmpRoot,
     });
     assert.deepEqual(result, { code: 0, stdout: 'VERDICT: PASS\n', stderr: '' });
     assert.deepEqual(calls, [
-      { command: 'claude', args: ['-p'], options: { cwd: '/repo', env: { A: '1' }, input: 'P', onStdout } },
+      { command: 'claude', args: ['-p'], options: { cwd: '/repo', env: { PATH: '/bin' }, input: 'P', onStdout } },
     ]);
     assert.deepEqual(fs.readdirSync(tmpRoot), []);
     fs.rmSync(tmpRoot, { recursive: true });
@@ -77,6 +77,62 @@ describe('runAgent', () => {
       env: process.env,
     });
     assert.deepEqual(result, { code: 0, stdout: 'got P\n', stderr: '' });
+  });
+});
+
+describe('agentEnv', () => {
+  test('keeps the runtime and model variables and drops other credentials', () => {
+    const env = {
+      PATH: '/bin',
+      Path: 'C:\\bin',
+      HOME: '/home/u',
+      LC_ALL: 'C',
+      XDG_CONFIG_HOME: '/home/u/.config',
+      https_proxy: 'http://proxy',
+      ANTHROPIC_API_KEY: 'a',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      GEMINI_API_KEY: 'g',
+      GOOGLE_API_KEY: 'k',
+      GOOGLE_GENAI_USE_VERTEXAI: 'true',
+      COPILOT_MODEL: 'm',
+      OPENAI_API_KEY: 'o',
+      AWS_SECRET_ACCESS_KEY: 'aws',
+      ARM_CLIENT_SECRET: 'arm',
+      TF_FILE_HMAC_SECRET_KEY: 'hmac',
+      TF_VAR_password: 'tf',
+      GITHUB_TOKEN: 'gh',
+      GH_TOKEN: 'gh',
+      REVIEW_AGENT_CMD: 'claude -p',
+      CLAUDE_PATH: 'not a prefix match',
+    };
+    assert.deepEqual(agentEnv(env), {
+      PATH: '/bin',
+      Path: 'C:\\bin',
+      HOME: '/home/u',
+      LC_ALL: 'C',
+      XDG_CONFIG_HOME: '/home/u/.config',
+      https_proxy: 'http://proxy',
+      ANTHROPIC_API_KEY: 'a',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      GEMINI_API_KEY: 'g',
+      GOOGLE_API_KEY: 'k',
+      GOOGLE_GENAI_USE_VERTEXAI: 'true',
+      COPILOT_MODEL: 'm',
+      OPENAI_API_KEY: 'o',
+    });
+  });
+
+  test(`passes the exact extra names listed in ${AGENT_ENV_VAR}`, () => {
+    const env = {
+      [AGENT_ENV_VAR]: ' AWS_PROFILE, aws_region  GH_TOKEN,,',
+      AWS_PROFILE: 'p',
+      AWS_REGION: 'r',
+      AWS_SECRET_ACCESS_KEY: 'aws',
+      GH_TOKEN: 'gh',
+      GITHUB_TOKEN: 'gh',
+    };
+    assert.deepEqual(agentEnv(env), { AWS_PROFILE: 'p', AWS_REGION: 'r', GH_TOKEN: 'gh' });
+    assert.deepEqual(agentEnv({}), {});
   });
 });
 

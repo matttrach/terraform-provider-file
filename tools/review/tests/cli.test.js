@@ -216,13 +216,14 @@ describe('cli run', () => {
     const { run, agentCalls } = runner();
     const result = await cli(['run', '--changes', '--out', 'report.md'], {
       cwd: dir,
-      env: { REVIEW_AGENT_CMD: 'claude -p' },
+      env: { REVIEW_AGENT_CMD: 'claude -p', PATH: '/bin', TF_FILE_HMAC_SECRET_KEY: 'secret' },
       run,
     });
     assert.deepEqual(result, { code: 0, stdout: 'ok\nVERDICT: PASS\n', stderr: 'review: PASS\n' });
     assert.equal(fs.readFileSync(path.join(dir, 'report.md'), 'utf8'), 'ok\nVERDICT: PASS\n');
     assert.equal(agentCalls[0].command, 'claude');
     assert.equal(agentCalls[0].options.cwd, dir);
+    assert.deepEqual(agentCalls[0].options.env, { PATH: '/bin' });
     assert.match(agentCalls[0].options.input, /^# Contextless code review/);
   });
 

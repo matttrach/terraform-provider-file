@@ -31,7 +31,8 @@ Options:
   --config <file>        Review config, relative to the root (default: ${DEFAULT_CONFIG})
   --agent <command>      run: agent command line (default: $REVIEW_AGENT_CMD). It runs without a shell
                          in the root and gets the prompt on stdin, or as a file path in any argument
-                         that contains {prompt_file}
+                         that contains {prompt_file}. It gets only the runtime and model variables
+                         (see the README), plus the names listed in $REVIEW_AGENT_ENV
   --out <file>           run: also write the agent's report to this file
   --max-diff-bytes <n>   Longest diff inlined in the prompt (default: ${DEFAULT_MAX_DIFF_BYTES})
   --root <dir>           Repository root (default: current directory)
