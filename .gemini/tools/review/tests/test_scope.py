@@ -126,6 +126,21 @@ def test_worktree_reader(git_repo: Path) -> None:
     assert read("bin") is None
 
 
+def test_worktree_reader_never_leaves_the_repository(git_repo: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "id_ed25519").write_text("private key\n")
+    (git_repo / "secret-link").symlink_to(outside / "id_ed25519")
+    (git_repo / "dir-link").symlink_to(outside, target_is_directory=True)
+    (git_repo / "readme-link").symlink_to(git_repo / "README.md")
+    read = worktree_reader(git_repo)
+    assert read("secret-link") is None
+    assert read("dir-link/id_ed25519") is None
+    assert read("readme-link") is None
+    assert read(f"../{git_repo.name}/README.md") == "readme\n"
+    assert read("../outside/id_ed25519") is None
+
+
 def _branch_repo(git_repo: Path) -> Path:
     run_git(git_repo, "branch", "base")
     (git_repo / "README.md").write_text("readme\nmore\n")

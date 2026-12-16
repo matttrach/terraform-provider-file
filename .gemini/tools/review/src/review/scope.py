@@ -112,13 +112,22 @@ def _chunk_change(chunk: str) -> FileChange | None:
 
 
 def worktree_reader(repo: Path) -> Callable[[str], str | None]:
+    """Reads changed files from the working tree, only inside `repo`.
+
+    A symlink is never followed, and neither is a path that resolves outside the repository, so a
+    change that adds a link to a file such as a private key cannot put that file in a prompt.
+    """
+    root = repo.resolve()
+
     def read(path: str) -> str | None:
         target = repo / path
         try:
+            if target.is_symlink() or not target.resolve().is_relative_to(root):
+                return None
             if target.stat().st_size > MAX_WHOLE_FILE_BYTES:
                 return None
             return target.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, RuntimeError):
             return None
 
     return read
