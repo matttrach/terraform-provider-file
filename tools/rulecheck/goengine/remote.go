@@ -17,8 +17,9 @@ const loadMode = packages.NeedName | packages.NeedFiles | packages.NeedSyntax | 
 
 // remoteCallRetry reports every call to a configured remote-call sink that is not lexically
 // inside a function literal passed directly as an argument to an approved retry helper, and every
-// sink used as a function value there (`get := http.Get`, `run(c.Do)`), because a call through the
-// value can happen anywhere.
+// sink used as a function value anywhere (`get := http.Get`, `run(c.Do)`), because a call through
+// the value can happen anywhere: even inside the helper's callback, the value can be stored
+// outside it (`saved = http.Get`) and called later without a retry.
 func remoteCallRetry(req Request) ([]Finding, error) {
 	if len(req.Sinks) == 0 {
 		return nil, errors.New("request has no sinks")
@@ -68,7 +69,7 @@ func checkFileRetry(rule, rel string, pkg *packages.Package, file *ast.File, sin
 		} else {
 			name = referenceName(pkg.TypesInfo, stack)
 		}
-		if !sinks[name] || insideApproved(pkg.TypesInfo, stack, approved) {
+		if !sinks[name] || (isCall && insideApproved(pkg.TypesInfo, stack, approved)) {
 			return true
 		}
 		label := name

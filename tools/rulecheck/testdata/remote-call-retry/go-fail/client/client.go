@@ -64,3 +64,25 @@ func Parenthesized(c *http.Client, req *http.Request) error {
 	}
 	return resp.Body.Close()
 }
+
+// saved outlives the retry callback that stores a remote function in it.
+var saved func(string) (*http.Response, error)
+
+// EscapedFromCallback stores a remote function from inside the approved callback, and the call
+// through it later is not retried. Even a local alias inside the callback is a value that could
+// be stored this way, so every value use is reported.
+func EscapedFromCallback(ctx context.Context, c *http.Client, url string) error {
+	if err := retry.Do(ctx, func(context.Context) error {
+		saved = http.Get // want: remote-call-retry
+		do := c.Do       // want: remote-call-retry
+		_ = do
+		return nil
+	}); err != nil {
+		return err
+	}
+	resp, err := saved(url)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}

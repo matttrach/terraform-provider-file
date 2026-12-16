@@ -43,11 +43,10 @@ func Fetch(ctx context.Context, c *http.Client, url string) error {
 	}, retry.Options{IsRetryable: retryable})
 }
 
-// Inside keeps a remote function as a value inside the approved callback, where it is retried.
-func Inside(ctx context.Context, url string) error {
+// Parenthesized calls a remote function through parentheses inside the approved callback.
+func Parenthesized(ctx context.Context, url string) error {
 	return retry.Do(ctx, func(context.Context) error {
-		get := (http.Get)
-		resp, err := (get)(url)
+		resp, err := (http.Get)(url)
 		if err != nil {
 			return err
 		}
