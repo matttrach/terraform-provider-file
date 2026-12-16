@@ -4,7 +4,12 @@ Supported test kinds:
 
 - Go: new `func TestXxx(t *testing.T)` functions in `*_test.go` files, run by name in their package
   with the file's build tag. Tests tagged `large` are rejected: they need real infrastructure.
-- Node: `*.test.js` / `*.test.mjs` files, run whole with `node --test`.
+- Node: new `test('name', ...)` or `it('name', ...)` calls in `*.test.js` / `*.test.mjs` files, run
+  by name with `node --test --test-name-pattern` and the TAP reporter.
+
+In both, only tests that were not in the file before count. An edited or renamed existing test is
+not a new regression test, and running only the new names keeps a broken existing test from
+passing as the red phase.
 """
 
 import re
@@ -19,6 +24,10 @@ _GO_TEST = re.compile(r"^func (Test\w+)\(\w+ \*testing\.T\)", re.MULTILINE)
 _GO_TAG = re.compile(r"^//go:build\s+(\w+)", re.MULTILINE)
 _GO_BUILD_FAILED = ("[build failed]", "[setup failed]", "build constraints exclude all Go files")
 _NO_TESTS = "no tests to run"
+_NODE_TEST = re.compile(
+    r"""\b(?:test|it)(?:\.only|\.skip|\.todo)?\(\s*(['"`])((?:(?!\1)[^\\\n])+)\1"""
+)
+_JS_REGEX_SPECIAL = re.compile(r"[\\^$.*+?()[\]{}|/]")
 FORBIDDEN_TAGS = frozenset({"large"})
 
 
@@ -100,10 +109,24 @@ def find_targets(repo: Path, changed: Mapping[str, str | None]) -> list[TestTarg
             module = _module_dir(repo, rel)
             targets.append(TestTarget(rel, "go", tuple(names), module, _package(module, rel), tag))
         elif rel.endswith((".test.js", ".test.mjs")):
-            targets.append(TestTarget(rel, "node"))
+            text = path.read_text(encoding="utf-8")
+            names = sorted(_node_tests(text) - _node_tests(before or ""))
+            if names:
+                targets.append(TestTarget(rel, "node", tuple(names)))
     if not targets:
         raise TestTargetError("no new test functions or test files were added")
     return targets
+
+
+def _node_tests(text: str) -> set[str]:
+    """The literal names of the test() and it() calls in a Node test file."""
+    return {m.group(2) for m in _NODE_TEST.finditer(text) if "${" not in m.group(2)}
+
+
+def _js_pattern(names: tuple[str, ...]) -> str:
+    """A JavaScript regular expression that matches exactly these test names."""
+    escaped = (_JS_REGEX_SPECIAL.sub(lambda m: "\\" + m.group(0), name) for name in names)
+    return "^(" + "|".join(escaped) + ")$"
 
 
 def target_command(target: TestTarget) -> list[str]:
@@ -114,7 +137,13 @@ def target_command(target: TestTarget) -> list[str]:
             args.append(f"-tags={target.tag}")
         args += [target.package, "-run", "^(" + "|".join(target.names) + ")$"]
         return args
-    return ["node", "--test", target.file]
+    return [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        f"--test-name-pattern={_js_pattern(target.names)}",
+        target.file,
+    ]
 
 
 def describe_command(target: TestTarget) -> str:
@@ -190,7 +219,7 @@ def classify(target: TestTarget, result: CommandResult) -> tuple[bool, bool]:
     """(passed, failed at runtime) for one target's result.
 
     A Go run that did not build, or matched no tests, neither passes nor counts as a runtime
-    failure: it proves nothing either way.
+    failure: it proves nothing either way. The same holds for a Node run that ran no tests.
     """
     if result.timed_out:
         return False, False
@@ -203,6 +232,8 @@ def classify(target: TestTarget, result: CommandResult) -> tuple[bool, bool]:
         if result.ok:
             return True, False
         return False, "--- FAIL" in result.output
+    if re.search(r"^# tests 0$", result.output, re.MULTILINE):
+        return False, False
     if result.ok:
         return True, False
     return False, re.search(r"^# fail [1-9]", result.output, re.MULTILINE) is not None

@@ -50,15 +50,49 @@ def test_find_go_targets_in_a_nested_module_with_a_tag(tmp_path: Path) -> None:
 
 
 def test_find_node_targets_and_skip_missing_or_unchanged(tmp_path: Path) -> None:
-    _write(tmp_path, "lib/a.test.js", "test()\n")
+    _write(tmp_path, "lib/a.test.js", "test('adds (one)', () => {});\n")
     _write(tmp_path, "lib/b_test.go", OLD_TEST)
     targets = find_targets(
         tmp_path, {"lib/a.test.js": None, "lib/b_test.go": OLD_TEST, "gone_test.go": None}
     )
-    assert targets == [TestTarget("lib/a.test.js", "node")]
-    assert target_command(targets[0]) == ["node", "--test", "lib/a.test.js"]
-    assert describe_command(targets[0]) == "node --test lib/a.test.js"
-    assert targets[0].describe() == "lib/a.test.js"
+    assert targets == [TestTarget("lib/a.test.js", "node", ("adds (one)",))]
+    assert target_command(targets[0]) == [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        r"--test-name-pattern=^(adds \(one\))$",
+        "lib/a.test.js",
+    ]
+    assert describe_command(targets[0]) == (
+        r"node --test --test-reporter=tap '--test-name-pattern=^(adds \(one\))$' lib/a.test.js"
+    )
+    assert targets[0].describe() == "lib/a.test.js (adds (one))"
+
+
+OLD_JS = """describe('suite', () => {
+  test('keeps working', () => { assert.equal(1, 1); });
+  it("old it", () => {});
+});
+"""
+
+
+def test_find_node_targets_only_new_tests(tmp_path: Path) -> None:
+    # Weakening or breaking an existing test adds no target, so it can't pass as the red phase.
+    _write(tmp_path, "a.test.js", OLD_JS.replace("equal(1, 1)", "equal(1, 2)"))
+    _write(tmp_path, "fixtures.js", "export const x = 1;\n")
+    with pytest.raises(TestTargetError, match="no new test"):
+        find_targets(tmp_path, {"a.test.js": OLD_JS, "fixtures.js": None})
+    added = OLD_JS + (
+        "test.only(`a/b.c*`, () => {});\n"
+        "it('new it', () => {});\n"
+        "test(`dynamic ${x}`, () => {});\n"
+        "test(name, () => {});\n"
+        "contest('not a test', () => {});\n"
+    )
+    _write(tmp_path, "b.test.mjs", added)
+    (target,) = find_targets(tmp_path, {"b.test.mjs": OLD_JS})
+    assert target.names == ("a/b.c*", "new it")
+    assert target_command(target)[3] == r"--test-name-pattern=^(a\/b\.c\*|new it)$"
 
 
 def test_find_targets_rejects_large_tests_and_nothing_new(tmp_path: Path) -> None:
@@ -90,6 +124,7 @@ NODE = TestTarget("a.test.js", "node")
         (NODE, _result(0, "# pass 1"), (True, False)),
         (NODE, _result(1, "# pass 0\n# fail 2\n"), (False, True)),
         (NODE, _result(1, "# fail 0\nSyntaxError"), (False, False)),
+        (NODE, _result(0, "1..0\n# tests 0\n# pass 0\n# fail 0\n"), (False, False)),
     ],
 )
 def test_classify(target: TestTarget, result: CommandResult, expected: tuple[bool, bool]) -> None:

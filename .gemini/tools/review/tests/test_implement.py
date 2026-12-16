@@ -144,7 +144,7 @@ def test_red_then_green_keeps_the_fix(repo: Path) -> None:
     roles = [u.role for u in harness.ledger.usage]
     assert roles == ["test-writer", "red-check", "fixer"]
     assert "Finding" in harness.agent.prompts[0] or "src.txt" in harness.agent.prompts[0]
-    assert "node --test lib/a.test.js" in harness.agent.prompts[1]
+    assert "--test-name-pattern=^(demo)$' lib/a.test.js" in harness.agent.prompts[1]
     # both sessions may back off on throttling while the budget still affords their phase
     assert harness.agent.stopping == [False, False]
     assert harness.backend.stopping == [False]
