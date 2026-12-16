@@ -287,14 +287,20 @@ func TestOsFileClientUpdateDestination(t *testing.T) {
 			writeFixture(t, dir, "plain", "")
 			return filepath.Join(dir, "plain")
 		}},
+		{"leaves the file untouched when the new path is an existing directory", func(t *testing.T, dir string) string {
+			if err := os.MkdirAll(filepath.Join(dir, "dest", "b.txt"), 0700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+			return filepath.Join(dir, "dest")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFixture(t, dir, "a.txt", "old")
 			newDirectory := tc.setup(t, dir)
 			err := c.Update(dir, "a.txt", newDirectory, "b.txt", "new", "0640")
-			if err == nil || !strings.Contains(err.Error(), "checking the destination directory") {
-				t.Fatalf("Update error = %v, want a destination directory error", err)
+			if err == nil || !strings.Contains(err.Error(), "checking the destination") {
+				t.Fatalf("Update error = %v, want a destination error", err)
 			}
 			if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "old" {
 				t.Errorf("contents = %q, want the file untouched (%q)", got, "old")
