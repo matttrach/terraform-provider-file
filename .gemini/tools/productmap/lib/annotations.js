@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { insideRoot } from './paths.js';
 
 /**
  * Test annotations link tests to the product map. A comment of the form
@@ -74,17 +75,20 @@ export function tierOf(file, contents) {
 }
 
 /**
- * Lists the files matching the include globs and none of the exclude globs, sorted.
+ * Lists the files matching the include globs and none of the exclude globs, sorted. The globs come
+ * from the product map, which is repository data, so a match outside the root (a `../` pattern, or
+ * a symbolic link out of the tree) is an error rather than a file to read.
  * @param {string} root
  * @param {{ include: string[], exclude?: string[] }} globs
  * @returns {string[]} Paths relative to `root`, with forward slashes
  */
 export function listTestFiles(root, globs) {
   const exclude = ['**/node_modules/**', ...(globs.exclude ?? [])];
-  return fs
-    .globSync(globs.include, { cwd: root, exclude })
-    .map((file) => file.split(path.sep).join('/'))
-    .sort();
+  const files = fs.globSync(globs.include, { cwd: root, exclude });
+  for (const file of files) {
+    insideRoot(root, root, file, 'test glob match');
+  }
+  return files.map((file) => file.split(path.sep).join('/')).sort();
 }
 
 /**

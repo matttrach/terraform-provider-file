@@ -291,6 +291,32 @@ describe('cli keeps map paths inside the root', () => {
     assert.deepEqual(fs.readdirSync(outside), ['surface.json']);
   });
 
+  test('never writes the matrix through a dangling link out of the root', async () => {
+    const outside = tempDir();
+    const dir = repo({ map: fullMap() });
+    fs.symlinkSync(path.join(outside, 'MATRIX.md'), path.join(dir, 'product-map/MATRIX.md'));
+    const result = await run(['matrix', '--root', dir]);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /matrix file MATRIX\.md is outside the repository root/);
+    assert.deepEqual(fs.readdirSync(outside), []);
+  });
+
+  test('rejects a test glob that matches files outside the root', async () => {
+    const map = fullMap();
+    map.tests = { include: ['../*.go'] };
+    // The repository sits in its own temp directory, so the escaping glob never touches os.tmpdir().
+    const outer = tempDir({
+      'escape_test.go': '// product-map: file_local create\n',
+      'repo/product-map/map.json': JSON.stringify(map),
+      'repo/product-map/surface.json': serializeSurface(SURFACE),
+      'repo/test/demo_test.go': GO_TEST,
+    });
+    const dir = path.join(outer, 'repo');
+    const result = await run(['check', '--root', dir]);
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /test glob match \.\.\/escape_test\.go is outside the repository root/);
+  });
+
   test('accepts a missing matrix in a missing directory inside the root', async () => {
     const dir = repo({ map: { ...fullMap(), matrix: 'generated/coverage/MATRIX.md' } });
     const result = await run(['check', '--root', dir]);

@@ -91,6 +91,20 @@ describe('listTestFiles', () => {
       'test/sub/b_test.go',
     ]);
   });
+
+  test('rejects a match outside the root, through ../ or a symbolic link', () => {
+    const dir = tempDir({ 'repo/test/a_test.go': '', 'outside/x_test.go': '' });
+    const root = path.join(dir, 'repo');
+    assert.throws(
+      () => listTestFiles(root, { include: ['../outside/*_test.go'] }),
+      /test glob match \.\.\/outside\/x_test\.go is outside the repository root/,
+    );
+    fs.symlinkSync(path.join(dir, 'outside'), path.join(root, 'test/link'));
+    assert.throws(
+      () => listTestFiles(root, { include: ['test/link/*_test.go'] }),
+      /test glob match test\/link\/x_test\.go is outside the repository root/,
+    );
+  });
 });
 
 describe('scanAnnotations', () => {

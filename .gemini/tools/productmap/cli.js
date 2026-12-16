@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { listTestFiles, scanAnnotations } from './lib/annotations.js';
 import { scanFeatures } from './lib/gherkin.js';
 import { evaluate, validateMapShape } from './lib/map.js';
+import { insideRoot } from './lib/paths.js';
 import { formatFindings, formatSummary, renderMatrix } from './lib/report.js';
 import { buildSurface, diffSurfaces, serializeSurface } from './lib/surface.js';
 import { readProviderSchema } from './lib/terraform.js';
@@ -161,7 +162,8 @@ async function surfaceCommand(ctx, values, io, readSchema) {
 }
 
 /**
- * Loads the map and resolves the files it refers to.
+ * Loads the map and resolves the files it refers to. Paths the map names must stay inside the
+ * root (see insideRoot in lib/paths.js).
  * @param {string} root
  * @param {string} mapRel
  */
@@ -178,42 +180,6 @@ export function loadContext(root, mapRel) {
     matrixPath: insideRoot(root, dir, map.matrix ?? 'MATRIX.md', 'matrix file'),
     regenerate: map.regenerate ?? 'make productmap',
   };
-}
-
-/**
- * Resolves a path that the product map names and rejects one outside the repository root. The
- * map is repository data, so a path in it must not make the tool read or write files elsewhere.
- * Symbolic links are followed: the real path of the target (or of its nearest existing ancestor,
- * for a file the tool is about to create) must be inside the real path of the root.
- * @param {string} root - Repository root
- * @param {string} base - Directory the path is relative to
- * @param {string} rel - Path from the map
- * @param {string} what - What the path names, for the error message
- * @returns {string} The resolved path
- */
-export function insideRoot(root, base, rel, what) {
-  const resolved = path.resolve(base, rel);
-  const fromRoot = path.relative(realPath(root), realPath(resolved));
-  if (fromRoot === '..' || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
-    throw new Error(`the product map's ${what} ${rel} is outside the repository root ${root}`);
-  }
-  return resolved;
-}
-
-/**
- * Returns the real path of p, resolving symbolic links in its nearest existing ancestor when p
- * does not exist yet. The filesystem root always exists, so the walk ends.
- * @param {string} p - An absolute path
- * @returns {string}
- */
-function realPath(p) {
-  const rest = [];
-  let current = p;
-  while (!fs.existsSync(current)) {
-    rest.unshift(path.basename(current));
-    current = path.dirname(current);
-  }
-  return path.join(fs.realpathSync(current), ...rest);
 }
 
 function readJson(file, what) {
