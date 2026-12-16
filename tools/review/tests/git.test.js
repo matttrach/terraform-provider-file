@@ -31,19 +31,27 @@ describe('collectChanges', () => {
     );
   });
 
-  test('leaves excluded tracked files out of the diff and the file list', async () => {
+  test('leaves excluded tracked files and moves out of them out of the diff and the file list', async () => {
     const kept = 'diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n';
     const excluded =
       'diff --git a/plans/p.md b/plans/p.md\nindex 1..2 100644\n--- a/plans/p.md\n+++ b/plans/p.md\n@@ -1 +1 @@\n-a\n+b\n';
     const { run } = fakeGit({
       'merge-base origin/main HEAD': 'abc123\n',
       'diff --no-color --no-ext-diff abc123': kept + excluded,
-      'diff --no-color --name-status abc123': 'M\tx\nM\tplans/p.md\nR100\tplans/old.md\tdocs/new.md\n',
-      'ls-files --others --exclude-standard': '',
+      'diff --no-color --name-status abc123':
+        'M\tx\nM\tplans/p.md\nR090\tplans/old.md\tdocs/new.md\nC100\tdocs/a.md\tplans/b.md\nR100\t.gemini/a.md\tdocs/a.md\n',
+      'ls-files --others --exclude-standard': '.gemini/x.md\nnew.go\n',
     });
-    const changes = await collectChanges({ root: '/repo', base: 'origin/main', exclude: ['plans/'], run });
+    const changes = await collectChanges({
+      root: '/repo',
+      base: 'origin/main',
+      exclude: ['plans/'],
+      context: ['.gemini/'],
+      run,
+    });
     assert.equal(changes.diff, kept);
-    assert.deepEqual(changes.files, ['M\tx', 'R100\tplans/old.md\tdocs/new.md']);
+    assert.deepEqual(changes.files, ['M\tx', 'R100\t.gemini/a.md\tdocs/a.md']);
+    assert.deepEqual(changes.untracked, ['new.go']);
   });
 });
 
@@ -52,6 +60,7 @@ describe('diffWithoutExcluded', () => {
 
   test('returns the diff unchanged without prefixes', () => {
     assert.equal(diffWithoutExcluded('anything', []), 'anything');
+    assert.equal(diffWithoutExcluded('anything', [], []), 'anything');
   });
 
   test('drops sections by their ---/+++ paths, including added and deleted files', () => {
@@ -81,20 +90,45 @@ describe('diffWithoutExcluded', () => {
     assert.equal(diffWithoutExcluded(added + deleted + spaced + kept, ['plans/']), kept);
   });
 
-  test('keeps a rename unless both paths are excluded', () => {
+  test('drops a rename or copy with any excluded path, even when the other path is not excluded', () => {
+    // Moving a secret out of an excluded path, with edits, would otherwise send its old content.
     const out = section(
-      'diff --git a/plans/a b/docs/a',
-      'similarity index 100%',
-      'rename from plans/a',
-      'rename to docs/a',
+      'diff --git a/plans/.env b/review.md',
+      'similarity index 90%',
+      'rename from plans/.env',
+      'rename to review.md',
+      'index 1..2 100644',
+      '--- a/plans/.env',
+      '+++ b/review.md',
+      '@@ -1 +1 @@',
+      '-TOKEN=secret',
+      '+notes',
     );
+    const into = section('diff --git a/a b/plans/a', 'similarity index 100%', 'copy from a', 'copy to plans/a');
     const within = section(
       'diff --git a/plans/a b/plans/b',
       'similarity index 100%',
       'rename from plans/a',
       'rename to plans/b',
     );
-    assert.equal(diffWithoutExcluded(out + within, ['plans/']), out);
+    const kept = section('diff --git a/k b/k', '--- a/k', '+++ b/k', '@@ -1 +1 @@');
+    assert.equal(diffWithoutExcluded(out + into + within + kept, ['plans/']), kept);
+  });
+
+  test('keeps a rename out of a context path, and drops one with only context paths', () => {
+    const out = section(
+      'diff --git a/.gemini/a b/docs/a',
+      'similarity index 100%',
+      'rename from .gemini/a',
+      'rename to docs/a',
+    );
+    const within = section(
+      'diff --git a/.gemini/a b/.gemini/b',
+      'similarity index 100%',
+      'rename from .gemini/a',
+      'rename to .gemini/b',
+    );
+    assert.equal(diffWithoutExcluded(out + within, [], ['.gemini/']), out);
   });
 
   test('reads the path from the diff --git line of a section without ---/+++ lines', () => {

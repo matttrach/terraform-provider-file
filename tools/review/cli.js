@@ -107,7 +107,13 @@ export async function main(argv, io, deps = {}) {
     };
     let prompt;
     if (values.changes) {
-      const changes = await collectChanges({ root, base: values.base ?? config.base, exclude: unlisted, run });
+      const changes = await collectChanges({
+        root,
+        base: values.base ?? config.base,
+        exclude: config.exclude,
+        context: config.context,
+        run,
+      });
       if (changes.diff === '' && changes.untracked.length === 0) {
         io.stdout.write(`review: nothing to review against ${changes.base}\n`);
         return 0;

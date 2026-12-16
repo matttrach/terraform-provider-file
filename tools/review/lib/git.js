@@ -4,42 +4,52 @@ import { runCommand } from './exec.js';
 /**
  * Collects the change under review: everything from the merge base with `base` to the working tree
  * (committed, staged and unstaged), plus untracked files, which `git diff` does not show.
- * Excluded path prefixes are left out of the diff, the changed file list and the untracked list.
+ * Excluded and context path prefixes are left out of the diff, the changed file list and the untracked list.
+ * A rename or copy with any path under an excluded prefix is left out too, even when its other path is
+ * not: moved out of an excluded path (such as a secrets file), its diff would carry the excluded content.
+ * Context paths may be read, so a rename or copy is only left out when all its paths are unlisted.
  * Paths git quotes are decoded before they are compared, and the untracked list holds the decoded paths.
  * @param {object} options
  * @param {string} options.root - Repository root
  * @param {string} options.base - Ref to compare against, e.g. `origin/main`
- * @param {string[]} [options.exclude] - Path prefixes left out of the change
+ * @param {string[]} [options.exclude] - Path prefixes the reviewer must not read
+ * @param {string[]} [options.context] - Path prefixes the reviewer may read but must not review
  * @param {typeof runCommand} [options.run] - Command runner (injected by tests)
  * @returns {Promise<{ base: string, mergeBase: string, diff: string, files: string[], untracked: string[] }>}
  */
-export async function collectChanges({ root, base, exclude = [], run = runCommand }) {
+export async function collectChanges({ root, base, exclude = [], context = [], run = runCommand }) {
   const mergeBase = (await git(run, root, ['merge-base', base, 'HEAD'])).trim();
-  const diff = diffWithoutExcluded(await git(run, root, ['diff', '--no-color', '--no-ext-diff', mergeBase]), exclude);
+  const diff = diffWithoutExcluded(
+    await git(run, root, ['diff', '--no-color', '--no-ext-diff', mergeBase]),
+    exclude,
+    context,
+  );
   const files = lines(await git(run, root, ['diff', '--no-color', '--name-status', mergeBase])).filter(
     // A --name-status line is the status, then one path (or two for a rename or copy), tab separated.
-    (entry) => !allExcluded(entry.split('\t').slice(1).map(unquotePath), exclude),
+    (entry) => !unlisted(entry.split('\t').slice(1).map(unquotePath), exclude, context),
   );
   const untracked = withoutExcluded(
     lines(await git(run, root, ['ls-files', '--others', '--exclude-standard'])).map(unquotePath),
-    exclude,
+    [...exclude, ...context],
   );
   return { base, mergeBase, diff, files, untracked };
 }
 
 /**
- * Drops the file sections of a `git diff` whose paths all start with one of the prefixes.
+ * Drops the file sections of a `git diff` that have a path under an excluded prefix, or whose paths
+ * are all under an excluded or context prefix.
  * @param {string} diff
- * @param {string[]} prefixes
+ * @param {string[]} exclude - Path prefixes the reviewer must not read
+ * @param {string[]} [context] - Path prefixes the reviewer may read but must not review
  * @returns {string}
  */
-export function diffWithoutExcluded(diff, prefixes) {
-  if (prefixes.length === 0) {
+export function diffWithoutExcluded(diff, exclude, context = []) {
+  if (exclude.length === 0 && context.length === 0) {
     return diff;
   }
   return diff
     .split(/^(?=diff --git )/m)
-    .filter((section) => !allExcluded(sectionPaths(section), prefixes))
+    .filter((section) => !unlisted(sectionPaths(section), exclude, context))
     .join('');
 }
 
@@ -115,8 +125,22 @@ export function unquotePath(text) {
   return Buffer.from(bytes).toString('utf8');
 }
 
-function allExcluded(paths, prefixes) {
-  return paths.length > 0 && withoutExcluded(paths, prefixes).length === 0;
+/**
+ * Whether a change with these paths stays out of the review: one of them is excluded, or all of
+ * them are excluded or context. A change without paths (one that can't be parsed) is kept.
+ * @param {string[]} paths
+ * @param {string[]} exclude
+ * @param {string[]} context
+ * @returns {boolean}
+ */
+function unlisted(paths, exclude, context) {
+  if (paths.length === 0) {
+    return false;
+  }
+  return (
+    withoutExcluded(paths, exclude).length < paths.length ||
+    withoutExcluded(paths, [...exclude, ...context]).length === 0
+  );
 }
 
 /**

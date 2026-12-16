@@ -62,6 +62,10 @@ node tools/review/cli.js --help
 Keep `context` to instruction files (the system prompt, prompts and agent definitions). The tools and
 scripts under `.gemini/` are code that CI runs, so they are reviewed like any other change.
 
+A rename or copy with either path under an `exclude` prefix is left out of the diff and the file
+list, because a file moved out of an excluded path (such as a secrets file) carries that content.
+A rename or copy out of a `context` path is still reviewed.
+
 Change the rubric and the review method in their own pull requests, never in the change they would
 judge.
 
