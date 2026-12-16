@@ -273,6 +273,65 @@ func TestOsFileClientUpdate(t *testing.T) {
 	})
 }
 
+// TestOsFileClientUpdateDestination covers moves whose destination can't take the file.
+func TestOsFileClientUpdateDestination(t *testing.T) {
+	c := &OsFileClient{}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dir string) string
+	}{
+		{"leaves the file untouched when the new directory is missing", func(_ *testing.T, dir string) string {
+			return filepath.Join(dir, "missing")
+		}},
+		{"leaves the file untouched when the new directory is a file", func(t *testing.T, dir string) string {
+			writeFixture(t, dir, "plain", "")
+			return filepath.Join(dir, "plain")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFixture(t, dir, "a.txt", "old")
+			newDirectory := tc.setup(t, dir)
+			err := c.Update(dir, "a.txt", newDirectory, "b.txt", "new", "0640")
+			if err == nil || !strings.Contains(err.Error(), "checking the destination directory") {
+				t.Fatalf("Update error = %v, want a destination directory error", err)
+			}
+			if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "old" {
+				t.Errorf("contents = %q, want the file untouched (%q)", got, "old")
+			}
+			info, err := os.Stat(filepath.Join(dir, "a.txt"))
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Errorf("mode = %#o, want the file untouched (0600)", info.Mode().Perm())
+			}
+		})
+	}
+	t.Run("keeps the rewritten file at the current path when the rename fails", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can write into a read-only directory")
+		}
+		dir := t.TempDir()
+		writeFixture(t, dir, "a.txt", "old")
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0500); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0700) })
+		if err := c.Update(dir, "a.txt", locked, "b.txt", "new", "0600"); err == nil {
+			t.Fatal("expected a rename error")
+		}
+		// The next refresh reads the new contents at the path in state, so the next apply only moves it.
+		if got := string(readFixture(t, filepath.Join(dir, "a.txt"))); got != "new" {
+			t.Errorf("contents at the current path = %q, want %q", got, "new")
+		}
+		if _, err := os.Stat(filepath.Join(locked, "b.txt")); !os.IsNotExist(err) {
+			t.Errorf("new path should not exist after a failed rename, stat err = %v", err)
+		}
+	})
+}
+
 func TestOsFileClientWriteFile(t *testing.T) {
 	t.Run("returns a refused chmod", func(t *testing.T) {
 		// /dev/null is writable by everyone but owned by root, so chmod on it fails for other users.

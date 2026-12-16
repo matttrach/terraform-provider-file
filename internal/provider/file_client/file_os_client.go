@@ -83,12 +83,31 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 		// Recreate the file if it was removed outside of Terraform.
 		return writeFile(currentPath, os.O_CREATE, data, mode)
 	}
+	// Check the destination before changing anything, so a move into a missing directory (or a
+	// path that isn't a directory) fails with the file untouched.
+	if err = checkDirectory(filepath.Dir(newPath)); err != nil {
+		return err
+	}
 	// Rewrite the file before moving it: if the rewrite fails, the file is still at the path in
 	// state, so the next plan finds it and corrects it, rather than losing track of a moved file.
+	// If the rename itself fails, the file is rewritten but still at the path in state: the next
+	// refresh reads its new contents and mode, and the next apply only has to move it.
 	if err = writeFile(currentPath, 0, data, mode); err != nil {
 		return err
 	}
 	return os.Rename(currentPath, newPath)
+}
+
+// checkDirectory returns an error unless path is an existing directory.
+func checkDirectory(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("checking the destination directory: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("checking the destination directory: %s is not a directory", path)
+	}
+	return nil
 }
 
 // writeFile writes data to the file at path with exactly the given permissions.
