@@ -178,7 +178,7 @@ write_verification_summary() {
   fi
   echo "==> Writing the verification summary to verification-summary.md..."
   if ! node tools/verify-summary/cli.js ${args[@]+"${args[@]}"} >verification-summary.md; then
-    echo "Warning: the verification summary could not be produced." >&2
+    echo "Warning: the verification summary is incomplete or could not be produced (see the messages above)." >&2
   fi
 }
 

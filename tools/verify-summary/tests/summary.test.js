@@ -87,23 +87,54 @@ describe('productmapSection', () => {
 
   test('reports a map that cannot be evaluated', () => {
     const root = tempDir();
-    assert.match(productmapSection(root, 'product-map/map.json').join('\n'), /Could not evaluate the product map: /);
+    const problems = [];
+    assert.match(
+      productmapSection(root, 'product-map/map.json', problems).join('\n'),
+      /Could not evaluate the product map: /,
+    );
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /^Could not evaluate the product map: /);
   });
 });
 
 describe('copilotSection', () => {
   test('renders the audit status', () => {
     const root = tempDir(repoFiles());
-    assert.match(copilotSection(path.join(root, 'audit/copilot-stats.json')).join('\n'), /Not enough data/);
+    const problems = [];
+    assert.match(copilotSection(path.join(root, 'audit/copilot-stats.json'), problems).join('\n'), /Not enough data/);
+    assert.deepEqual(problems, []);
   });
 
   test('reports unreadable statistics', () => {
     const root = tempDir();
+    const problems = [];
     assert.match(
-      copilotSection(path.join(root, 'nope.json')).join('\n'),
+      copilotSection(path.join(root, 'nope.json'), problems).join('\n'),
       /Could not read the Copilot audit statistics/,
     );
+    assert.equal(problems.length, 1);
   });
+
+  test('works without a problems list', () => {
+    const root = tempDir();
+    assert.match(copilotSection(path.join(root, 'nope.json')).join('\n'), /Could not read/);
+    assert.match(productmapSection(root, 'product-map/map.json').join('\n'), /Could not evaluate/);
+  });
+});
+
+test('renderSummary collects every unreadable input', () => {
+  const root = tempDir();
+  const problems = [];
+  renderSummary({
+    root,
+    report: null,
+    baseline: null,
+    baseBaseline: null,
+    mapRel: 'product-map/map.json',
+    statsRel: 'audit/copilot-stats.json',
+    problems,
+  });
+  assert.equal(problems.length, 2);
 });
 
 test('renderSummary joins every section', () => {

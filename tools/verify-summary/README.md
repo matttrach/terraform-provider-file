@@ -21,7 +21,10 @@ node tools/verify-summary/cli.js --help
 
 The summary reports and never gates: the checks themselves (`make rulecheck`, `make
 productmap-check`, `make copilot-audit-check`) decide pass or fail. The tool exits 0, or 2 on a
-usage error or an unreadable input.
+usage error or an unreadable input. When the product map or the Copilot statistics cannot be read,
+the summary is still printed, with the reason in that section, and the tool exits 2 so the
+incomplete summary does not look like a success. A missing rulecheck report or base baseline is
+not an error: the summary says the checks were not run or that there is no delta.
 
 ## In CI
 

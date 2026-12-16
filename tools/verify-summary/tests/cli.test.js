@@ -66,6 +66,28 @@ test('fails clearly on an invalid base baseline', async () => {
   assert.match(out.stderr, /the baseline rulecheck\.baseline\.json on origin\/main is not valid JSON/);
 });
 
+test('prints an incomplete summary and exits 2 when the statistics are malformed', async () => {
+  const files = repoFiles();
+  files['audit/copilot-stats.json'] = 'not json';
+  const root = tempDir(files);
+  fs.writeFileSync(path.join(root, 'summary.md'), '');
+  const { out, io: streams } = io(root);
+  assert.equal(await main(['--out', 'summary.md'], streams), 2);
+  assert.match(out.stdout, /## Product map/);
+  assert.match(out.stdout, /Could not read the Copilot audit statistics/);
+  assert.equal(fs.readFileSync(path.join(root, 'summary.md'), 'utf8'), out.stdout);
+  assert.match(out.stderr, /^verify-summary: incomplete summary: Could not read the Copilot audit statistics/);
+});
+
+test('exits 2 when the product map is missing', async () => {
+  const files = repoFiles();
+  delete files['product-map/map.json'];
+  const root = tempDir(files);
+  const { out, io: streams } = io(root);
+  assert.equal(await main([], streams), 2);
+  assert.match(out.stderr, /incomplete summary: Could not evaluate the product map/);
+});
+
 test('readBaseBaseline returns null when git cannot show the file', async () => {
   const run = async () => ({ code: 128, stdout: '', stderr: 'fatal' });
   assert.equal(await readBaseBaseline('/x', 'origin/main', 'b.json', run), null);

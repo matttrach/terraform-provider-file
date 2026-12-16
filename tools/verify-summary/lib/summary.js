@@ -91,9 +91,10 @@ export function baselineSection(current, base, baseRef) {
  * Renders product map coverage, listing every known defect so it stays visible.
  * @param {string} root
  * @param {string} mapRel
+ * @param {string[]} [problems] - Receives a message when the map cannot be evaluated
  * @returns {string[]}
  */
-export function productmapSection(root, mapRel) {
+export function productmapSection(root, mapRel, problems = []) {
   const out = ['## Product map', ''];
   let coverage;
   let findings;
@@ -103,7 +104,9 @@ export function productmapSection(root, mapRel) {
     const annotations = scanAnnotations(root, listTestFiles(root, ctx.map.tests));
     ({ coverage, findings } = evaluate({ map: ctx.map, surface, annotations }));
   } catch (err) {
-    return [...out, `Could not evaluate the product map: ${err.message}`];
+    const message = `Could not evaluate the product map: ${err.message}`;
+    problems.push(message);
+    return [...out, message];
   }
   const c = countStatuses(coverage);
   out.push(
@@ -128,15 +131,18 @@ export function productmapSection(root, mapRel) {
 /**
  * Renders the Copilot audit status.
  * @param {string} statsPath
+ * @param {string[]} [problems] - Receives a message when the statistics cannot be read
  * @returns {string[]}
  */
-export function copilotSection(statsPath) {
+export function copilotSection(statsPath, problems = []) {
   const out = ['## Copilot audit', ''];
   try {
     const stats = loadStats(statsPath, { allowMissing: false });
     return [...out, statusLine(evaluateSpike(stats), stats.policy)];
   } catch (err) {
-    return [...out, `Could not read the Copilot audit statistics: ${err.message}`];
+    const message = `Could not read the Copilot audit statistics: ${err.message}`;
+    problems.push(message);
+    return [...out, message];
   }
 }
 
@@ -150,7 +156,9 @@ export function readJsonIfPresent(file) {
 }
 
 /**
- * Builds the whole summary.
+ * Builds the whole summary. A section whose input cannot be read is still rendered, with the
+ * reason, and the reason is also added to `problems` so the caller can report an incomplete
+ * summary.
  * @param {object} input
  * @param {string} input.root
  * @param {any} input.report - Parsed rulecheck report or null
@@ -159,9 +167,10 @@ export function readJsonIfPresent(file) {
  * @param {string} [input.baseRef]
  * @param {string} input.mapRel
  * @param {string} input.statsRel
+ * @param {string[]} [input.problems] - Receives one message per unreadable input
  * @returns {string}
  */
-export function renderSummary({ root, report, baseline, baseBaseline, baseRef, mapRel, statsRel }) {
+export function renderSummary({ root, report, baseline, baseBaseline, baseRef, mapRel, statsRel, problems = [] }) {
   const sections = [
     [
       '# Verification summary',
@@ -170,8 +179,8 @@ export function renderSummary({ root, report, baseline, baseBaseline, baseRef, m
     ],
     rulecheckSection(report),
     baselineSection(baseline, baseBaseline, baseRef),
-    productmapSection(root, mapRel),
-    copilotSection(path.resolve(root, statsRel)),
+    productmapSection(root, mapRel, problems),
+    copilotSection(path.resolve(root, statsRel), problems),
   ];
   return `${sections.map((s) => s.join('\n')).join('\n\n')}\n`;
 }

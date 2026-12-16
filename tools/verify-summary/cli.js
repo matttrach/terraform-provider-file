@@ -11,7 +11,8 @@ export const USAGE = `Usage: node tools/verify-summary/cli.js [options]
 Prints a Markdown summary of the deterministic verification results for human reviewers: the
 rulecheck report, the growth of the rule baseline against a base ref, product map coverage with
 every known defect, and the Copilot audit status. It reports; it does not gate (the checks
-themselves do). Exits 0, or 2 on a usage or input error.
+themselves do). Exits 0, or 2 on a usage or input error. When the product map or the Copilot
+statistics cannot be read, the summary is still printed with the reason and the exit code is 2.
 
 Options:
   --root <dir>       Repository root (default: current directory)
@@ -57,6 +58,7 @@ export async function main(argv, io, deps = {}) {
 
   const root = path.resolve(io.cwd, values.root ?? '.');
   const baselineRel = values.baseline ?? 'rulecheck.baseline.json';
+  const problems = [];
   let summary;
   try {
     const baseBaseline = values.base ? await readBaseBaseline(root, values.base, baselineRel, deps.run) : null;
@@ -68,6 +70,7 @@ export async function main(argv, io, deps = {}) {
       baseRef: values.base,
       mapRel: values.map ?? 'product-map/map.json',
       statsRel: values.stats ?? 'audit/copilot-stats.json',
+      problems,
     });
   } catch (err) {
     io.stderr.write(`verify-summary: ${err.message}\n`);
@@ -77,7 +80,12 @@ export async function main(argv, io, deps = {}) {
   if (values.out) {
     fs.appendFileSync(path.resolve(io.cwd, values.out), summary);
   }
-  return 0;
+  // The summary is still printed, so the readable sections reach the reviewer, but an
+  // unreadable input makes it incomplete and must not look like success.
+  for (const problem of problems) {
+    io.stderr.write(`verify-summary: incomplete summary: ${problem}\n`);
+  }
+  return problems.length > 0 ? 2 : 0;
 }
 
 /**
