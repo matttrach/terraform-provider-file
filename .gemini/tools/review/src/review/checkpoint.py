@@ -9,7 +9,8 @@ A checkpoint records:
 - the bytes of untracked files, which git cannot restore.
 
 Restoring rewrites only the files whose hash changed, puts their permissions and symlinks back
-and deletes files created since. It never writes through a symlink. A tracked file that was
+and deletes files created since. It never writes through a symlink, and refuses to write or
+delete a file whose parent directory was replaced by one. A tracked file that was
 already deleted when the checkpoint was taken has no hash, so it is absent from the checkpoint's
 state: restore deletes it again if it reappears.
 """
@@ -75,6 +76,19 @@ def _hash(path: Path) -> str | None:
         return f"{mode:o}:{hashlib.sha256(path.read_bytes()).hexdigest()}"
     except OSError:
         return None
+
+
+def _linked_ancestor(repo: Path, rel: str) -> Path | None:
+    """The first directory between the repository root and `rel` that is a symlink, if any.
+
+    Writing or deleting `rel` would then reach through the link, possibly outside the tree.
+    """
+    current = repo
+    for part in Path(rel).parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            return current
+    return None
 
 
 def _recorded_mode(digest: str) -> int:
@@ -146,34 +160,43 @@ class Checkpoint:
             raise CheckpointError("HEAD moved since the checkpoint; refusing to rewrite history")
         changed = self.changed()
         for rel in changed:
-            path = self.repo / rel
-            if rel not in self.hashes:
-                if path.is_symlink() or path.is_file():
-                    path.unlink()
-                continue
-            if path.exists() and not path.is_symlink() and not path.is_file():
-                raise CheckpointError(f"cannot restore {rel}: it is no longer a regular file")
-            recorded = self.hashes[rel]
-            if path.is_symlink():
-                path.unlink()  # never write through a link an agent made
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if recorded.startswith("link:"):
-                path.unlink(missing_ok=True)
-                path.symlink_to(recorded.removeprefix("link:"))
-                continue
-            if rel in self.tracked:
-                content = _git_bytes(self.repo, "show", f"{self.tree_ref}:{rel}")
-            elif rel in self.untracked:
-                content = self.untracked[rel]
-            else:
-                raise CheckpointError(f"cannot restore large untracked file {rel}")
-            if path.exists() and not os.access(path, os.W_OK):
-                path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
-            path.write_bytes(content)
-            path.chmod(_recorded_mode(recorded))
+            self._restore_file(rel)
         _git(self.repo, "read-tree", self.index_tree)
         _refresh_index(self.repo)
         left = self.changed()
         if left:
             raise CheckpointError(f"restore left changes behind: {', '.join(left)}")
         return changed
+
+    def _restore_file(self, rel: str) -> None:
+        """Puts one changed file back: rewrites, relinks or deletes it."""
+        path = self.repo / rel
+        linked = _linked_ancestor(self.repo, rel)
+        if linked is not None:
+            raise CheckpointError(
+                f"cannot restore {rel}: {linked.relative_to(self.repo)} is a symlink"
+            )
+        if rel not in self.hashes:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            return
+        if path.exists() and not path.is_symlink() and not path.is_file():
+            raise CheckpointError(f"cannot restore {rel}: it is no longer a regular file")
+        recorded = self.hashes[rel]
+        if path.is_symlink():
+            path.unlink()  # never write through a link an agent made
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if recorded.startswith("link:"):
+            path.unlink(missing_ok=True)
+            path.symlink_to(recorded.removeprefix("link:"))
+            return
+        if rel in self.tracked:
+            content = _git_bytes(self.repo, "show", f"{self.tree_ref}:{rel}")
+        elif rel in self.untracked:
+            content = self.untracked[rel]
+        else:
+            raise CheckpointError(f"cannot restore large untracked file {rel}")
+        if path.exists() and not os.access(path, os.W_OK):
+            path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+        path.write_bytes(content)
+        path.chmod(_recorded_mode(recorded))

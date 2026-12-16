@@ -177,6 +177,35 @@ def test_restore_never_writes_through_a_symlink(git_repo: Path) -> None:
     assert outside.read_text() == "keep me\n"
 
 
+@pytest.mark.parametrize("deleted_at_checkpoint", [False, True])
+def test_restore_never_writes_or_deletes_through_a_linked_directory(
+    git_repo: Path, deleted_at_checkpoint: bool
+) -> None:
+    """A parent directory swapped for an ignored symlink must not lead restore outside the tree."""
+    (git_repo / "src").mkdir()
+    (git_repo / "src" / "a.go").write_text("package a\n")
+    commit_all(git_repo, "add src")
+    if deleted_at_checkpoint:
+        (git_repo / "src" / "a.go").unlink()
+        (git_repo / "src").rmdir()
+    (git_repo / ".gitignore").write_text("/src\n")
+    point = Checkpoint.take(git_repo)
+    assert ("src/a.go" in point.hashes) is not deleted_at_checkpoint
+
+    outside = git_repo.parent / "outside"
+    outside.mkdir()
+    (outside / "a.go").write_text("keep me\n")
+    if not deleted_at_checkpoint:
+        (git_repo / "src" / "a.go").unlink()
+        (git_repo / "src").rmdir()
+    (git_repo / "src").symlink_to(outside)
+    assert point.changed() == ["src/a.go"]
+
+    with pytest.raises(CheckpointError, match=r"cannot restore src/a\.go: src is a symlink"):
+        point.restore()
+    assert (outside / "a.go").read_text() == "keep me\n"
+
+
 def test_symlinks_are_put_back(git_repo: Path) -> None:
     (git_repo / "retarget").symlink_to("README.md")
     (git_repo / "replaced").symlink_to("README.md")
