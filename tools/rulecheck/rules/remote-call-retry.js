@@ -238,7 +238,30 @@ function calleeName(callee) {
 }
 
 /**
+ * Function methods that call, or bind, the function they are read from: `fetch.call(globalThis, url)`
+ * runs `fetch(url)`, and `fetch.bind(globalThis)` makes a callable copy of it.
+ */
+const CALL_FORWARDERS = ['call', 'apply', 'bind'];
+
+/**
+ * Returns the arguments a `.call`, `.apply` or `.bind` call passes on to the function, after the
+ * `this` argument. For `.apply` they are only known when the list is an array literal.
+ * @param {import('acorn').Node} call
+ * @param {string} method
+ * @returns {import('acorn').Node[]}
+ */
+function forwardedArguments(call, method) {
+  if (method !== 'apply') {
+    return call.arguments.slice(1);
+  }
+  const list = call.arguments[1];
+  return list?.type === 'ArrayExpression' ? list.elements : [];
+}
+
+/**
  * Classifies a call expression as a remote call. Returns a stable label, or null if not remote.
+ * A remote function called through `.call` or `.apply` is classified as a direct call. A `.bind` copy
+ * is reported where it is made, since the copy can be called anywhere.
  * @param {import('acorn').Node} call
  * @param {typeof DEFAULT_OPTIONS.js} options
  * @returns {string|null}
@@ -248,6 +271,13 @@ export function classifyCall(call, options) {
   const name = calleeName(callee);
   if (name === null) {
     return null;
+  }
+  if (callee.type === 'MemberExpression' && CALL_FORWARDERS.includes(name)) {
+    const forwarded = { type: 'CallExpression', callee: callee.object, arguments: forwardedArguments(call, name) };
+    const label = classifyCall(forwarded, options);
+    if (label !== null) {
+      return label;
+    }
   }
   if (options.fetchFunctions.includes(name)) {
     if (callee.type === 'Identifier' || GLOBAL_OBJECTS.includes(dottedName(callee.object))) {

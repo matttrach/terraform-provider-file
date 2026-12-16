@@ -17,6 +17,13 @@ export async function download(url) {
   return res.text();
 }
 
+// Calling a remote function through .call, .apply or .bind is still a remote call.
+export async function forwarded(octokit, url) {
+  await fetch.call(globalThis, url); // want: remote-call-retry
+  await octokit.graphql.apply(octokit, ['query { viewer { login } }']); // want: remote-call-retry
+  return fetch.bind(globalThis); // want: remote-call-retry
+}
+
 // A callback that is not passed directly to withRetry is not protected.
 export async function indirect(url) {
   const attempt = () => fetch(url); // want: remote-call-retry

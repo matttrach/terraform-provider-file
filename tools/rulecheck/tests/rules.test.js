@@ -154,6 +154,18 @@ describe('remote-call-retry classification', () => {
     ['exec("ls -la")', null],
     ['(() => 1)()', null],
     ['a[b]()', null],
+    ['fetch.call(globalThis, u)', 'fetch'],
+    ['fetch.apply(null, [u])', 'fetch'],
+    ['fetch.bind(globalThis)', 'fetch'],
+    ['fetch.call.call(fetch, null, u)', 'fetch'],
+    ['octokit.graphql.call(octokit, q)', 'octokit.graphql'],
+    ['octokit.rest.pulls.get.apply(null, args)', 'octokit.rest.pulls.get'],
+    ['execFileSync.call(null, "git", ["push"])', 'execFileSync: git push'],
+    ['execFileSync.apply(null, ["git", ["push"]])', 'execFileSync: git push'],
+    ['execFileSync.apply(null, args)', null],
+    ['execFileSync.call(null, "git", ["status"])', null],
+    ['api.fetch.call(api, u)', null],
+    ['handler.call(this, u)', null],
   ];
   for (const [code, expected] of cases) {
     test(code, () => {
