@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GITHUB_DIR, REPO_ROOT, run } from './helpers.js';
-import { parseCiConfig, splitList } from '../../contract.mjs';
+import { parseCiConfig } from '../../contract.mjs';
 
 /** Values too generic to identify a repository. */
 const GENERIC = new Set(['', 'true', 'false', '1', 'us-east-1', 'us-west-2', 'github', 'example-org', 'example-repo']);
@@ -38,9 +38,6 @@ function hostValues() {
   const config = run('make', ['--no-print-directory', '-s', 'ci-config'], { cwd: REPO_ROOT });
   if (config.status === 0) {
     const { values: cfg } = parseCiConfig(config.stdout);
-    for (const login of splitList(cfg.CI_RELEASE_MAINTAINERS || '')) {
-      values.push({ value: login, source: 'CI_RELEASE_MAINTAINERS' });
-    }
     const arn = cfg.CI_AWS_ROLE_ARN || '';
     if (arn) {
       values.push({ value: arn, source: 'CI_AWS_ROLE_ARN' });

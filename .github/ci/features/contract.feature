@@ -69,7 +69,7 @@ Feature: Interface contract and repository configuration
     Examples:
       | line                                   | key                          |
       | CI_CONTRACT_VERSION=2                  | CI_CONTRACT_VERSION          |
-      | CI_RELEASE_MAINTAINERS=not_a_login!    | CI_RELEASE_MAINTAINERS       |
+      | CI_RELEASE_MAINTAINERS=octocat         | CI_RELEASE_MAINTAINERS       |
       | CI_AWS_ROLE_ARN=arn:aws:iam::1:role/x  | CI_AWS_ROLE_ARN              |
       | CI_AWS_ROLE_DURATION_SECONDS=60        | CI_AWS_ROLE_DURATION_SECONDS |
       | CI_FORWARD_SECRETS=GITHUB_TOKEN        | CI_FORWARD_SECRETS           |

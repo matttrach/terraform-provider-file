@@ -14,6 +14,14 @@
       "accepted": 50,
       "rejected": 14,
       "duplicate": 5
+    },
+    {
+      "pr": 476,
+      "recorded": "2026-12-17",
+      "findings": 0,
+      "accepted": 0,
+      "rejected": 0,
+      "duplicate": 0
     }
   ],
   "remediations": []

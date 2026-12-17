@@ -43,7 +43,6 @@ List values are separated by commas and/or spaces.
 | ------------------------------ | ------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
 | `CI_CONTRACT_VERSION`          | yes                |         | Contract version the repository implements. Must be `1`.                                                                                                                                                                                                                                                             | `contract_version`          |
 | `CI_PRODUCT_PATHS`             | no                 | empty   | Repository-relative paths (directories or files, no `.` or `..` segments) that make up the shipped product. A path matches whole segments only, so `src` covers `src/a.go` but not `src-old/a.go`. Commits that touch none of them must not use `feat`, `fix`, `refactor` or `!`. Empty means every path is product. | `product_paths`             |
-| `CI_RELEASE_MAINTAINERS`       | no                 | empty   | GitHub logins allowed to run the manual release workflows, matched exactly (an app account keeps its `[bot]` suffix). Empty means nobody can. The workflows read it from the default branch.                                                                                                                         | `release_maintainers`       |
 | `CI_AWS_ROLE_ARN`              | no                 | empty   | IAM role assumed through OIDC before `make test-large` and `make test-large-cleanup`. Empty skips AWS setup.                                                                                                                                                                                                         | `aws_role_arn`              |
 | `CI_AWS_REGION`                | when a role is set | empty   | AWS region for the role session.                                                                                                                                                                                                                                                                                     | `aws_region`                |
 | `CI_AWS_ROLE_DURATION_SECONDS` | no                 | `3600`  | Role session length, 900 to 43200.                                                                                                                                                                                                                                                                                   | `aws_role_duration_seconds` |
@@ -55,8 +54,12 @@ Example:
     	@printf '%s\n' \
     		'CI_CONTRACT_VERSION=1' \
     		'CI_PRODUCT_PATHS=src/ lib/' \
-    		'CI_RELEASE_MAINTAINERS=octocat' \
     		'CI_FORWARD_SECRETS=API_TOKEN'
+
+Only repository admins can run the manual release workflows (`manual-release.yml` and
+`manual-rc-release.yml`): the release job asks the GitHub API for the role of the person who
+started the run, and of the person who re-ran it, and fails for anyone below admin. Grant or
+remove that access in the repository settings; there is no configuration key for it.
 
 ### Reserved secret names
 

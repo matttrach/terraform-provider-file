@@ -35,9 +35,6 @@ export const REQUIRED_TARGETS = Object.freeze([
 ]);
 
 const LIST_SEPARATOR = /[\s,]+/;
-// A GitHub login, optionally with the `[bot]` suffix of an app account (github-actions[bot]),
-// matched exactly by check-maintainer.js.
-const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?$/;
 const SECRET_NAME = /^[A-Z_][A-Z0-9_]*$/;
 // Forwarded secrets are exported to every later step of the job, so a name the runner, a shell,
 // a language runtime or a tool reads as configuration could change what those steps execute.
@@ -150,15 +147,6 @@ export const CONFIG_KEYS = Object.freeze({
       return bad.length
         ? `paths must be relative to the repository root with no '.' or '..' segments (e.g. internal/): ${bad.join(', ')}`
         : null;
-    },
-  },
-  CI_RELEASE_MAINTAINERS: {
-    output: 'release_maintainers',
-    required: false,
-    default: '',
-    validate: (v) => {
-      const bad = splitList(v).filter((login) => !GITHUB_LOGIN.test(login));
-      return bad.length ? `invalid GitHub login(s): ${bad.join(', ')}` : null;
     },
   },
   CI_AWS_ROLE_ARN: {

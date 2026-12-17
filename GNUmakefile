@@ -26,7 +26,6 @@ ci-config:
 	@printf '%s\n' \
 		'CI_CONTRACT_VERSION=1' \
 		'CI_PRODUCT_PATHS=internal/' \
-		'CI_RELEASE_MAINTAINERS=matttrach' \
 		'CI_AWS_ROLE_ARN=arn:aws:iam::270074865685:role/terraform-module-ci-test' \
 		'CI_AWS_REGION=us-west-2' \
 		'CI_AWS_ROLE_DURATION_SECONDS=28800' \

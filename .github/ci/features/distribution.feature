@@ -89,7 +89,7 @@ Feature: Distribution: install and upgrade
 
   @medium
   Scenario: Product files contain no host repository values
-    Given the host repository name, maintainers and AWS role from "make ci-config"
+    Given the host repository name and AWS role from "make ci-config"
     When I scan every file in manifest.txt
     Then none of those values appear
 

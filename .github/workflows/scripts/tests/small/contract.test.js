@@ -142,7 +142,6 @@ test('validateCiConfig', async (t) => {
     const { errors } = validateCiConfig({
       CI_CONTRACT_VERSION: '1',
       CI_PRODUCT_PATHS: 'src/, cmd/',
-      CI_RELEASE_MAINTAINERS: 'octocat, hubot, github-actions[bot]',
       CI_AWS_ROLE_ARN: 'arn:aws:iam::123456789012:role/ci-role',
       CI_AWS_REGION: 'eu-central-1',
       CI_AWS_ROLE_DURATION_SECONDS: '28800',
@@ -158,11 +157,8 @@ test('validateCiConfig', async (t) => {
     [{ CI_CONTRACT_VERSION: '1', CI_PRODUCT_PATHS: '../etc' }, /relative to the repository root/],
     [{ CI_CONTRACT_VERSION: '1', CI_PRODUCT_PATHS: './internal/' }, /no '\.' or '\.\.' segments/],
     [{ CI_CONTRACT_VERSION: '1', CI_PRODUCT_PATHS: 'src/ internal/./x/' }, /internal\/\.\/x\//],
-    [{ CI_CONTRACT_VERSION: '1', CI_RELEASE_MAINTAINERS: 'bad login!' }, /invalid GitHub login/],
-    [
-      { CI_CONTRACT_VERSION: '1', CI_RELEASE_MAINTAINERS: 'foo[app] [bot] foo[bot]x' },
-      /foo\[app\], \[bot\], foo\[bot\]x/,
-    ],
+    // Manual releases are gated on the repository admin role, so the old maintainer list is gone.
+    [{ CI_CONTRACT_VERSION: '1', CI_RELEASE_MAINTAINERS: 'octocat' }, /CI_RELEASE_MAINTAINERS: unknown key/],
     [
       { CI_CONTRACT_VERSION: '1', CI_AWS_ROLE_ARN: 'arn:aws:iam::1:role/x', CI_AWS_REGION: 'us-west-2' },
       /not an IAM role ARN/,
