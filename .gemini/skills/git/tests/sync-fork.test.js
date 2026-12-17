@@ -824,15 +824,20 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
     assert.strictEqual(runGit(setup.fork, 'rev-parse', 'refs/tags/v1'), forkTag);
   });
 
-  await t.test('refuses to push tags when a push URL is not the fork', async () => {
+  await t.test('refuses to push tags when a push URL is not the fork, before the branch changes', async () => {
     const setup = await makeForkSetup();
     runGit(setup.seed, 'tag', 'v1');
     runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    await advanceUpstream(setup);
+    const forkHead = runGit(setup.root, '--git-dir', setup.fork, 'rev-parse', 'main');
+    const calls = [];
     runGit(setup.clone, 'config', 'remote.origin.pushurl', 'git@github.com:acme/repo.git');
     await assert.rejects(
-      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup, { calls }), retry: noSleep }),
       /origin pushes to git@github\.com:acme\/repo\.git, not me\/repo\. Tags are only pushed to the fork/,
     );
+    assert.strictEqual(runGit(setup.root, '--git-dir', setup.fork, 'rev-parse', 'main'), forkHead);
+    assert.deepStrictEqual(calls, [['repos/me/repo']]);
     runGit(setup.clone, 'config', 'remote.origin.pushurl', 'git@github.com:me/repo.git');
     runGit(setup.clone, 'config', '--add', 'remote.origin.pushurl', 'https://me:s3cret@example.com/x.git');
     await assert.rejects(syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }), (err) => {
@@ -856,16 +861,32 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
     assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
   });
 
-  await t.test("refuses to copy tags when insteadOf rewrites the parent's URL to another repository", async () => {
+  await t.test("refuses to copy tags when insteadOf rewrites the parent's URL, before the branch changes", async () => {
     const setup = await makeForkSetup();
     runGit(setup.seed, 'tag', 'v1');
     runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    await advanceUpstream(setup);
+    const forkHead = runGit(setup.root, '--git-dir', setup.fork, 'rev-parse', 'main');
+    const calls = [];
     runGit(setup.clone, 'config', 'url.git@github.com:other/.insteadOf', 'git@github.com:acme/');
     await assert.rejects(
-      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup, { calls }), retry: noSleep }),
       /^Error: git@github\.com:acme\/repo\.git is rewritten to git@github\.com:other\/repo\.git, not acme\/repo\./,
     );
+    assert.strictEqual(runGit(setup.root, '--git-dir', setup.fork, 'rev-parse', 'main'), forkHead);
+    assert.deepStrictEqual(calls, [['repos/me/repo']]);
     assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
+  });
+
+  await t.test("leaves another run's temporary refs alone", async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    const other = 'refs/sync-fork/other-run/tags/v0';
+    runGit(setup.clone, 'update-ref', other, 'HEAD');
+    const result = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.deepStrictEqual(result.tags, { pushed: ['v1'], conflicts: [] });
+    assert.strictEqual(tempRefs(setup.clone), other);
   });
 
   await t.test('pushes tags through a push URL that is the fork', async () => {

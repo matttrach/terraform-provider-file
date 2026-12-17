@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
@@ -92,10 +93,12 @@ export async function ghApi(args, { exec = sys.execFileAsync, retry = {} } = {})
  * @param {string} [params.branch] Branch to sync (default: the parent's default branch).
  * @param {Function} [params.exec]
  * @param {object} [params.retry]
+ * @param {(repos: {fork: object, upstream: object}) => Promise<void>} [params.beforeUpdate] Runs once
+ *   the parent is known, before anything changes; it throws to stop the sync.
  * @returns {Promise<object>} `status` is 'not-fork', 'missing-branch' (the fork or the parent lacks the
  *   branch), 'up-to-date' or 'synced'
  */
-export async function syncForkRemote({ origin, branch, exec, retry } = {}) {
+export async function syncForkRemote({ origin, branch, exec, retry, beforeUpdate } = {}) {
   const api = (args) => ghApi(args, { exec, retry });
   const info = await api([`repos/${origin.owner}/${origin.repo}`]);
   if (!info?.fork || !info.parent) {
@@ -105,6 +108,7 @@ export async function syncForkRemote({ origin, branch, exec, retry } = {}) {
   const upstream = { owner: info.parent.owner.login, repo: info.parent.name };
   const target = branch ?? info.parent.default_branch;
   assertPlainBranchName(target);
+  await beforeUpdate?.({ fork, upstream });
   const base = { status: '', fork, upstream, branch: target };
   const forkName = `${fork.owner}/${fork.repo}`;
   const upstreamName = `${upstream.owner}/${upstream.repo}`;
@@ -331,18 +335,39 @@ async function assertPushesToOrigin(git, origin) {
   );
 }
 
-/** Private namespace the parent's tags are fetched into, so local tags are never touched. */
-const TEMP_TAGS = 'refs/sync-fork/tags/';
+/**
+ * A private namespace, unique to this run, that the parent's tags are fetched into: local tags are
+ * never touched, and another run in the same repository never deletes this run's refs.
+ * @returns {string}
+ */
+function tempTagsNamespace() {
+  return `refs/sync-fork/${process.pid}-${randomBytes(4).toString('hex')}/`;
+}
 
 /**
- * Deletes every ref under refs/sync-fork/ (the temporary copies of the parent's tags).
+ * Deletes every ref under a temporary namespace.
  * @param {import('simple-git').SimpleGit} git
+ * @param {string} namespace
  */
-async function removeTempRefs(git) {
-  const refs = `${await git.raw(['for-each-ref', '--format=%(refname)', 'refs/sync-fork/'])}`.split('\n');
+async function removeTempRefs(git, namespace) {
+  const refs = `${await git.raw(['for-each-ref', '--format=%(refname)', namespace])}`.split('\n');
   for (const ref of refs.filter(Boolean)) {
     await git.raw(['update-ref', '-d', ref]);
   }
+}
+
+/**
+ * Throws unless tags would be read from the parent and pushed only to the fork, after insteadOf
+ * rewriting. Runs only local git commands, so syncFork calls it before it changes anything.
+ * @returns {Promise<string>} the parent's URL, in the style of origin's
+ */
+export async function assertTagUrls({ git, origin, upstream, timeoutMs = FETCH_TIMEOUT_MS, retry }) {
+  await assertPushesToOrigin(git, origin);
+  const upstreamUrl = siblingUrl(origin, upstream.owner, upstream.repo);
+  // git applies url.<base>.insteadOf to this URL too; --get-url prints the result without contacting it
+  const effective = `${await runRemoteGit(git, ['ls-remote', '--get-url', upstreamUrl], { timeoutMs, retry })}`.trim();
+  assertUrlsAre([effective], upstream, `${redact(upstreamUrl)} is rewritten to`, 'Check url.*.insteadOf.');
+  return upstreamUrl;
 }
 
 /**
@@ -351,27 +376,25 @@ async function removeTempRefs(git) {
  * @returns {Promise<{pushed: Array<string>, conflicts: Array<string>}>}
  */
 export async function syncTags({ git, origin, upstream, timeoutMs = FETCH_TIMEOUT_MS, retry }) {
-  await assertPushesToOrigin(git, origin);
-  const upstreamUrl = siblingUrl(origin, upstream.owner, upstream.repo);
+  const upstreamUrl = await assertTagUrls({ git, origin, upstream, timeoutMs, retry });
   const opts = { timeoutMs, retry };
-  // git applies url.<base>.insteadOf to this URL too; --get-url prints the result without contacting it
-  const effective = `${await runRemoteGit(git, ['ls-remote', '--get-url', upstreamUrl], opts)}`.trim();
-  assertUrlsAre([effective], upstream, `${redact(upstreamUrl)} is rewritten to`, 'Check url.*.insteadOf.');
   // Without --refs: annotated tags also list their peeled commit, which is what gets compared
   const theirs = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', upstreamUrl], opts));
   const ours = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', 'origin'], opts));
   const missing = [...theirs.keys()].filter((t) => !ours.has(t)).sort();
   const conflicts = [...theirs.keys()].filter((t) => ours.has(t) && ours.get(t) !== theirs.get(t)).sort();
   if (missing.length > 0) {
+    const namespace = tempTagsNamespace();
     try {
       // Forced into the private namespace: a local tag with the same name but another commit
       // cannot block the copy, and stays as it is
-      const fetchSpecs = missing.map((t) => `+refs/tags/${t}:${TEMP_TAGS}${t}`);
+      const fetchSpecs = missing.map((t) => `+refs/tags/${t}:${namespace}tags/${t}`);
       await runRemoteGit(git, ['fetch', '--no-tags', upstreamUrl, ...fetchSpecs], opts);
       // Not forced: the fork lacks these tags, so nothing on it is overwritten
-      await runRemoteGit(git, ['push', 'origin', ...missing.map((t) => `${TEMP_TAGS}${t}:refs/tags/${t}`)], opts);
+      const pushSpecs = missing.map((t) => `${namespace}tags/${t}:refs/tags/${t}`);
+      await runRemoteGit(git, ['push', 'origin', ...pushSpecs], opts);
     } finally {
-      await removeTempRefs(git);
+      await removeTempRefs(git, namespace);
     }
   }
   return { pushed: missing, conflicts };
@@ -455,7 +478,9 @@ export async function syncFork({
   }
   // The fetch below goes to whatever insteadOf rewrites origin's URL to; check before changing anything
   await assertFetchesFromOrigin(git, origin);
-  const remote = await syncForkRemote({ origin, branch, exec, retry });
+  // With --tags, the tag URLs are checked as soon as the parent is known, before the branch changes
+  const beforeUpdate = tags ? ({ upstream }) => assertTagUrls({ git, origin, upstream, timeoutMs, retry }) : undefined;
+  const remote = await syncForkRemote({ origin, branch, exec, retry, beforeUpdate });
   if (remote.status === 'not-fork') {
     return remote;
   }
