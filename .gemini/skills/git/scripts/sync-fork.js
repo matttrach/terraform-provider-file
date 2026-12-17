@@ -284,15 +284,14 @@ export function parseLsRemoteTags(output) {
 }
 
 /**
- * Throws unless every URL that `git push origin` uses (each `remote.origin.pushurl`, or else the
- * origin URL) is the origin repository on GitHub, so tags can only go to the fork.
+ * Throws unless every URL that `git push origin` really uses is the origin repository on GitHub, so
+ * tags can only go to the fork. `git remote get-url --push --all` lists each `remote.origin.pushurl`
+ * (or else the origin URL) after `url.<base>.insteadOf` and `pushInsteadOf` rewriting.
  * @param {import('simple-git').SimpleGit} git
- * @param {string} originUrl
  * @param {{owner: string, repo: string}} origin
  */
-async function assertPushesToOrigin(git, originUrl, origin) {
-  const configured = (await git.listConfig()).all['remote.origin.pushurl'];
-  const urls = configured === undefined ? [originUrl] : [].concat(configured);
+async function assertPushesToOrigin(git, origin) {
+  const urls = `${await git.raw(['remote', 'get-url', '--push', '--all', 'origin'])}`.split('\n').filter(Boolean);
   const name = `${origin.owner}/${origin.repo}`.toLowerCase();
   const wrong = urls.filter((url) => {
     const parsed = parseGitHubUrl(url);
@@ -301,7 +300,7 @@ async function assertPushesToOrigin(git, originUrl, origin) {
   if (wrong.length > 0) {
     throw new Error(
       `origin pushes to ${wrong.map(redact).join(', ')}, not to ${origin.owner}/${origin.repo}; ` +
-        `tags are only pushed to the fork. Check remote.origin.pushurl.`,
+        `tags are only pushed to the fork. Check remote.origin.pushurl and url.*.insteadOf/pushInsteadOf.`,
     );
   }
 }
@@ -311,8 +310,8 @@ async function assertPushesToOrigin(git, originUrl, origin) {
  * different commits are reported, never overwritten.
  * @returns {Promise<{pushed: Array<string>, conflicts: Array<string>}>}
  */
-export async function syncTags({ git, originUrl, origin, upstream, timeoutMs = FETCH_TIMEOUT_MS, retry }) {
-  await assertPushesToOrigin(git, originUrl, origin);
+export async function syncTags({ git, origin, upstream, timeoutMs = FETCH_TIMEOUT_MS, retry }) {
+  await assertPushesToOrigin(git, origin);
   const upstreamUrl = siblingUrl(origin, upstream.owner, upstream.repo);
   const opts = { timeoutMs, retry };
   // Without --refs: annotated tags also list their peeled commit, which is what gets compared
@@ -418,7 +417,7 @@ export async function syncFork({
   });
   const result = { ...remote, local: await fastForwardLocal(git, target) };
   if (tags) {
-    result.tags = await syncTags({ git, originUrl, origin, upstream: remote.upstream, timeoutMs, retry });
+    result.tags = await syncTags({ git, origin, upstream: remote.upstream, timeoutMs, retry });
   }
   if (rebase) {
     const current = (await git.raw(['branch', '--show-current'])).trim();

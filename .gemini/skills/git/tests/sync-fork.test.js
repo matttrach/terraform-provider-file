@@ -25,11 +25,15 @@ import {
 
 // GitHub is faked through the `exec` seam, so no test touches the network. The real-repository
 // tests fake it twice: in-process through `exec`, and for the CLI through a fake `gh` on PATH.
-// The clone's origin URL is a GitHub URL that `url.<dir>.insteadOf` rewrites to local bare
-// repositories.
+// The clone's origin URL is a GitHub SSH URL, and a stand-in for ssh (core.sshCommand) serves
+// git@github.com:<owner>/<repo>.git from local bare repositories, so URLs stay GitHub URLs
+// even after git's own insteadOf rewriting.
 
 process.env.GIT_CONFIG_GLOBAL = os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
+// These would override the clone's core.sshCommand
+delete process.env.GIT_SSH_COMMAND;
+delete process.env.GIT_SSH;
 
 const execFileAsync = promisify(execFile);
 const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/sync-fork.js');
@@ -76,7 +80,7 @@ async function commitFile(dir, file, content, message) {
 /**
  * acme/repo.git (the parent), me/repo.git (the fork, a bare clone of it), seed (a clone of the
  * parent used to add upstream commits) and clone (the developer's clone of the fork, whose origin
- * is git@github.com:me/repo.git rewritten to the local fork).
+ * is git@github.com:me/repo.git, served from the local fork by a stand-in for ssh).
  */
 async function makeForkSetup() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'git-sync-fork-')));
@@ -93,7 +97,12 @@ async function makeForkSetup() {
   const clone = path.join(root, 'clone');
   runGit(root, 'clone', '-q', fork, clone);
   configureRepo(clone);
-  runGit(clone, 'config', `url.${root}/.insteadOf`, 'git@github.com:');
+  // Git runs it as: <ssh> git@github.com "git-upload-pack 'me/repo.git'"; it serves <root>/me/repo.git
+  const ssh = path.join(root, 'fake-ssh.sh');
+  await fs.writeFile(ssh, '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\neval "exec git ${2#git-}"\n', { mode: 0o755 });
+  runGit(clone, 'config', 'core.sshCommand', ssh);
+  // simple: no -o or -p options before the host
+  runGit(clone, 'config', 'ssh.variant', 'simple');
   runGit(clone, 'remote', 'set-url', 'origin', 'git@github.com:me/repo.git');
   return { root, upstream, fork, seed, clone, git: simpleGit(clone) };
 }
@@ -723,6 +732,19 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
     assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
   });
 
+  await t.test('refuses to push tags when insteadOf rewriting sends pushes elsewhere', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    // The configured URL is the fork, but git would push to the parent
+    runGit(setup.clone, 'config', 'url.git@github.com:acme/.pushInsteadOf', 'git@github.com:me/');
+    await assert.rejects(
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      /origin pushes to git@github\.com:acme\/repo\.git, not to me\/repo/,
+    );
+    assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
+  });
+
   await t.test('pushes tags through a push URL that is the fork', async () => {
     const setup = await makeForkSetup();
     runGit(setup.seed, 'tag', 'v1');
@@ -734,13 +756,13 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
 
   await t.test('removes credentials from failed remote git commands', async () => {
     const setup = await makeForkSetup();
-    runGit(setup.clone, 'config', `url.${setup.root}/.insteadOf`, 'https://me:s3cret@github.com/');
+    // Only the parent is rewritten (to a missing local path), so origin still pushes to GitHub
+    runGit(setup.clone, 'config', `url.${setup.root}/nobody/.insteadOf`, 'https://me:s3cret@github.com/nobody/');
     const originUrl = 'https://me:s3cret@github.com/me/repo.git';
     runGit(setup.clone, 'remote', 'set-url', 'origin', originUrl);
     await assert.rejects(
       syncTags({
         git: setup.git,
-        originUrl,
         origin: parseGitHubUrl(originUrl),
         upstream: { owner: 'nobody', repo: 'missing' },
         retry: noSleep,
