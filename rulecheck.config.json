@@ -8,6 +8,7 @@
         "**/tests/**",
         "**/testdata/**",
         "eslint.config.mjs",
+        ".github/ci/eslint.config.mjs",
         ".gemini/tmp/**",
         ".gemini/features/**",
         ".gemini/cucumber.mjs"

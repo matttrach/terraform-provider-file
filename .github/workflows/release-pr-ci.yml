@@ -24,8 +24,19 @@ jobs:
           echo "Extracted version: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-  release-test:
+  # The contract decides the AWS role and which secrets reach the large tests, so it is
+  # read from the default branch, never from the pull request.
+  contract:
+    name: 'Contract'
     needs: get-version
+    uses: ./.github/workflows/contract.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ github.event.repository.default_branch }}
+
+  release-test:
+    needs: [get-version, contract]
     name: 'Release Tests'
     runs-on: ubuntu-latest
     container:
@@ -36,6 +47,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
     steps:
       - name: Checkout Repository
         id: checkout-repository
@@ -44,44 +58,55 @@ jobs:
           fetch-depth: 0
       - name: Setup Go
         id: setup-go
+        if: hashFiles('go.mod') != ''
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: 'go.mod'
           cache: true
-      - name: Run Unit Tests
-        id: run-unit-tests
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh unit
+      - name: Run Small Tests
+        id: run-small-tests
+        run: .github/workflows/scripts/nix-run.sh make test-small
       - name: Configure AWS Credentials
         id: aws-creds
+        if: needs.contract.outputs.aws_role_arn != ''
         # https://github.com/aws-actions/configure-aws-credentials/releases
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: arn:aws:iam::270074865685:role/terraform-module-ci-test
+          role-to-assume: ${{ needs.contract.outputs.aws_role_arn }}
           role-session-name: ${{github.run_id}}
-          aws-region: us-west-2
-          role-duration-seconds: 28800 # 8 hours
+          aws-region: ${{ needs.contract.outputs.aws_region }}
+          role-duration-seconds: ${{ needs.contract.outputs.aws_role_duration_seconds }}
           output-credentials: true
-      - name: Run All Acceptance Tests
-        id: run-acc-tests
+      - name: Select Forwarded Secrets
+        id: forward-secrets
+        # Runs outside the Nix shells: the JSON of every secret stays in this step, and only
+        # the names in CI_FORWARD_SECRETS are masked and exported to the steps below.
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CI_SECRETS_JSON: ${{ toJSON(secrets) }}
+          CI_FORWARD_SECRETS: ${{ needs.contract.outputs.forward_secrets }}
+        with:
+          script: |
+            const scriptPath = `${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/forward-secrets.js`;
+            const { default: script } = await import(scriptPath);
+            await script({core, process});
+      - name: Run Large Tests
+        id: run-large-tests
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.aws-creds.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.aws-creds.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.aws-creds.outputs.aws-session-token }}
           GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
-          ZONE: ${{secrets.ZONE}}
-          IDENTIFIER: ${{github.run_id}}
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh acc-relay
+        run: .github/workflows/scripts/nix-run.sh make test-large
 
-  # test/run_tests.sh cleans up on any exit it sees; this catches release tests that are cancelled or
-  # time out before it can. It's a separate job because a step in the timed-out job doesn't run.
-  # Ids start with IDENTIFIER (the run id), and test/cleanup.sh accepts that prefix.
-  # run_tests.sh exits with the test result even when its own cleanup fails, so this job is also
-  # the release gate for leftovers: rc-release needs it, and test/cleanup.sh fails when resources
-  # remain after its retries.
+  # Removes what a large run left behind (make test-large-cleanup, keyed by CI_RUN_ID), including
+  # runs that were cancelled or timed out before they could clean up. It is a separate job because a
+  # step in a timed-out job does not run. It is also the release gate for leftovers: rc-release
+  # needs it, and the target fails when resources remain.
   release-test-cleanup:
-    needs: release-test
+    needs: [contract, release-test]
     if: always() && needs.release-test.result != 'skipped'
-    name: 'Clean Up Relay Leftovers'
+    name: 'Clean Up Large Test Leftovers'
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
@@ -89,29 +114,34 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
     steps:
       - name: Checkout Repository
         id: checkout-repository
+        # https://github.com/actions/checkout/releases
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Configure AWS Credentials
         id: aws-creds
+        if: needs.contract.outputs.aws_role_arn != ''
         # https://github.com/aws-actions/configure-aws-credentials/releases
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: arn:aws:iam::270074865685:role/terraform-module-ci-test
+          role-to-assume: ${{ needs.contract.outputs.aws_role_arn }}
           role-session-name: ${{github.run_id}}-cleanup
-          aws-region: us-west-2
-          role-duration-seconds: 3600 # 1 hour
+          aws-region: ${{ needs.contract.outputs.aws_region }}
+          role-duration-seconds: ${{ needs.contract.outputs.aws_role_duration_seconds }}
           output-credentials: true
-      - name: Clean Up Relay Leftovers
-        id: cleanup-relay
+      - name: Clean Up Large Test Leftovers
+        id: cleanup-large-tests
         env:
           AWS_ACCESS_KEY_ID: ${{ steps.aws-creds.outputs.aws-access-key-id }}
           AWS_SECRET_ACCESS_KEY: ${{ steps.aws-creds.outputs.aws-secret-access-key }}
           AWS_SESSION_TOKEN: ${{ steps.aws-creds.outputs.aws-session-token }}
-          AWS_REGION: us-west-2
-          IDENTIFIER: ${{github.run_id}}
-        run: .github/workflows/scripts/nix-run.sh bash test/cleanup.sh "$IDENTIFIER"
+        run: .github/workflows/scripts/nix-run.sh make test-large-cleanup
 
   rc-release:
     needs:
@@ -148,7 +178,7 @@ jobs:
         id: create-local-tag
         env:
           VERSION: ${{ steps.create-push-rc-tag.outputs.rc_tag }}
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/create-local-tag.sh "${{ steps.create-push-rc-tag.outputs.rc_tag }}"
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash .github/workflows/scripts/create-local-tag.sh "${{ steps.create-push-rc-tag.outputs.rc_tag }}"
       - name: Retrieve GPG Credentials
         id: retrieve-gpg-credentials
         uses: rancher-eio/read-vault-secrets@4c8f4e741954651c502bb7739c46ae1bad26b44d # @main

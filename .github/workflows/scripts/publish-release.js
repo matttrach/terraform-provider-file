@@ -1,3 +1,6 @@
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js';
+
 export default async ({ github, context, core, process }) => {
   try {
     const version = process.env.VERSION;
@@ -12,11 +15,15 @@ export default async ({ github, context, core, process }) => {
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       core.info(`Listing releases to find tag ${tag} (Attempt ${attempt}/${maxRetries})...`);
-      const releases = await github.paginate(github.rest.repos.listReleases, {
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        per_page: 100,
-      });
+      const releases = await withRetry(
+        () =>
+          github.paginate(github.rest.repos.listReleases, {
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            per_page: 100,
+          }),
+        logRetries(core),
+      );
 
       release = releases.find((r) => r.tag_name === tag);
       if (release) {
@@ -37,13 +44,17 @@ export default async ({ github, context, core, process }) => {
 
     if (release.draft) {
       core.info(`Publishing release ID ${release.id} for tag ${tag}`);
-      await github.rest.repos.updateRelease({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        release_id: release.id,
-        draft: false,
-        make_latest: tag.includes('-rc.') ? 'false' : 'true',
-      });
+      await withRetry(
+        () =>
+          github.rest.repos.updateRelease({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            release_id: release.id,
+            draft: false,
+            make_latest: tag.includes('-rc.') ? 'false' : 'true',
+          }),
+        logRetries(core),
+      );
       core.info(`Successfully published release for tag ${tag}`);
     } else {
       core.info(`Release for tag ${tag} is already published.`);
@@ -54,11 +65,15 @@ export default async ({ github, context, core, process }) => {
     // -------------------------------------------------------------
     try {
       core.info(`Finding pull requests associated with commit ${context.sha}...`);
-      const prs = await github.rest.repos.listPullRequestsAssociatedWithCommit({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        commit_sha: context.sha,
-      });
+      const prs = await withRetry(
+        () =>
+          github.rest.repos.listPullRequestsAssociatedWithCommit({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            commit_sha: context.sha,
+          }),
+        logRetries(core),
+      );
 
       const pr = prs.data.find((p) => p.state === 'closed' && p.merged_at);
       if (pr) {
@@ -77,12 +92,16 @@ export default async ({ github, context, core, process }) => {
             if (labels.includes(label)) {
               core.info(`Removing label "${label}" from PR #${pr.number}...`);
               try {
-                await github.rest.issues.removeLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: pr.number,
-                  name: label,
-                });
+                await withRetry(
+                  () =>
+                    github.rest.issues.removeLabel({
+                      owner: context.repo.owner,
+                      repo: context.repo.repo,
+                      issue_number: pr.number,
+                      name: label,
+                    }),
+                  logRetries(core),
+                );
                 core.info(`Successfully removed label "${label}".`);
               } catch (err) {
                 core.warning(`Failed to remove label "${label}": ${err.message}`);
@@ -93,12 +112,16 @@ export default async ({ github, context, core, process }) => {
           if (!labels.includes('autorelease: tagged')) {
             core.info(`Adding label "autorelease: tagged" to PR #${pr.number}...`);
             try {
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: pr.number,
-                labels: ['autorelease: tagged'],
-              });
+              await withRetry(
+                () =>
+                  github.rest.issues.addLabels({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: pr.number,
+                    labels: ['autorelease: tagged'],
+                  }),
+                logRetries(core),
+              );
               core.info(`Successfully added label "autorelease: tagged".`);
             } catch (err) {
               core.warning(`Failed to add label "autorelease: tagged": ${err.message}`);

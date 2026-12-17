@@ -117,8 +117,8 @@ make test-dev        # from the repository root, or: cd .dev && shellspec
 - Examples tagged `known-issue` describe the intended behavior of a known defect. They are skipped
   unless `DEV_KNOWN_ISSUES=1` is set, and fail until the defect is fixed.
 - Workstation examples (container delegation, native Nix setup) skip inside a container, because
-  `envrc.sh` checks for the container first. CI runs the rest in the `Dev Environment Specs` job
-  (`.github/workflows/scripts/test.sh dev-env`).
+  `envrc.sh` checks for the container first. CI runs the rest in the `Test (small)` job
+  (`make test-small`, which runs `make test-dev`).
 
 ## Migration Guide for Other Repositories
 

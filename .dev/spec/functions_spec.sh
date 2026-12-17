@@ -209,13 +209,22 @@ Describe 'functions.sh'
     End
 
     It 'stops when lint fails'
-      mkdir -p "${REPO}/.github/workflows/scripts"
-      printf '#!/usr/bin/env bash\nexit 1\n' >"${REPO}/.github/workflows/scripts/lint.sh"
-      chmod +x "${REPO}/.github/workflows/scripts/lint.sh"
+      : >"${REPO}/GNUmakefile"
+      stub make '[ "$3" != lint ]'
       When call at_the_prompt git_message 'fix: a'
       The status should be failure
       The output should include 'staging all changes'
       The stderr should eq 'Error: Failed lint validation.'
+      The result of function calls should not include 'git commit'
+    End
+
+    It 'stops when the small tests fail'
+      : >"${REPO}/GNUmakefile"
+      stub make '[ "$3" != test-small ]'
+      When call at_the_prompt git_message 'fix: a'
+      The status should be failure
+      The output should include 'staging all changes'
+      The stderr should eq 'Error: Failed test suite.'
       The result of function calls should not include 'git commit'
     End
 

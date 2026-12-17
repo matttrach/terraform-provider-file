@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { logRetries } from '../lib/log-retries.js';
-import { withRetry } from '../lib/with-retry.js';
+import { logRetries } from '../../lib/log-retries.js';
+import { withRetry } from '../../lib/with-retry.js';
 
 test('logRetries warns once per retry with the attempt, error and rounded delay', async () => {
   const warnings = [];

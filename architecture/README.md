@@ -67,16 +67,16 @@ flowchart TD
 
 ### 1. Deterministic checks
 
-| Check              | Command                                          | What fails it                                                                                                  |
-| ------------------ | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| Small tests        | `make test`                                      | Unit tests of resources against in-memory clients. No filesystem, network or subprocesses.                     |
-| Medium tests       | `make testmedium`                                | OS clients on a temporary directory, and terratest suites in `test/` that drive the Terraform CLI.             |
-| Large tests        | `test/run_tests.sh` (`LARGE_TESTS=1`)            | End-to-end workflows on AWS infrastructure through the test relay. CI runs them on release pull requests only. |
-| Lifecycle harness  | part of `make testmedium`                        | `test/lifecycle`: create, update, replace, drift, taint, import and destroy for each resource.                 |
-| rulecheck          | `make rulecheck`                                 | Any finding not in `rulecheck.baseline.json`, or a stale baseline entry. The baseline can only shrink.         |
-| Product map        | `make productmap-check`                          | A schema entry point or lifecycle permutation without a test that claims it (`product-map/MATRIX.md`).         |
-| Copilot audit      | `make copilot-audit-check`                       | A stale `audit/COPILOT_AUDIT.md`, or a spike in accepted Copilot findings without a recorded remediation.      |
-| Linters and format | `make lint`, `.github/workflows/scripts/lint.sh` | Go, JavaScript, shell, Markdown, spelling, workflow and Terraform lint.                                        |
+| Check              | Command                               | What fails it                                                                                                  |
+| ------------------ | ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Small tests        | `make test`                           | Unit tests of resources against in-memory clients. No filesystem, network or subprocesses.                     |
+| Medium tests       | `make testmedium`                     | OS clients on a temporary directory, and terratest suites in `test/` that drive the Terraform CLI.             |
+| Large tests        | `test/run_tests.sh` (`LARGE_TESTS=1`) | End-to-end workflows on AWS infrastructure through the test relay. CI runs them on release pull requests only. |
+| Lifecycle harness  | part of `make testmedium`             | `test/lifecycle`: create, update, replace, drift, taint, import and destroy for each resource.                 |
+| rulecheck          | `make rulecheck`                      | Any finding not in `rulecheck.baseline.json`, or a stale baseline entry. The baseline can only shrink.         |
+| Product map        | `make productmap-check`               | A schema entry point or lifecycle permutation without a test that claims it (`product-map/MATRIX.md`).         |
+| Copilot audit      | `make copilot-audit-check`            | A stale `audit/COPILOT_AUDIT.md`, or a spike in accepted Copilot findings without a recorded remediation.      |
+| Linters and format | `make lint`                           | Go, JavaScript, shell, Markdown, spelling, workflow and Terraform lint.                                        |
 
 Test tiers and the relay are described in [test/README.md](../test/README.md). The rules are
 described in [tools/rulecheck/README.md](../tools/rulecheck/README.md), and the product map in
@@ -119,7 +119,9 @@ maintainer.
 
 ## Continuous integration
 
-`.github/workflows/pull_request.yaml` runs the lint, compile, unit, rule check and acceptance jobs on
-every pull request. Most jobs call `.github/workflows/scripts/test.sh <mode>` inside the nix CI
-image, so the same command runs locally and in CI. Release pull requests also run the large tests
-(`release-pr-ci.yml`). Actions are pinned to full commit SHAs.
+`.github/workflows/pull_request.yaml` runs the lint, build, small and medium test jobs on every pull
+request. `.github` is a portable CI product (`.github/ci/README.md`): every job calls a CI contract
+make target (`make lint`, `make test-small`, ...) inside the nix CI image, so the same command runs
+locally and in CI. Repository-only checks run from `.github/workflows/local-*.yml`, such as the
+Static Rule Checks job (`local-rule-check.yml`, `make rule-checks`). Release pull requests also run
+the large tests (`release-pr-ci.yml`). Actions are pinned to full commit SHAs.

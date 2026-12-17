@@ -31,7 +31,7 @@ jobs:
         uses: rancher-eio/read-vault-secrets@4c8f4e741954651c502bb7739c46ae1bad26b44d # @main
         with:
           secrets: |
-            secret/data/github/org/rancher/fossa/push token | FOSSA_API_KEY_PUSH_ONLY
+            secret/data/github/org/${{ github.repository_owner }}/fossa/push token | FOSSA_API_KEY_PUSH_ONLY
 
       - name: FOSSA scan
         id: fossa-scan

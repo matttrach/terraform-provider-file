@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert';
 
 test('validate-commit-message.js validateCommitTitle unit tests', async (t) => {
-  const { validateCommitTitle } = await import('../validate-commit-message.js');
+  const { validateCommitTitle } = await import('../../validate-commit-message.js');
 
   await t.test('allows valid conventional commit types when affecting product', async () => {
     assert.deepStrictEqual(validateCommitTitle('feat(auth): add OIDC support', true, false), { valid: true });
@@ -46,7 +46,8 @@ test('validate-commit-message.js validateCommitTitle unit tests', async (t) => {
 });
 
 test('validate-commit-message.js runner tests', async (t) => {
-  const { default: runner } = await import('../validate-commit-message.js');
+  const { default: runner } = await import('../../validate-commit-message.js');
+  const noTypos = () => '';
 
   await t.test('runner passes when all commits are valid', async () => {
     const infoLogs = [];
@@ -63,11 +64,11 @@ test('validate-commit-message.js runner tests', async (t) => {
 
     const context = {
       issue: { number: 42 },
-      repo: { owner: 'rancher', repo: 'terraform-provider-file' },
+      repo: { owner: 'example-org', repo: 'example-repo' },
     };
 
     const localProcess = {
-      env: { PR_NUMBER: '42' },
+      env: { PR_NUMBER: '42', PRODUCT_PATHS: 'src/' },
     };
 
     const github = {
@@ -79,7 +80,7 @@ test('validate-commit-message.js runner tests', async (t) => {
           ];
         }
         if (method === github.rest.pulls.listFiles) {
-          return [{ filename: 'internal/provider/provider.go' }];
+          return [{ filename: 'src/provider/provider.go' }];
         }
         return [];
       },
@@ -91,7 +92,7 @@ test('validate-commit-message.js runner tests', async (t) => {
       },
     };
 
-    await runner({ github, context, core, process: localProcess });
+    await runner({ github, context, core, process: localProcess, spellCheck: noTypos });
 
     assert.ok(infoLogs.includes('All commit messages successfully validated!'));
   });
@@ -110,11 +111,11 @@ test('validate-commit-message.js runner tests', async (t) => {
 
     const context = {
       issue: { number: 42 },
-      repo: { owner: 'rancher', repo: 'terraform-provider-file' },
+      repo: { owner: 'example-org', repo: 'example-repo' },
     };
 
     const localProcess = {
-      env: { PR_NUMBER: '42' },
+      env: { PR_NUMBER: '42', PRODUCT_PATHS: 'src/' },
     };
 
     const github = {
@@ -135,9 +136,99 @@ test('validate-commit-message.js runner tests', async (t) => {
       },
     };
 
-    await runner({ github, context, core, process: localProcess });
+    await runner({ github, context, core, process: localProcess, spellCheck: noTypos });
 
     assert.ok(errors.some((e) => e.includes("must NOT use 'feat'")));
+    assert.ok(errors.some((e) => e.includes("outside 'src/'")));
     assert.ok(failedMsg.includes('Commit message validation failed'));
+  });
+
+  await t.test('runner treats every path as product when PRODUCT_PATHS is empty', async () => {
+    const infoLogs = [];
+    const core = {
+      info: (msg) => infoLogs.push(msg),
+      warning: () => {},
+      error: (msg) => {
+        throw new Error(msg);
+      },
+      setFailed: (msg) => {
+        throw new Error(msg);
+      },
+    };
+    const github = {
+      paginate: async (method) => {
+        if (method === github.rest.pulls.listCommits) {
+          return [{ commit: { message: 'feat: document the new flag' }, parents: [] }];
+        }
+        return [{ filename: 'README.md' }];
+      },
+      rest: { pulls: { listCommits: () => {}, listFiles: () => {} } },
+    };
+
+    await runner({
+      github,
+      context: { issue: { number: 7 }, repo: { owner: 'example-org', repo: 'example-repo' } },
+      core,
+      process: { env: { PR_NUMBER: '7', PRODUCT_PATHS: '' } },
+      spellCheck: noTypos,
+    });
+
+    assert.ok(infoLogs.includes('All commit messages successfully validated!'));
+  });
+
+  const oneCommit = (message) => {
+    const github = {
+      paginate: async (method) =>
+        method === github.rest.pulls.listCommits ? [{ commit: { message }, parents: [] }] : [{ filename: 'src/a.go' }],
+      rest: { pulls: { listCommits: () => {}, listFiles: () => {} } },
+    };
+    return github;
+  };
+  const ctx = { issue: { number: 9 }, repo: { owner: 'example-org', repo: 'example-repo' } };
+
+  await t.test('runner fails when the spell checker reports misspelled words', async () => {
+    const errors = [];
+    let failedMsg = '';
+    const core = {
+      info: () => {},
+      warning: () => {},
+      error: (msg) => errors.push(msg),
+      setFailed: (msg) => {
+        failedMsg = msg;
+      },
+    };
+    await runner({
+      github: oneCommit('fix: corect the typo'),
+      context: ctx,
+      core,
+      process: { env: { PR_NUMBER: '9', PRODUCT_PATHS: 'src/' } },
+      spellCheck: () => 'corect',
+    });
+    assert.ok(errors.some((e) => e.includes('spelling errors on: corect')));
+    assert.ok(failedMsg.includes('Commit message validation failed'));
+  });
+
+  await t.test('runner warns but passes when the spell checker cannot run', async () => {
+    const warnings = [];
+    const core = {
+      info: () => {},
+      warning: (msg) => warnings.push(msg),
+      error: (msg) => {
+        throw new Error(msg);
+      },
+      setFailed: (msg) => {
+        throw new Error(msg);
+      },
+    };
+    await runner({
+      github: oneCommit('fix: correct the typo'),
+      context: ctx,
+      core,
+      process: { env: { PR_NUMBER: '9', PRODUCT_PATHS: 'src/' } },
+      spellCheck: () => {
+        throw new Error('cspell not found');
+      },
+    });
+    assert.ok(warnings.some((w) => w.includes('Spell check execution skipped or failed: cspell not found')));
   });
 });

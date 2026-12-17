@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert';
 
 test('verify-pr-requirements.mjs tests', async (t) => {
-  const { default: verifyPR } = await import('../verify-pr-requirements.mjs');
+  const { default: verifyPR } = await import('../../verify-pr-requirements.mjs');
 
   // Standard PR metadata helper
   const createMockContext = (prNumber = 400) => ({
-    repo: { owner: 'rancher', repo: 'terraform-provider-file' },
+    repo: { owner: 'example-org', repo: 'example-repo' },
     issue: { number: prNumber },
     payload: { pull_request: { number: prNumber } },
   });
@@ -508,12 +508,17 @@ test('verify-pr-requirements.mjs tests', async (t) => {
     assert.ok(failedReason.includes('Release-please PRs are strictly exempt'));
   });
 
-  // Runs a PR that meets every other requirement with the given review threads, or with the
-  // responses of the given graphql function.
-  const verifyWithThreads = async (
-    threads,
+  /**
+   * Runs verification against a PR that meets every requirement unless overridden.
+   * @param {{ checkRuns?: object[], verified?: boolean, threads?: object[], graphql?: Function }} overrides - Deviations from a mergeable PR
+   * @returns {Promise<string>} The failure reason ('' when verification passed)
+   */
+  const verifyWith = async ({
+    checkRuns,
+    verified = true,
+    threads = [],
     graphql = async () => ({ repository: { pullRequest: { reviewThreads: { nodes: threads } } } }),
-  ) => {
+  } = {}) => {
     let failedReason = '';
     const core = {
       info: () => {},
@@ -527,23 +532,22 @@ test('verify-pr-requirements.mjs tests', async (t) => {
       rest: {
         pulls: {
           get: async () => ({
-            data: { number: 403, draft: false, user: { login: 'human-author' }, head: { sha: 'sha123' } },
+            data: { number: 500, draft: false, user: { login: 'human-author' }, head: { sha: 'sha500' } },
           }),
           listCommits: () => {},
           listReviews: () => {},
         },
         checks: {
           listForRef: async () => ({
-            data: { check_runs: [{ name: 'CI Suite', status: 'completed', conclusion: 'success' }] },
+            data: { check_runs: checkRuns || [{ name: 'Lint', status: 'completed', conclusion: 'success' }] },
           }),
         },
-        repos: {
-          getCollaboratorPermissionLevel: async () => ({ data: { permission: 'write' } }),
-        },
+        repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: 'write' } }) },
+        issues: { listComments: {} },
       },
       paginate: async (apiFn) => {
         if (apiFn === mockGithub.rest.pulls.listCommits) {
-          return [{ sha: 'sha123', commit: { message: 'feat: clean code', verification: { verified: true } } }];
+          return [{ sha: 'sha5000', commit: { message: 'fix: thing', verification: { verified } } }];
         }
         return [
           { state: 'APPROVED', author_association: 'COLLABORATOR', user: { login: 'trusted-human', type: 'User' } },
@@ -552,9 +556,13 @@ test('verify-pr-requirements.mjs tests', async (t) => {
       },
       graphql,
     };
-    await verifyPR({ github: mockGithub, context: createMockContext(403), core, process: createMockProcess(403) });
+    await verifyPR({ github: mockGithub, context: createMockContext(500), core, process: createMockProcess(500) });
     return failedReason;
   };
+
+  // Runs a PR that meets every other requirement with the given review threads, or with the
+  // responses of the given graphql function.
+  const verifyWithThreads = (threads, graphql) => verifyWith({ threads, ...(graphql && { graphql }) });
 
   const copilotThread = (path, line, ...replies) => ({
     isResolved: true,
@@ -648,5 +656,33 @@ test('verify-pr-requirements.mjs tests', async (t) => {
 
     assert.strictEqual(await verifyWithThreads(null, graphql), '');
     assert.strictEqual(await verifyWithThreads(null, async () => ({ repository: null })), '');
+  });
+
+  await t.test('A PR meeting every requirement passes the shared fixture', async () => {
+    assert.strictEqual(await verifyWith(), '');
+  });
+
+  await t.test('Pending check runs block the merge', async () => {
+    const reason = await verifyWith({ checkRuns: [{ name: 'Lint', status: 'in_progress', conclusion: null }] });
+    assert.match(reason, /1 check run\(s\) are still in-progress/);
+  });
+
+  await t.test('Failed check runs block the merge and are listed', async () => {
+    const reason = await verifyWith({ checkRuns: [{ name: 'Lint', status: 'completed', conclusion: 'failure' }] });
+    assert.match(reason, /Some CI check runs failed/);
+    assert.match(reason, /`Lint` \(failure\)/);
+  });
+
+  await t.test('Unsigned commits block the merge', async () => {
+    const reason = await verifyWith({ verified: false });
+    assert.match(reason, /not signed or verified/);
+  });
+
+  await t.test('Unresolved review threads block the merge and are listed', async () => {
+    const reason = await verifyWith({
+      threads: [{ isResolved: false, comments: { nodes: [{ body: 'please rename', author: { login: 'reviewer' } }] } }],
+    });
+    assert.match(reason, /1 unresolved thread\(s\)/);
+    assert.match(reason, /Thread by @reviewer/);
   });
 });

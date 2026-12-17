@@ -300,14 +300,13 @@ git_message() {
     fi
   fi
 
-  if [[ -x "${repo_root}/.github/workflows/scripts/lint.sh" ]]; then
-    if ! "${repo_root}/.github/workflows/scripts/lint.sh" all; then
+  # Verify through the repository's CI contract targets (see .github/ci/CONTRACT.md).
+  if [[ -f "${repo_root}/GNUmakefile" || -f "${repo_root}/makefile" || -f "${repo_root}/Makefile" ]]; then
+    if ! make -C "${repo_root}" lint; then
       echo "Error: Failed lint validation." >&2
       return 1
     fi
-  fi
-  if [[ -x "${repo_root}/.github/workflows/scripts/test.sh" ]]; then
-    if ! "${repo_root}/.github/workflows/scripts/test.sh" all; then
+    if ! make -C "${repo_root}" test-small; then
       echo "Error: Failed test suite." >&2
       return 1
     fi

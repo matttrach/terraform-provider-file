@@ -161,7 +161,7 @@ Rules for any large test:
 5. Keep state and generated secrets in `t.TempDir()`, never in the repository.
 6. Fit in the time limits: `make testlarge` stops at 50 minutes and the release job at 60, which leaves time for the destroy.
 
-Run it with `make testlarge` (alias `make testaccrelay`) or `bash .github/workflows/scripts/test.sh acc-relay`. CI runs it only on release-please PRs (`.github/workflows/release-pr-ci.yml`), with credentials from an OIDC role in `us-west-2`.
+Run it with `make testlarge` (alias `make testaccrelay`) or `make test-large` (the CI contract target, which calls `testlarge` with `IDENTIFIER` set to the CI run id whenever `CI_RUN_ID` is set, and to your `IDENTIFIER` otherwise). CI runs it only on release-please PRs (`.github/workflows/release-pr-ci.yml`), with credentials from an OIDC role in `us-west-2`.
 
 ---
 

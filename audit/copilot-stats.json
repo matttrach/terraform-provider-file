@@ -6,6 +6,15 @@
     "factor": 2,
     "minMean": 1
   },
-  "entries": [],
+  "entries": [
+    {
+      "pr": 474,
+      "recorded": "2026-12-17",
+      "findings": 69,
+      "accepted": 50,
+      "rejected": 14,
+      "duplicate": 5
+    }
+  ],
   "remediations": []
 }

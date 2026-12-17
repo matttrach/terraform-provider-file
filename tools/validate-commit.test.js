@@ -234,6 +234,14 @@ test('tools/validate-commit.js - checkSpelling unit tests', async (t) => {
       },
     );
   });
+  await t.test('a cspell failure that reports no unknown word is an execution failure', async () => {
+    // e.g. cspell is killed by the timeout or rejects its config (a missing cspell is a skip).
+    const killed = Object.assign(new Error('Command failed: cspell stdin'), { killed: true, signal: 'SIGTERM' });
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ exitErr: killed })), {
+      valid: false,
+      reason: 'Spellcheck execution failed: Command failed: cspell stdin',
+    });
+  });
   await t.test('fails when cspell exits but its stdin never finishes, errors, or closes', async (tt) => {
     tt.mock.timers.enable({ apis: ['setTimeout'] });
     // stdin emits nothing, so only the settle timeout can end the check

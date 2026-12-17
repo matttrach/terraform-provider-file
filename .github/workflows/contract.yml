@@ -1,0 +1,68 @@
+name: contract
+
+# Reusable workflow: verifies the host repository's Makefile against the
+# interface contract (.github/ci/CONTRACT.md) and publishes its ci-config
+# values as outputs for the calling workflow.
+#
+# Callers that hold secrets or write permissions must only call this from a
+# trusted ref (default branch, tag, or workflow_run), never from PR code.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to read the contract from (defaults to the triggering ref)
+        type: string
+        required: false
+        default: ''
+    outputs:
+      contract_version:
+        description: Contract version declared by the repository
+        value: ${{ jobs.contract.outputs.contract_version }}
+      product_paths:
+        description: Comma or space separated path prefixes that make up the shipped product
+        value: ${{ jobs.contract.outputs.product_paths }}
+      release_maintainers:
+        description: Comma or space separated GitHub logins allowed to run manual releases
+        value: ${{ jobs.contract.outputs.release_maintainers }}
+      aws_role_arn:
+        description: AWS role assumed for large tests (empty disables AWS)
+        value: ${{ jobs.contract.outputs.aws_role_arn }}
+      aws_region:
+        description: AWS region for large tests
+        value: ${{ jobs.contract.outputs.aws_region }}
+      aws_role_duration_seconds:
+        description: AWS session duration for large tests
+        value: ${{ jobs.contract.outputs.aws_role_duration_seconds }}
+      forward_secrets:
+        description: Comma or space separated secret names forwarded to make test-large
+        value: ${{ jobs.contract.outputs.forward_secrets }}
+
+permissions: {}
+
+jobs:
+  contract:
+    name: 'Interface Contract'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      contract_version: ${{ steps.check.outputs.contract_version }}
+      product_paths: ${{ steps.check.outputs.product_paths }}
+      release_maintainers: ${{ steps.check.outputs.release_maintainers }}
+      aws_role_arn: ${{ steps.check.outputs.aws_role_arn }}
+      aws_region: ${{ steps.check.outputs.aws_region }}
+      aws_role_duration_seconds: ${{ steps.check.outputs.aws_role_duration_seconds }}
+      forward_secrets: ${{ steps.check.outputs.forward_secrets }}
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Check Contract
+        id: check
+        run: node .github/workflows/scripts/contract.mjs check --github-output "$GITHUB_OUTPUT"

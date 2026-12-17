@@ -1,3 +1,6 @@
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js';
+
 export default async ({ github, context, core, process }) => {
   try {
     const issueNumber = parseInt(process.env.PR_NUMBER, 10);
@@ -13,12 +16,16 @@ export default async ({ github, context, core, process }) => {
     }
 
     core.info(`Posting comment to ${owner}/${repo} PR #${issueNumber}...`);
-    await github.rest.issues.createComment({
-      issue_number: issueNumber,
-      owner,
-      repo,
-      body,
-    });
+    await withRetry(
+      () =>
+        github.rest.issues.createComment({
+          issue_number: issueNumber,
+          owner,
+          repo,
+          body,
+        }),
+      logRetries(core),
+    );
     core.info('Comment posted successfully.');
   } catch (err) {
     core.setFailed(`Failed to post comment: ${err.message}`);

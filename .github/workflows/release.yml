@@ -77,9 +77,10 @@ jobs:
         id: create-local-tag
         env:
           VERSION: ${{ needs.release-please.outputs.version }}
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/create-local-tag.sh "${{ needs.release-please.outputs.version }}"
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash .github/workflows/scripts/create-local-tag.sh "${{ needs.release-please.outputs.version }}"
       - name: Setup Go
         id: setup-go
+        if: hashFiles('go.mod') != ''
         # https://github.com/actions/setup-go/releases
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

@@ -1,0 +1,48 @@
+name: local-rule-check
+
+# Repository-owned workflow (not in .github/ci/manifest.txt): checks that only this repository
+# has, through repository make targets outside the CI contract.
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  rule-check:
+    name: 'Static Rule Checks'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CI: 'true'
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Run Static Rule Checks
+        id: run-rule-checks
+        # TEMPORARY: the rulecheck findings listed in the PR that adds this are fixed in the next PR,
+        # which removes this line. Do not add findings to the baseline instead.
+        continue-on-error: true
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: .github/workflows/scripts/nix-run.sh make rule-checks
+      - name: Publish Verification Summary
+        id: publish-verification-summary
+        if: always()
+        run: |
+          if [[ -f verification-summary.md ]]; then
+            cat verification-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi

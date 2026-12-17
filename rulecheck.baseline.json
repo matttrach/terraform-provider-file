@@ -675,12 +675,6 @@
     },
     {
       "rule": "catch-binding",
-      "file": ".github/workflows/scripts/validate-commit-message.js",
-      "symbol": "default",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
       "file": "tools/validate-commit.js",
       "symbol": "getProductRoots",
       "detail": "catch#1"
@@ -2769,12 +2763,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/check-maintainer.js",
-      "symbol": "default",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".github/workflows/scripts/create-push-tag.js",
       "symbol": "default",
       "detail": ""
@@ -2805,12 +2793,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/handle-merge-failure.js",
-      "symbol": "withRetry",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".github/workflows/scripts/handle-verification-failure.js",
       "symbol": "<module>",
       "detail": ""
@@ -2829,18 +2811,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/handle-verification-failure.js",
-      "symbol": "withRetry",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/merge-pr.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".github/workflows/scripts/merge-pr.js",
       "symbol": "craftSquashCommitMessage",
       "detail": ""
@@ -2855,18 +2825,6 @@
       "rule": "no-untested-code",
       "file": ".github/workflows/scripts/merge-pr.js",
       "symbol": "deleteBotCommentIfExists",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/merge-pr.js",
-      "symbol": "validateCommitTitle",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/merge-pr.js",
-      "symbol": "withRetry",
       "detail": ""
     },
     {
@@ -2897,12 +2855,6 @@
       "rule": "no-untested-code",
       "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
       "symbol": "verifyPullRequest",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
-      "symbol": "withRetry",
       "detail": ""
     },
     {
@@ -3552,132 +3504,6 @@
       "file": ".gemini/skills/github-pr/scripts/update_pr.js",
       "symbol": "updatePR",
       "detail": "octokit.rest.pulls.update#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/create-push-tag.js",
-      "symbol": "default",
-      "detail": "github.paginate#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/create-push-tag.js",
-      "symbol": "default",
-      "detail": "github.rest.git.createRef#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/create-push-tag.js",
-      "symbol": "default",
-      "detail": "github.rest.git.getRef#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/create-push-tag.js",
-      "symbol": "default",
-      "detail": "github.rest.git.getTag#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/get-target-pr.js",
-      "symbol": "default",
-      "detail": "github.paginate#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/get-target-pr.js",
-      "symbol": "default",
-      "detail": "github.paginate#2"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/get-target-pr.js",
-      "symbol": "default",
-      "detail": "github.rest.actions.getWorkflowRun#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/get-target-pr.js",
-      "symbol": "default",
-      "detail": "github.rest.pulls.get#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/handle-verification-failure.js",
-      "symbol": "default",
-      "detail": "github.rest.issues.removeLabel#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/merge-pr.js",
-      "symbol": "default",
-      "detail": "execFileSync: gh#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/merge-pr.js",
-      "symbol": "default",
-      "detail": "execFileSync: gh#2"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/post-pr-comment.js",
-      "symbol": "default",
-      "detail": "github.rest.issues.createComment#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/publish-release.js",
-      "symbol": "default",
-      "detail": "github.paginate#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/publish-release.js",
-      "symbol": "default",
-      "detail": "github.rest.issues.addLabels#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/publish-release.js",
-      "symbol": "default",
-      "detail": "github.rest.issues.removeLabel#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/publish-release.js",
-      "symbol": "default",
-      "detail": "github.rest.repos.listPullRequestsAssociatedWithCommit#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/publish-release.js",
-      "symbol": "default",
-      "detail": "github.rest.repos.updateRelease#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/validate-commit-message.js",
-      "symbol": "default",
-      "detail": "github.paginate#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/validate-commit-message.js",
-      "symbol": "default",
-      "detail": "github.paginate#2"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/validate-commit-message.js",
-      "symbol": "default",
-      "detail": "github.rest.repos.getCommit#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".github/workflows/scripts/verify-pr-requirements.mjs",
-      "symbol": "verifyPullRequest",
-      "detail": "github.paginate#1"
     }
   ]
 }

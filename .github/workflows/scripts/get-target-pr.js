@@ -1,3 +1,6 @@
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js';
+
 export default async ({ github, context, core }) => {
   let prNumber;
   const parentRun = context.payload.workflow_run;
@@ -7,11 +10,15 @@ export default async ({ github, context, core }) => {
     core.info(`Identified target PR #${prNumber} from workflow_run payload.`);
   } else if (parentRun) {
     try {
-      const { data: runDetail } = await github.rest.actions.getWorkflowRun({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        run_id: parentRun.id,
-      });
+      const { data: runDetail } = await withRetry(
+        () =>
+          github.rest.actions.getWorkflowRun({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            run_id: parentRun.id,
+          }),
+        logRetries(core),
+      );
       if (runDetail.pull_requests && runDetail.pull_requests.length > 0) {
         prNumber = runDetail.pull_requests[0].number;
         core.info(`Identified target PR #${prNumber} via API fetch.`);
@@ -23,11 +30,15 @@ export default async ({ github, context, core }) => {
     // Fallback 1: Query open pull requests associated with the head commit SHA
     if (!prNumber && parentRun.head_sha) {
       try {
-        const associatedPRs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
-          owner: context.repo.owner,
-          repo: context.repo.repo,
-          commit_sha: parentRun.head_sha,
-        });
+        const associatedPRs = await withRetry(
+          () =>
+            github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: parentRun.head_sha,
+            }),
+          logRetries(core),
+        );
 
         // Filter and defensively guard results
         const matchedPRs = associatedPRs.filter(
@@ -56,11 +67,15 @@ export default async ({ github, context, core }) => {
     // Fallback 2: Search all open pull requests for matching head branch and repository owner, or head SHA
     if (!prNumber) {
       try {
-        const openPRs = await github.paginate(github.rest.pulls.list, {
-          owner: context.repo.owner,
-          repo: context.repo.repo,
-          state: 'open',
-        });
+        const openPRs = await withRetry(
+          () =>
+            github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+            }),
+          logRetries(core),
+        );
 
         const headOwner = parentRun.head_repository?.owner?.login;
         const matchingPRs = openPRs.filter(
@@ -95,11 +110,15 @@ export default async ({ github, context, core }) => {
   }
 
   // Fetch PR details
-  const { data: pr } = await github.rest.pulls.get({
-    owner: context.repo.owner,
-    repo: context.repo.repo,
-    pull_number: prNumber,
-  });
+  const { data: pr } = await withRetry(
+    () =>
+      github.rest.pulls.get({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+        pull_number: prNumber,
+      }),
+    logRetries(core),
+  );
 
   // Explicitly fail Release-please PRs to avoid GHA waste
   const isReleasePlease = pr.user?.login === 'release-please[bot]' && pr.head?.ref?.startsWith('release-please--');

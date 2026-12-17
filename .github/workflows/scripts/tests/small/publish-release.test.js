@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert';
 
 test('publish-release.js tests', async (t) => {
-  const { default: publishRelease } = await import('../publish-release.js');
+  const { default: publishRelease } = await import('../../publish-release.js');
 
   await t.test('publishes draft release when found', async () => {
     const updatedReleases = [];
@@ -14,7 +14,7 @@ test('publish-release.js tests', async (t) => {
       },
     };
     const context = {
-      repo: { owner: 'rancher', repo: 'terraform-provider-file' },
+      repo: { owner: 'example-org', repo: 'example-repo' },
     };
     const localProcess = {
       env: {
@@ -55,7 +55,7 @@ test('publish-release.js tests', async (t) => {
       },
     };
     const context = {
-      repo: { owner: 'rancher', repo: 'terraform-provider-file' },
+      repo: { owner: 'example-org', repo: 'example-repo' },
     };
     const localProcess = {
       env: {
@@ -93,7 +93,7 @@ test('publish-release.js tests', async (t) => {
       },
     };
     const context = {
-      repo: { owner: 'rancher', repo: 'terraform-provider-file' },
+      repo: { owner: 'example-org', repo: 'example-repo' },
     };
     const localProcess = {
       env: {

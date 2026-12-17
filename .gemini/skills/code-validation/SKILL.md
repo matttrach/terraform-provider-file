@@ -9,7 +9,7 @@ description: Execute static analysis, unit/acceptance testing, automated code fo
 
 The `code-validation` skill provides standardized, asynchronous Node.js utilities to execute static analysis, test suites, automated formatting, and complete validation pipelines. It encapsulates workspace verification scripts without triggering interactive security confirmation prompts or terminal execution warnings.
 
-**Rule:** You should always prefer using the scripts in this skill over running raw shell commands (`bash lint.sh`, `bash test.sh`, `gofmt`, `prettier`) directly to validate workspace changes.
+**Rule:** You should always prefer using the scripts in this skill over running raw shell commands (`make lint`, `make test`, `gofmt`, `prettier`) directly to validate workspace changes.
 
 ## Universal Options & Script Discovery
 
