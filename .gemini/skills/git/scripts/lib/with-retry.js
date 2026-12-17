@@ -37,8 +37,12 @@ const RETRYABLE_CODES = [
   'UND_ERR_HEADERS_TIMEOUT',
 ];
 
+// CLI output of a transient failure. The status forms cover gh ("HTTP 503: ..."), curl and git
+// ("The requested URL returned error: 503") and status lines ("HTTP/2 503"), for exactly the
+// RETRYABLE_STATUSES (408, 429, 500, 502, 503, 504), so API and CLI calls retry the same statuses.
+// Keep it in line with RETRY_TRANSIENT_PATTERN in lib/retry.sh.
 const TRANSIENT_OUTPUT =
-  /timed out|timeout|connection reset|connection refused|could not resolve host|tls handshake|http 5\d\d|rate limit/i;
+  /timed out|timeout|connection reset|connection refused|could not resolve host|temporary failure in name resolution|tls handshake|(http( error)?[: ]+|http\/[\d.]+ +|returned error:? *)(408|429|50[0234])\b|too many requests|rate limit/i;
 
 function positiveOr(value, fallback) {
   return Number.isFinite(value) && value > 0 ? value : fallback;
@@ -82,7 +86,10 @@ export function computeBackoffMs(attempt, options = {}) {
  */
 export function isRetryableError(err) {
   const status = err?.status ?? err?.response?.status;
-  if (typeof status === 'number') {
+  // A failed child process (execFileSync) reports its exit code (0-255) as `status`. Only HTTP
+  // error statuses (400-599) are classified here, so a CLI failure falls through to its output
+  // below.
+  if (typeof status === 'number' && status >= 400 && status <= 599) {
     if (status === 403) {
       const headers = err.response?.headers ?? {};
       return headers['retry-after'] !== undefined || headers['x-ratelimit-remaining'] === '0';

@@ -16,7 +16,7 @@ node tools/rulecheck/cli.js --help
 | ------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `no-untested-code`  | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).                                     |
 | `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go).                            |
-| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Replaces the regex-based `check-catch.js`, which was never actually executed.                                        |
+| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Complements the CI product's own regex-based `check-catch.js`, which `.github/ci/run_tests.sh` runs over `.github`.  |
 | `test-size`         | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`. |
 | `architecture-docs` | Go        | Every Go package in scope and every direct `go.mod` requirement is named, as a whole path, in `architecture/**/*.md` ([architecture/README.md](../../architecture/README.md)).               |
 

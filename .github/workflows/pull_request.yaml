@@ -44,28 +44,20 @@ jobs:
             fi
           fi
 
-  terraform:
-    name: 'Terraform'
+  # Verifies the Makefile interface (.github/ci/CONTRACT.md) and exposes ci-config values.
+  contract:
+    name: 'Contract'
     needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
+    uses: ./.github/workflows/contract.yml
     permissions:
       contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Lint Terraform
-        id: lint-terraform
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/lint.sh terraform
 
-  actionlint:
-    name: 'Lint Workflows'
+  # ---------------------------------------------------------------------------
+  # CI product self-checks: lint and test the portable .github product itself.
+  # ---------------------------------------------------------------------------
+
+  ci-self-lint:
+    name: 'CI Self-Lint'
     needs: enforce-fork-contribution
     runs-on: ubuntu-latest
     container:
@@ -80,9 +72,29 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Action Lint
-        id: action-lint
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/lint.sh actionlint
+      - name: Lint CI Product
+        id: lint-ci-product
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash .github/ci/run_tests.sh lint
+
+  ci-self-test:
+    name: 'CI Self-Test'
+    needs: enforce-fork-contribution
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Test CI Product
+        id: test-ci-product
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash .github/ci/run_tests.sh small medium
 
   validate-action-versions:
     name: 'Validate Action SHAs'
@@ -116,146 +128,12 @@ jobs:
             exit 0
           fi
           echo "==> Auditing GitHub Actions workflow SHAs..."
-          .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/update-action-versions.sh --validate
+          .github/workflows/scripts/nix-run.sh --ci-only bash .github/workflows/scripts/update-action-versions.sh --validate
           echo "🟢 Success: All GitHub Action workflow SHAs are fully updated and pinned to their latest releases!"
-
-  validate-module-versions:
-    name: 'Validate Module Versions'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Verify Latest Module Versions
-        id: verify-modules
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if [[ ! "$BASE_REF" =~ ^[a-zA-Z0-9_./-]+$ ]]; then
-            echo "Error: Unsafe characters detected in BASE_REF: $BASE_REF" >&2
-            exit 1
-          fi
-          echo "==> Checking for example modifications..."
-          if ! git diff --name-only "origin/$BASE_REF" HEAD | grep -q "^examples/"; then
-            echo "No changes to examples/ detected. Skipping validation."
-            exit 0
-          fi
-          echo "==> Auditing Terraform module versions..."
-          .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/update-modules.sh --validate
-          echo "🟢 Success: All module versions are fully updated to their latest releases!"
-
-  eslint:
-    name: 'Lint Scripts'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: ESLint Check
-        id: eslint-check
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/lint.sh eslint
-
-  script-tests:
-    name: 'Workflow Script Unit Tests'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Run Script Tests
-        id: run-script-tests
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh workflow-scripts
-
-  agent-script-tests:
-    name: 'Agent Script Unit Tests'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Run Agent Script Tests
-        id: run-agent-script-tests
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh agent-scripts
-
-  dev-env-specs:
-    name: 'Dev Environment Specs'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Run Dev Environment Specs
-        id: run-dev-env-specs
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh dev-env
-
-  shellcheck:
-    name: 'Shellcheck'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Shell Check
-        id: shell-check
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/lint.sh shellcheck
 
   validate-commit-message:
     name: 'Validate Commit Message'
-    needs: enforce-fork-contribution
+    needs: [enforce-fork-contribution, contract]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
@@ -274,6 +152,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ github.event.number }}
+          PRODUCT_PATHS: ${{ needs.contract.outputs.product_paths }}
         with:
           script: |
             const scriptPath = `${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/validate-commit-message.js`;
@@ -298,38 +177,26 @@ jobs:
           fetch-depth: 0
       - name: Check for secrets
         id: check-for-secrets
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/lint.sh gitleaks
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash -c 'gitleaks detect --no-banner -v --no-git && gitleaks detect --no-banner -v'
         continue-on-error: true
 
-  test-compile-check:
-    name: 'Test Compile Check'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Compile Check
-        id: compile-check
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh compile
+  # ---------------------------------------------------------------------------
+  # Repository quality gates: everything below talks to the repository only
+  # through the Makefile contract targets.
+  # ---------------------------------------------------------------------------
 
-  lint-tests:
-    name: 'Lint Tests'
-    needs: enforce-fork-contribution
+  lint:
+    name: 'Lint'
+    needs: [enforce-fork-contribution, contract]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
     steps:
       - name: Checkout Repository
         id: checkout-repository
@@ -337,19 +204,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Compile Check
-        id: compile-check
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/lint.sh tests
+      - name: make lint
+        id: make-lint
+        run: .github/workflows/scripts/nix-run.sh make lint
 
-  unit-tests:
-    name: 'Unit Tests'
-    needs: enforce-fork-contribution
+  build:
+    name: 'Build'
+    needs: [enforce-fork-contribution, contract]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
     steps:
       - name: Checkout Repository
         id: checkout-repository
@@ -357,19 +227,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Run Unit Tests
-        id: run-unit-tests
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh unit
+      - name: make build
+        id: make-build
+        run: .github/workflows/scripts/nix-run.sh make build
 
-  rule-check:
-    name: 'Static Rule Checks'
-    needs: enforce-fork-contribution
+  test-small:
+    name: 'Test (small)'
+    needs: [enforce-fork-contribution, contract]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
     steps:
       - name: Checkout Repository
         id: checkout-repository
@@ -377,36 +250,60 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Run Static Rule Checks
-        id: run-rule-checks
-        # TEMPORARY: the rulecheck findings listed in the PR that adds this are fixed in the next PR,
-        # which removes this line. Do not add findings to the baseline instead.
-        continue-on-error: true
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh rulecheck
-      - name: Publish Verification Summary
-        id: publish-verification-summary
-        if: always()
+      - name: make test-small
+        id: make-test-small
+        run: .github/workflows/scripts/nix-run.sh make test-small
+
+  test-medium:
+    name: 'Test (medium)'
+    needs: [enforce-fork-contribution, contract]
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: make test-medium
+        id: make-test-medium
+        run: .github/workflows/scripts/nix-run.sh make test-medium
+
+  deps-check:
+    name: 'Dependency Check'
+    needs: [enforce-fork-contribution, contract]
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CI: 'true'
+      CI_RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: make deps-check
+        id: make-deps-check
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if [[ -f verification-summary.md ]]; then
-            cat verification-summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [[ ! "$BASE_REF" =~ ^[a-zA-Z0-9_./-]+$ ]]; then
+            echo "Error: Unsafe characters detected in BASE_REF: $BASE_REF" >&2
+            exit 1
           fi
-
-  acceptance-tests:
-    name: 'Acceptance Tests (No Relay)'
-    needs: enforce-fork-contribution
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout Repository
-        id: checkout-repository
-        # https://github.com/actions/checkout/releases
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Run Acceptance Tests
-        id: run-acc-tests
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh acc
+          export CI_BASE_REF="origin/$BASE_REF"
+          .github/workflows/scripts/nix-run.sh make deps-check

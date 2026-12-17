@@ -35,12 +35,16 @@ export default async ({ github, context, core, process }) => {
   if (hasReadyLabel) {
     core.info(`PR #${prNumber} requirements are not met. Removing "ready-to-merge" label.`);
     try {
-      await github.rest.issues.removeLabel({
-        owner,
-        repo,
-        issue_number: parseInt(prNumber, 10),
-        name: 'ready-to-merge',
-      });
+      await withRetry(
+        () =>
+          github.rest.issues.removeLabel({
+            owner,
+            repo,
+            issue_number: parseInt(prNumber, 10),
+            name: 'ready-to-merge',
+          }),
+        logRetries(core),
+      );
     } catch (err) {
       core.warning(`Could not remove "ready-to-merge" label: ${err.message}`);
     }

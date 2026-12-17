@@ -16,7 +16,18 @@ on:
 permissions: {}
 
 jobs:
+  contract:
+    name: 'Contract'
+    uses: ./.github/workflows/contract.yml
+    # The maintainer list comes from the default branch, not from the branch the release was
+    # dispatched from, so one reviewed place decides who may release.
+    with:
+      ref: ${{ github.event.repository.default_branch }}
+    permissions:
+      contents: read
+
   rc-release:
+    needs: contract
     name: 'RC Release'
     runs-on: ubuntu-latest
     container:
@@ -40,7 +51,7 @@ jobs:
         # https://github.com/actions/github-script/releases
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          TERRAFORM_MAINTAINERS: '["matttrach"]'
+          RELEASE_MAINTAINERS: ${{ needs.contract.outputs.release_maintainers }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -52,7 +63,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           EXPECTED_TYPE: rc
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/validate-tag.sh
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash .github/workflows/scripts/validate-tag.sh
       - name: 'Create and Push RC Tag'
         id: create-push-rc-tag
         # https://github.com/actions/github-script/releases
@@ -80,7 +91,7 @@ jobs:
         env:
           WORKSPACE: ${{ github.workspace }}
           TAG: ${{ steps.create-push-rc-tag.outputs.tag }}
-        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/prepare-release-dir.sh
+        run: .github/workflows/scripts/nix-run.sh --ci-only bash .github/workflows/scripts/prepare-release-dir.sh
       - name: 'Retrieve GPG Credentials'
         id: retrieve-gpg-credentials
         # https://github.com/rancher-eio/read-vault-secrets/commits
@@ -92,6 +103,7 @@ jobs:
             secret/data/github/repo/${{ github.repository }}/signing/gpg privateKey | GPG_KEY
       - name: 'Setup Go'
         id: setup-go
+        if: hashFiles(format('tags/{0}/go.mod', steps.create-push-rc-tag.outputs.tag)) != ''
         # https://github.com/actions/setup-go/releases
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert';
 
 test('get-target-pr.js tests', async (t) => {
-  const { default: getTargetPR } = await import('../get-target-pr.js');
+  const { default: getTargetPR } = await import('../../get-target-pr.js');
 
   const createBaseMocks = () => {
     const infoLogs = [];
@@ -49,8 +49,8 @@ test('get-target-pr.js tests', async (t) => {
 
     const context = {
       repo: {
-        owner: 'rancher',
-        repo: 'terraform-provider-file',
+        owner: 'example-org',
+        repo: 'example-repo',
       },
       payload: {},
     };
@@ -153,8 +153,8 @@ test('get-target-pr.js tests', async (t) => {
             state: 'open',
             base: {
               repo: {
-                owner: { login: 'rancher' },
-                name: 'terraform-provider-file',
+                owner: { login: 'example-org' },
+                name: 'example-repo',
               },
             },
           },
@@ -207,8 +207,8 @@ test('get-target-pr.js tests', async (t) => {
             state: 'closed',
             base: {
               repo: {
-                owner: { login: 'rancher' },
-                name: 'terraform-provider-file',
+                owner: { login: 'example-org' },
+                name: 'example-repo',
               },
             },
           },
@@ -296,8 +296,8 @@ test('get-target-pr.js tests', async (t) => {
               state: 'open',
               base: {
                 repo: {
-                  owner: { login: 'rancher' },
-                  name: 'terraform-provider-file',
+                  owner: { login: 'example-org' },
+                  name: 'example-repo',
                 },
               },
             },
@@ -306,8 +306,8 @@ test('get-target-pr.js tests', async (t) => {
               state: 'open',
               base: {
                 repo: {
-                  owner: { login: 'rancher' },
-                  name: 'terraform-provider-file',
+                  owner: { login: 'example-org' },
+                  name: 'example-repo',
                 },
               },
             },
@@ -370,7 +370,7 @@ test('get-target-pr.js tests', async (t) => {
               base: {
                 repo: {
                   owner: null, // missing owner
-                  name: 'terraform-provider-file',
+                  name: 'example-repo',
                 },
               },
             },

@@ -5,6 +5,7 @@ import { execFileSync } from 'child_process';
 import fs from 'node:fs/promises';
 import { logRetries } from './lib/log-retries.js';
 import { withRetry } from './lib/with-retry.js';
+import { describeProductPaths, nonProductLabel, parseProductPaths, touchesProduct } from './product-paths.js';
 
 const COMMENT_SIGNATURE = '<!-- auto-merge-verification-signature -->';
 
@@ -45,8 +46,12 @@ export default async ({ github, context, core, process }) => {
     logRetries(core),
   );
 
-  const affectsProduct = files.some((f) => f.filename.startsWith('internal/'));
-  core.info(`PR #${prNumber} affects product (contains changes inside 'internal/'): ${affectsProduct}`);
+  // Product paths come from the CI contract (CI_PRODUCT_PATHS); an empty list means every path is product.
+  const productPaths = parseProductPaths(process.env.PRODUCT_PATHS);
+  const affectsProduct = touchesProduct(files, productPaths);
+  core.info(
+    `PR #${prNumber} affects product (contains changes inside ${describeProductPaths(productPaths)}): ${affectsProduct}`,
+  );
 
   core.info(`Fetching PR #${prNumber} commits to craft squash message...`);
   const commits = await withRetry(
@@ -80,6 +85,7 @@ export default async ({ github, context, core, process }) => {
       core,
       commitsList,
       affectsProduct,
+      productPaths,
       process,
       feedback: validationError,
     });
@@ -90,7 +96,12 @@ export default async ({ github, context, core, process }) => {
       continue;
     }
 
-    const { valid, reason } = validateCommitTitle(conventionalMsg.commitTitle, affectsProduct);
+    const { valid, reason } = validateSquashMessage(
+      conventionalMsg.commitTitle,
+      conventionalMsg.commitMessage,
+      affectsProduct,
+      productPaths,
+    );
     if (valid) {
       isValid = true;
       break;
@@ -109,38 +120,27 @@ export default async ({ github, context, core, process }) => {
       `Generated AI Conventional Squash Message is VALID:\nTitle: ${mergeParams.commit_title}\nBody:\n${mergeParams.commit_message}`,
     );
   } else {
-    // Fallback: Default to the initial commit message, appending "fix: " if it doesn't already have a type
+    // Fallback: Default to the initial commit message, prefixing "fix: " ("chore: " for non-product changes) if it has no type
     const initialMsgFull = commits[0]?.commit?.message || `squash PR #${prNumber}`;
     const msgLines = initialMsgFull.split('\n');
-    let defaultTitle = msgLines[0].trim();
+    const defaultTitle = fallbackTitle(msgLines[0].trim(), affectsProduct);
+    if (defaultTitle.downgraded) {
+      core.warning(
+        `Downgraded fallback commit title to "${defaultTitle.title}" to prevent incorrect SemVer bump on non-product change.`,
+      );
+    }
     const defaultBodyLines = msgLines.slice(1);
 
     defaultBodyLines.push('');
     defaultBodyLines.push('Original Commits:');
     defaultBodyLines.push(commitsList);
-    const defaultBody = defaultBodyLines.join('\n').trim();
-
-    const CONVENTIONAL_COMMIT_REGEXP =
-      /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|env|dev)(?:\([^)]+\))?(!?): .+/i;
-    const hasType = CONVENTIONAL_COMMIT_REGEXP.test(defaultTitle);
-    if (!hasType) {
-      defaultTitle = `fix: ${defaultTitle}`;
-    } else if (!affectsProduct) {
-      const typeMatch = defaultTitle.match(/^([a-z]+)(?:\([^)]+\))?(!?):/i);
-      if (typeMatch) {
-        const type = typeMatch[1].toLowerCase();
-        const hasExclamation = typeMatch[2] === '!';
-
-        if (type === 'feat' || type === 'refactor' || hasExclamation) {
-          defaultTitle = defaultTitle.replace(/^([a-z]+)/i, 'chore').replace('!:', ':');
-          core.warning(
-            `Downgraded fallback commit title to "${defaultTitle}" to prevent incorrect SemVer bump on non-product change.`,
-          );
-        }
-      }
+    let defaultBody = defaultBodyLines.join('\n').trim();
+    if (!affectsProduct) {
+      // Original commit bodies may carry BREAKING CHANGE footers; keep them from bumping semver.
+      defaultBody = neutralizeBreakingFooters(defaultBody);
     }
 
-    mergeParams.commit_title = defaultTitle;
+    mergeParams.commit_title = defaultTitle.title;
     mergeParams.commit_message = defaultBody;
     core.info(
       `Using safe, initial-commit conventional fallback message:\nTitle: ${mergeParams.commit_title}\nBody:\n${mergeParams.commit_message}`,
@@ -165,7 +165,10 @@ export default async ({ github, context, core, process }) => {
       '--body',
       mergeParams.commit_message,
     ];
-    execFileSync('gh', args, { env: { ...process.env, GH_TOKEN: process.env.MERGE_TOKEN } });
+    await withRetry(
+      () => execFileSync('gh', args, { env: { ...process.env, GH_TOKEN: process.env.MERGE_TOKEN } }),
+      logRetries(core),
+    );
     core.info(`PR #${prNumber} auto-merge enabled/merged successfully via GitHub CLI!`);
   } catch (err) {
     core.warning(`Failed to enable auto-merge via gh CLI: ${err.message}. Retrying direct merge via gh CLI...`);
@@ -180,7 +183,10 @@ export default async ({ github, context, core, process }) => {
         '--body',
         mergeParams.commit_message,
       ];
-      execFileSync('gh', args, { env: { ...process.env, GH_TOKEN: process.env.MERGE_TOKEN } });
+      await withRetry(
+        () => execFileSync('gh', args, { env: { ...process.env, GH_TOKEN: process.env.MERGE_TOKEN } }),
+        logRetries(core),
+      );
       core.info(`PR #${prNumber} merged directly via gh CLI successfully!`);
     } catch (directErr) {
       core.warning(`Failed direct merge via gh CLI: ${directErr.message}. Retrying REST API merge with merge token...`);
@@ -196,20 +202,29 @@ export default async ({ github, context, core, process }) => {
 };
 
 /**
+ * Builds the commit-type rules given to Copilot. Non-product changes may only use types
+ * that do not trigger a release on release-please.
+ * @param {boolean} affectsProduct - Whether the pull request touches the product paths
+ * @param {string[]} productPaths - Prefixes from parseProductPaths
+ * @returns {string} Prompt directive
+ */
+export function safetyDirective(affectsProduct, productPaths = []) {
+  if (!affectsProduct) {
+    return `CRITICAL REGULATORY CONSTRAINT: None of the files modified in this PR are inside the product paths (${describeProductPaths(productPaths)}). This is a non-product change (e.g. docs, tests, CI workflows).
+Therefore, you MUST NOT use the 'feat', 'fix' or 'refactor' commit types, you MUST NOT use the '!' breaking-change indicator, and you MUST NOT write a 'BREAKING CHANGE' footer anywhere in the body (each of these triggers a release or semver bump on release-please).
+Instead, you MUST use 'chore', 'ci', 'docs', 'style', 'test', or 'build' as the commit type (e.g. 'chore: update workflows' or 'test: add unit coverage').`;
+  }
+  return `Allowed types include: 'fix', 'feat', 'refactor', 'chore', 'docs', 'style', 'test'.
+Use 'feat' for new features, 'fix' for bug fixes, and 'refactor' for code restructurings. Use '!' (e.g. 'feat!:') if there is a breaking change.`;
+}
+
+/**
  * Invokes the Copilot CLI inside the Nix environment to consolidate commit history into a high-quality Conventional Commit.
  */
-async function craftSquashCommitMessage({ core, commitsList, affectsProduct, process, feedback }) {
+async function craftSquashCommitMessage({ core, commitsList, affectsProduct, productPaths, process, feedback }) {
   core.info('Invoking Copilot Agent CLI to craft Conventional Squash Commit Message...');
 
-  let safetyDirective;
-  if (!affectsProduct) {
-    safetyDirective = `CRITICAL REGULATORY CONSTRAINT: None of the files modified in this PR are inside the 'internal/' folder. This is a non-product change (e.g. docs, tests, CI workflows).
-Therefore, you MUST NOT use the 'feat' or 'refactor' commit types, and you MUST NOT use the '!' breaking-change indicator (which incorrectly trigger minor/major semver bumps on release-please).
-Instead, you MUST use 'chore', 'ci', 'docs', 'style', 'test', or 'fix' as the commit type (e.g. 'chore: update workflows' or 'test: add unit coverage').`;
-  } else {
-    safetyDirective = `Allowed types include: 'fix', 'feat', 'refactor', 'chore', 'docs', 'style', 'test'.
-Use 'feat' for new features, 'fix' for bug fixes, and 'refactor' for code restructurings. Use '!' (e.g. 'feat!:') if there is a breaking change.`;
-  }
+  const directive = safetyDirective(affectsProduct, productPaths);
 
   let feedbackSection = '';
   if (feedback) {
@@ -221,7 +236,7 @@ Given the following list of commits from a pull request, draft a clean, high-qua
 
 The first line of your response MUST be exactly the subject line matching the Conventional Commits format: 'type: description' (e.g. 'feat: support dynamic login').
 
-${safetyDirective}${feedbackSection}
+${directive}${feedbackSection}
 
 Don't use component scopes, just use 'type: description' or 'type!: description'.
 Subject lines must not exceed 70 characters due to a GitHub limitation.
@@ -237,14 +252,21 @@ ${commitsList}
 
     const nixRunScript = `${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/nix-run.sh`;
     const promptContent = (await fs.readFile(promptFile, 'utf8')) || '';
-    const args = ['copilot', '-s', '--yolo', '-p', promptContent];
-    const output = execFileSync(nixRunScript, args, {
-      env: {
-        ...process.env,
-        GITHUB_TOKEN: process.env.GITHUB_TOKEN,
-        COPILOT_GITHUB_TOKEN: process.env.GITHUB_TOKEN,
-      },
-    })
+    const args = ['--ci-only', 'copilot', '-s', '--yolo', '-p', promptContent];
+    // Copilot calls a remote model, so transient failures (timeouts, rate limits, 5xx) are retried.
+    const output = (
+      await withRetry(
+        () =>
+          execFileSync(nixRunScript, args, {
+            env: {
+              ...process.env,
+              GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+              COPILOT_GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+            },
+          }),
+        logRetries(core),
+      )
+    )
       .toString()
       .trim();
 
@@ -268,7 +290,7 @@ ${commitsList}
 /**
  * Validates a single commit title against Conventional Commits and strict product-boundary semver rules.
  */
-function validateCommitTitle(title, affectsProduct) {
+export function validateCommitTitle(title, affectsProduct, productPaths = []) {
   const CONVENTIONAL_COMMIT_REGEXP =
     /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|env|dev)(?:\([^)]+\))?(!?): .+/i;
 
@@ -285,15 +307,78 @@ function validateCommitTitle(title, affectsProduct) {
   const hasExclamation = match[2] === '!';
 
   if (!affectsProduct) {
-    if (type === 'feat' || type === 'refactor' || hasExclamation) {
+    if (type === 'feat' || type === 'refactor' || type === 'fix' || hasExclamation) {
       return {
         valid: false,
-        reason: `Non-product change (outside 'internal/') must NOT use 'feat', 'refactor', or '!' breaking-change indicators (which trigger incorrect minor/major semver bumps on release-please).`,
+        reason: `${nonProductLabel(productPaths)} must NOT use 'feat', 'refactor', 'fix', or '!' breaking-change indicators (which trigger incorrect semver bumps on release-please).`,
       };
     }
   }
 
   return { valid: true };
+}
+
+// Matches a breaking-change note at the start of a line, optionally behind list or quote
+// markers, the way conventional-commit parsers read note keywords (case-insensitive).
+const BREAKING_FOOTER_REGEXP = /^([\s|*>-]*)BREAKING[ -]CHANGE(?=[:\s]|$)/gim;
+
+/**
+ * Validates a full squash message: the title rules of validateCommitTitle plus, for
+ * non-product changes, no BREAKING CHANGE footer in the body.
+ * @param {string} title - Squash commit title
+ * @param {string} body - Squash commit body
+ * @param {boolean} affectsProduct - Whether the pull request touches the product paths
+ * @param {string[]} productPaths - Prefixes from parseProductPaths
+ * @returns {{valid: boolean, reason?: string}} Validation result
+ */
+export function validateSquashMessage(title, body, affectsProduct, productPaths = []) {
+  const titleResult = validateCommitTitle(title, affectsProduct, productPaths);
+  if (!titleResult.valid) {
+    return titleResult;
+  }
+  if (!affectsProduct && new RegExp(BREAKING_FOOTER_REGEXP.source, 'im').test(body || '')) {
+    return {
+      valid: false,
+      reason: `${nonProductLabel(productPaths)} must NOT include a 'BREAKING CHANGE' footer in the body (which triggers a major semver bump on release-please).`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Rewrites BREAKING CHANGE footers so release tooling no longer reads them as notes.
+ * Used for the fallback squash body of non-product changes.
+ * @param {string} text - Commit body
+ * @returns {string} Body with breaking-change notes relabelled
+ */
+export function neutralizeBreakingFooters(text) {
+  return text.replace(BREAKING_FOOTER_REGEXP, '$1Non-product note (no release impact)');
+}
+
+/**
+ * Builds the fallback squash title from the first commit's title when Copilot could not
+ * produce a valid one. Untyped titles get "fix" ("chore" outside the product), and
+ * version-bumping types outside the product are downgraded to "chore".
+ * @param {string} title - First line of the initial commit message
+ * @param {boolean} affectsProduct - Whether the pull request touches the product paths
+ * @returns {{title: string, downgraded: boolean}} The title and whether its type was downgraded
+ */
+export function fallbackTitle(title, affectsProduct) {
+  const CONVENTIONAL_COMMIT_REGEXP =
+    /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|env|dev)(?:\([^)]+\))?(!?): .+/i;
+  if (!CONVENTIONAL_COMMIT_REGEXP.test(title)) {
+    // Non-product changes must not trigger a release, so they fall back to "chore".
+    return { title: `${affectsProduct ? 'fix' : 'chore'}: ${title}`, downgraded: false };
+  }
+  if (!affectsProduct) {
+    const typeMatch = title.match(/^([a-z]+)(?:\([^)]+\))?(!?):/i);
+    const type = typeMatch[1].toLowerCase();
+    const hasExclamation = typeMatch[2] === '!';
+    if (type === 'feat' || type === 'refactor' || type === 'fix' || hasExclamation) {
+      return { title: title.replace(/^([a-z]+)/i, 'chore').replace('!:', ':'), downgraded: true };
+    }
+  }
+  return { title, downgraded: false };
 }
 
 /**

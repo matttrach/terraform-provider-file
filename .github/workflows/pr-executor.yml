@@ -10,6 +10,14 @@ on:
 permissions: {}
 
 jobs:
+  # workflow_run and workflow_dispatch run from the default branch, so these values are trusted.
+  contract:
+    name: 'Contract'
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    uses: ./.github/workflows/contract.yml
+    permissions:
+      contents: read
+
   verify-pr:
     name: 'Verify PR'
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
@@ -70,7 +78,7 @@ jobs:
 
   merge-pr:
     name: 'Merge PR'
-    needs: verify-pr
+    needs: [verify-pr, contract]
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
@@ -93,7 +101,7 @@ jobs:
         uses: rancher-eio/read-vault-secrets@4c8f4e741954651c502bb7739c46ae1bad26b44d # @main
         with:
           secrets: |
-            github/token/rancher--terraform-provider-file--pull_requests--write token | GITHUB_MERGE_TOKEN
+            github/token/${{ github.repository_owner }}--${{ github.event.repository.name }}--pull_requests--write token | GITHUB_MERGE_TOKEN
 
       - name: Merge PR
         id: merge-pr
@@ -103,6 +111,7 @@ jobs:
           PR_NUMBER: ${{ needs.verify-pr.outputs.pr_number }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MERGE_TOKEN: ${{ env.GITHUB_MERGE_TOKEN }}
+          PRODUCT_PATHS: ${{ needs.contract.outputs.product_paths }}
         with:
           github-token: ${{ env.GITHUB_MERGE_TOKEN }}
           script: |

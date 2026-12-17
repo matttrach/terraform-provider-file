@@ -1,7 +1,7 @@
 // verify-pr-requirements.mjs - Read-only validation script for a single Pull Request.
 // Conforms to github-script.instructions.md guidelines.
 
-import { tallyThreads } from '../../../tools/copilot-audit/lib/tally.js';
+import { tallyThreads } from './lib/copilot-tally.js';
 import { logRetries } from './lib/log-retries.js';
 import { withRetry } from './lib/with-retry.js';
 
@@ -283,11 +283,15 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
   if (!hasAiReview && !isDependabot) {
     core.info(`Checking PR comments for Copilot pass feedback...`);
     try {
-      const comments = await github.paginate(github.rest.issues.listComments, {
-        owner,
-        repo,
-        issue_number: pr.number,
-      });
+      const comments = await withRetry(
+        () =>
+          github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number: pr.number,
+          }),
+        logRetries(core),
+      );
       const hasCopilotPass = comments.some((c) => {
         const body = c.body || '';
         const author = c.user?.login || '';

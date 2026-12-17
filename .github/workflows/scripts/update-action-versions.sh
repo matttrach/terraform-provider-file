@@ -6,6 +6,10 @@
 
 set -euo pipefail
 
+# Remote calls (gh api) go through retry_remote: transient errors only, backoff of at least 3s.
+# shellcheck source=SCRIPTDIR/lib/retry.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/retry.sh"
+
 show_help() {
   cat <<EOF
 Usage: update-action-versions.sh [options]
@@ -15,41 +19,14 @@ to their latest available releases.
 
 Options:
   --list-actions       List all actions used in workflow files and their current versions.
-  --validate           Check if all actions are up to date. Exits 1 if updates are needed.
+  --validate           Check if all actions are up to date. Exits 1 if updates are needed
+                       or a release lookup fails.
   -h, --help           Show this help message and exit.
 
 Examples:
   .github/workflows/scripts/update-action-versions.sh --list-actions
   .github/workflows/scripts/update-action-versions.sh
 EOF
-}
-
-# Safely executes a command with retry and exponential backoff
-# Usage: run_with_retry cmd args...
-run_with_retry() {
-  local max_attempts=5
-  local base_delay=2
-  local attempt=1
-  local exit_code=0
-
-  while true; do
-    if "$@"; then
-      return 0
-    else
-      exit_code=$?
-    fi
-
-    if [[ ${attempt} -ge ${max_attempts} ]]; then
-      echo "Error: Command '$*' failed after ${max_attempts} attempts." >&2
-      return ${exit_code}
-    fi
-
-    local delay
-    delay=$((base_delay * (2 ** (attempt - 1))))
-    echo "Warning: Command failed (exit code ${exit_code}). Retrying in ${delay} seconds (attempt ${attempt}/${max_attempts})..." >&2
-    sleep "${delay}"
-    attempt=$((attempt + 1))
-  done
 }
 
 list_current_actions() {
@@ -114,6 +91,8 @@ list_current_actions() {
 update_workflow_releases() {
   local mode="${1:-update}"
   local outdated=false
+  # A release that could not be looked up is unchecked, so --validate must not pass on it.
+  local unchecked=0
   local workflows
   workflows=$(find .github/workflows -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null || echo "")
 
@@ -142,19 +121,21 @@ update_workflow_releases() {
 
       # Get latest release tag
       local tag
-      tag=$(run_with_retry gh api "/repos/${repo}/releases/latest" --jq '.tag_name' 2>/dev/null || echo "")
+      tag=$(retry_remote gh api "/repos/${repo}/releases/latest" --jq '.tag_name' 2>/dev/null || echo "")
 
       if [[ -z "${tag}" || "${tag}" == "null" ]]; then
         echo "Failed to get latest tag for ${repo}" >&2
+        unchecked=$((unchecked + 1))
         continue
       fi
 
       # Get commit sha for tag
       local sha
-      sha=$(run_with_retry gh api "/repos/${repo}/commits/${tag}" --jq '.sha' 2>/dev/null || echo "")
+      sha=$(retry_remote gh api "/repos/${repo}/commits/${tag}" --jq '.sha' 2>/dev/null || echo "")
 
       if [[ -z "${sha}" ]]; then
         echo "Failed to get commit SHA for ${repo} tag ${tag}" >&2
+        unchecked=$((unchecked + 1))
         continue
       fi
 
@@ -209,6 +190,9 @@ update_workflow_releases() {
   if [[ "${mode}" == "validate" ]]; then
     if [[ "${outdated}" == "true" ]]; then
       echo "Validation failed: One or more actions are out of date." >&2
+      return 1
+    elif [[ "${unchecked}" -gt 0 ]]; then
+      echo "Validation failed: ${unchecked} release lookup(s) failed, so those actions were not checked." >&2
       return 1
     else
       echo "Validation passed: All actions are up to date." >&2

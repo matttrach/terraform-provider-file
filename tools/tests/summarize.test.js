@@ -8,7 +8,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
-const repoRoot = path.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
+const repoRoot = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const summarizeScript = path.join(repoRoot, 'test', 'summarize.sh');
 
 test('test/summarize.sh behavior and output validation', async (t) => {

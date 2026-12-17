@@ -2,7 +2,7 @@
 #
 # Helper: update-modules.sh
 # Description: Dynamically detects and updates all Terraform Registry module references in all .tf files to their latest registry versions.
-# Usage: .github/workflows/scripts/update-modules.sh
+# Usage: tools/update-modules.sh
 
 set -euo pipefail
 
@@ -20,8 +20,8 @@ Options:
   -h, --help           Show this help message and exit.
 
 Examples:
-  .github/workflows/scripts/update-modules.sh --list-modules
-  .github/workflows/scripts/update-modules.sh
+  tools/update-modules.sh --list-modules
+  tools/update-modules.sh
 EOF
 }
 

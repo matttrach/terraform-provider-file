@@ -1,10 +1,15 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js';
+import { describeProductPaths, nonProductLabel, parseProductPaths, touchesProduct } from './product-paths.js';
 
 /**
  * Validates a single commit title against Conventional Commits and strict product-boundary semver rules.
  * This function is fully exported and modular for clean reuse across different workflows and scripts!
+ * `productPaths` (from CI_PRODUCT_PATHS) is only used to word error messages.
  */
-export function validateCommitTitle(title, affectsProduct, isMerge) {
+export function validateCommitTitle(title, affectsProduct, isMerge, productPaths = []) {
   // Allow and skip standard git merge commits (which have multiple parents)
   if (isMerge) {
     return { valid: true, isMerge: true };
@@ -33,7 +38,7 @@ export function validateCommitTitle(title, affectsProduct, isMerge) {
     if (type === 'feat' || type === 'refactor' || type === 'fix' || hasExclamation) {
       return {
         valid: false,
-        reason: `Non-product change (outside 'internal/') must NOT use 'feat', 'refactor', fix, or '!' breaking-change indicators (which trigger incorrect minor/major semver bumps on release-please).`,
+        reason: `${nonProductLabel(productPaths)} must NOT use 'feat', 'refactor', fix, or '!' breaking-change indicators (which trigger incorrect minor/major semver bumps on release-please).`,
       };
     }
   }
@@ -42,9 +47,41 @@ export function validateCommitTitle(title, affectsProduct, isMerge) {
 }
 
 /**
- * Main GHA Script runner function executed inside pull_request.yaml
+ * cspell's exit status when it ran and found misspellings; the words are on stdout.
  */
-export default async ({ github, context, core, process }) => {
+const CSPELL_ISSUES_FOUND = 1;
+
+/**
+ * Default spell checker: pipes the subject line through cspell (via nix-run) and returns the
+ * misspelled words (newline separated, empty when clean). Throws when cspell cannot run.
+ */
+export function cspellSpellCheck(subjectLine, env) {
+  // No shell: the workspace path is passed as the executable, so spaces or shell metacharacters
+  // in it are never interpreted.
+  const nixRun = path.join(env.GITHUB_WORKSPACE, '.github', 'workflows', 'scripts', 'nix-run.sh');
+  try {
+    return execFileSync(nixRun, ['--ci-only', 'cspell', 'stdin', '--quiet', '--words-only'], {
+      input: subjectLine,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+  } catch (err) {
+    // cspell exits 1 when it finds misspellings, so execFileSync throws with the words on stdout.
+    // Anything else (no output, another status) means cspell could not run.
+    const words = err.stdout?.toString().trim();
+    if (err.status === CSPELL_ISSUES_FOUND && words) {
+      return words;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Main GHA Script runner function executed inside pull_request.yaml
+ * `spellCheck` is injectable so small tests can stay hermetic (no subprocesses).
+ */
+export default async ({ github, context, core, process, spellCheck = cspellSpellCheck }) => {
   const prNumber = process.env.PR_NUMBER || context.payload.pull_request?.number || context.issue.number;
   if (!prNumber) {
     throw new Error('Could not determine pull request number from context');
@@ -54,21 +91,31 @@ export default async ({ github, context, core, process }) => {
   const repo = context.repo.repo;
 
   core.info(`Retrieving commit messages for PR #${prNumber}...`);
-  const commits = await github.paginate(github.rest.pulls.listCommits, {
-    owner,
-    repo,
-    pull_number: prNumber,
-  });
+  const commits = await withRetry(
+    () =>
+      github.paginate(github.rest.pulls.listCommits, {
+        owner,
+        repo,
+        pull_number: prNumber,
+      }),
+    logRetries(core),
+  );
 
   core.info(`Retrieving changed files list for PR #${prNumber}...`);
-  const files = await github.paginate(github.rest.pulls.listFiles, {
-    owner,
-    repo,
-    pull_number: prNumber,
-  });
+  const files = await withRetry(
+    () =>
+      github.paginate(github.rest.pulls.listFiles, {
+        owner,
+        repo,
+        pull_number: prNumber,
+      }),
+    logRetries(core),
+  );
 
-  const prAffectsProduct = files.some((f) => f.filename.startsWith('internal/'));
-  core.info(`PR #${prNumber} contains changes inside 'internal/': ${prAffectsProduct}`);
+  // Product paths come from the CI contract (CI_PRODUCT_PATHS); an empty list means every path is product.
+  const productPaths = parseProductPaths(process.env.PRODUCT_PATHS);
+  const prAffectsProduct = touchesProduct(files, productPaths);
+  core.info(`PR #${prNumber} contains changes inside ${describeProductPaths(productPaths)}: ${prAffectsProduct}`);
 
   let allPassed = true;
 
@@ -82,17 +129,22 @@ export default async ({ github, context, core, process }) => {
     let affectsProduct = prAffectsProduct;
     if (c.sha && typeof github?.rest?.repos?.getCommit === 'function') {
       try {
-        const commitDetail = await github.rest.repos.getCommit({
-          owner,
-          repo,
-          ref: c.sha,
-        });
+        const commitDetail = await withRetry(
+          () =>
+            github.rest.repos.getCommit({
+              owner,
+              repo,
+              ref: c.sha,
+            }),
+          logRetries(core),
+        );
         const commitFiles = commitDetail.data?.files || [];
         if (commitFiles.length > 0) {
-          affectsProduct = commitFiles.some((f) => f.filename.startsWith('internal/'));
+          affectsProduct = touchesProduct(commitFiles, productPaths);
         }
-      } catch {
+      } catch (err) {
         // Fall back to prAffectsProduct on fetch failure
+        core.info(`Could not fetch files for commit ${c.sha} (${err.message}); using PR-level product scope.`);
       }
     }
 
@@ -117,7 +169,7 @@ export default async ({ github, context, core, process }) => {
     const isMerge = isMergeCommit && /^Merge\s+/i.test(subjectLine);
 
     // 3. Prefix & Semver Check
-    const { valid, reason } = validateCommitTitle(subjectLine, affectsProduct, isMerge);
+    const { valid, reason } = validateCommitTitle(subjectLine, affectsProduct, isMerge, productPaths);
     if (!valid) {
       core.error(`Error: ${reason}`);
       allPassed = false;
@@ -133,7 +185,7 @@ export default async ({ github, context, core, process }) => {
       const hasBreakingFooter = /(^|\s)BREAKING[ -]CHANGE:/m.test(message);
       if (hasBreakingFooter) {
         core.error(
-          "Error: Non-product change (outside 'internal/') must NOT use 'BREAKING CHANGE:' or 'BREAKING-CHANGE:' footers (which trigger unexpected SemVer major releases on release-please).",
+          `Error: ${nonProductLabel(productPaths)} must NOT use 'BREAKING CHANGE:' or 'BREAKING-CHANGE:' footers (which trigger unexpected SemVer major releases on release-please).`,
         );
         allPassed = false;
         continue;
@@ -143,13 +195,7 @@ export default async ({ github, context, core, process }) => {
     // 5. Spell Check
     if (!isMerge) {
       try {
-        const cspellCmd = `${process.env.GITHUB_WORKSPACE}/.github/workflows/scripts/nix-run.sh cspell stdin --quiet --words-only`;
-        const words = execSync(cspellCmd, {
-          input: subjectLine,
-          stdio: ['pipe', 'pipe', 'ignore'],
-        })
-          .toString()
-          .trim();
+        const words = spellCheck(subjectLine, process.env);
 
         if (words) {
           core.error(`Error: Commit message contains spelling errors on: ${words.replace(/\r?\n/g, ', ')}`);
