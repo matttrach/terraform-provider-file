@@ -1,3 +1,5 @@
+//go:build medium
+
 package basic
 
 import (
@@ -9,6 +11,7 @@ import (
 )
 
 // This tests the example we are giving to docs.
+// product-map: file_local_snapshot create
 func TestSnapshotExample(t *testing.T) {
 	t.Parallel()
 

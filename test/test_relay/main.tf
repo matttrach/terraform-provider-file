@@ -8,6 +8,7 @@ provider "aws" {
   }
 }
 
+# rancher/access/aws needs a configured acme provider even though the domain is skipped.
 provider "acme" {
   server_url = "https://acme-staging-v02.api.letsencrypt.org/directory"
 }
@@ -18,7 +19,8 @@ locals {
   image        = "sles-15"
   ip           = chomp(data.http.myip.response_body)
 
-  home_remote_path = "/home/${local.username}"
+  home_remote_path   = "/home/${local.username}"
+  bundle_remote_path = "${local.home_remote_path}/bundle.tar.gz"
 }
 
 data "http" "myip" {
@@ -78,6 +80,8 @@ module "runner" {
   }
 }
 
+# The provider under test records how to reach the server it runs on. The large test compares this
+# file with the outputs, which exercises file_local against values from real infrastructure.
 resource "file_local" "server_info" {
   contents = jsonencode({
     ip   = module.runner.server.public_ip
@@ -87,28 +91,15 @@ resource "file_local" "server_info" {
   directory = path.root
 }
 
-resource "file_local" "remote_terraformrc" {
-  contents  = <<-EOT
-    provider_installation {
-      dev_overrides {
-        "rancher/file" = "${local.home_remote_path}/bin"
-      }
-      direct {
-        exclude = []
-      }
-    }
-  EOT
-  name      = ".terraformrc_remote"
-  directory = path.root
-}
-
 resource "terraform_data" "provision_test" {
   depends_on = [
     module.access,
     module.runner,
     file_local.server_info,
-    file_local.remote_terraformrc,
   ]
+  triggers_replace = {
+    bundle = filesha256(var.bundle_path)
+  }
   connection {
     type        = "ssh"
     user        = local.username
@@ -117,102 +108,58 @@ resource "terraform_data" "provision_test" {
     host        = module.runner.server.public_ip
   }
 
-  # Pre-create standard directories to avoid creation permissions and nested-directory issues
-  provisioner "remote-exec" {
-    inline = [
-      "mkdir -p ${local.home_remote_path}/bin"
-    ]
-  }
-
-  # 1. Copy the test and examples directories recursively (which creates /test and /examples)
+  # One archive of the provider source, test/ and examples/, built by the large test.
   provisioner "file" {
-    source      = "${path.root}/../../test"
-    destination = "${local.home_remote_path}/test"
+    source      = var.bundle_path
+    destination = local.bundle_remote_path
   }
 
-  provisioner "file" {
-    source      = "${path.root}/../../examples"
-    destination = "${local.home_remote_path}/examples"
-  }
-
-  # 2. Copy the precompiled test binary directly inside the newly created /test folder
-  provisioner "file" {
-    source      = "${path.root}/../spinning.test"
-    destination = "${local.home_remote_path}/test/spinning.test"
-  }
-
-  # 3. Copy the provider source code to compile natively inside the SLES VM with Go 1.26.0
-  provisioner "file" {
-    source      = "${path.root}/../../main.go"
-    destination = "${local.home_remote_path}/main.go"
-  }
-
-  provisioner "file" {
-    source      = "${path.root}/../../go.mod"
-    destination = "${local.home_remote_path}/go.mod"
-  }
-
-  provisioner "file" {
-    source      = "${path.root}/../../go.sum"
-    destination = "${local.home_remote_path}/go.sum"
-  }
-
-  provisioner "file" {
-    source      = "${path.root}/../../internal"
-    destination = "${local.home_remote_path}/internal"
-  }
-
-  # Copy the generated .terraformrc file natively
-  provisioner "file" {
-    source      = "${path.root}/.terraformrc_remote"
-    destination = "${local.home_remote_path}/test/.terraformrc"
-  }
-
-  # 4. Setup dependencies and execute the validation test
+  # Install the toolchain, compile the provider natively and run the medium suite. A failing test
+  # fails this provisioner, and so the apply and the large test.
   provisioner "remote-exec" {
     inline = [<<-EOT
       set -e
-      
+
       if command -v apt-get >/dev/null 2>&1; then
         echo "==> Detected Ubuntu/Debian, installing packages..."
         sudo apt-get update -y > /dev/null
-        sudo apt-get install -y git unzip curl procps htop jq > /dev/null
+        sudo apt-get install -y git unzip curl tar gzip > /dev/null
       elif command -v zypper >/dev/null 2>&1; then
         echo "==> Detected SLES/SUSE, installing packages..."
-        sudo zypper --non-interactive install unzip > /dev/null
+        sudo zypper --non-interactive install unzip tar gzip > /dev/null
       else
         echo "Error: Unknown OS package manager"
         exit 1
       fi
 
-      echo "==> Installing Terraform 1.5.7..."
-      curl -fsSL -O https://releases.hashicorp.com/terraform/1.5.7/terraform_1.5.7_linux_amd64.zip
-      unzip -o terraform_1.5.7_linux_amd64.zip > /dev/null
+      echo "==> Installing Terraform ${var.terraform_version}..."
+      curl -fsSL -O https://releases.hashicorp.com/terraform/${var.terraform_version}/terraform_${var.terraform_version}_linux_amd64.zip
+      unzip -o terraform_${var.terraform_version}_linux_amd64.zip > /dev/null
       sudo mv terraform /usr/local/bin/
-      rm terraform_1.5.7_linux_amd64.zip
+      rm terraform_${var.terraform_version}_linux_amd64.zip
 
-      echo "==> Installing Go 1.26.0..."
-      curl -fsSL -O https://go.dev/dl/go1.26.0.linux-amd64.tar.gz
+      echo "==> Installing Go ${var.go_version}..."
+      curl -fsSL -O https://go.dev/dl/go${var.go_version}.linux-amd64.tar.gz
       sudo rm -rf /usr/local/go
-      sudo tar -C /usr/local -xzf go1.26.0.linux-amd64.tar.gz
-      rm go1.26.0.linux-amd64.tar.gz
+      sudo tar -C /usr/local -xzf go${var.go_version}.linux-amd64.tar.gz
+      rm go${var.go_version}.linux-amd64.tar.gz
       export PATH=/usr/local/go/bin:$PATH
 
-      echo "==> Compiling provider binary natively with Go 1.26.0..."
+      echo "==> Unpacking the source bundle..."
       cd ${local.home_remote_path}
+      tar -xzf ${local.bundle_remote_path}
+      rm ${local.bundle_remote_path}
+
+      echo "==> Compiling the provider natively..."
       go build -o ${local.home_remote_path}/bin/terraform-provider-file .
 
-      echo "==> Configuring execution permissions..."
-      chmod +x ${local.home_remote_path}/bin/terraform-provider-file
-      chmod +x ${local.home_remote_path}/test/spinning.test
+      echo "==> Running the medium OS client tests..."
+      go test -tags=medium -count=1 -timeout=600s ./internal/...
 
-      echo "==> Running high-concurrency validation test on remote Linux kernel..."
+      echo "==> Running the medium terraform suite with Terraform ${var.terraform_version}..."
       cd ${local.home_remote_path}/test
       export REPO_ROOT="${local.home_remote_path}"
-      export TF_CLI_CONFIG_FILE="${local.home_remote_path}/test/.terraformrc"
-
-      # Execute the precompiled test binary directly on the Linux server!
-      ./spinning.test -test.v -test.run=TestLocalSpinningConcurrency -test.timeout=300s
+      go test -tags=medium -count=1 -p=1 -v -timeout=1500s ./...
     EOT
     ]
   }

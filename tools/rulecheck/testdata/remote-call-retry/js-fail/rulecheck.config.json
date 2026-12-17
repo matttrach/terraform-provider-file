@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "remote-call-retry": {
+      "js": {
+        "helperSource": "lib/with-retry.js",
+        "helperCopies": ["copies/with-retry.js"]
+      }
+    }
+  }
+}

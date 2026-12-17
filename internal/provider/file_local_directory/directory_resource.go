@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -231,6 +230,33 @@ func (r *LocalDirectoryResource) Delete(ctx context.Context, req resource.Delete
 	tflog.Debug(ctx, fmt.Sprintf("Response Object: %#v", *resp))
 }
 
+// ImportState imports an existing directory by its path.
+// The imported directory is the top level directory managed by the resource ('created'),
+// so destroying the resource removes the directory and everything in it, but not its parents.
+// The import id must match the configured path exactly, a different spelling of the same path plans a replacement.
 func (r *LocalDirectoryResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	dirPath := req.ID
+	if dirPath == "" {
+		resp.Diagnostics.AddError("Error importing directory: ", `invalid import id "", the import id is the path to the directory`)
+		return
+	}
+	perm, _, err := r.client.Read(dirPath)
+	if err != nil && (os.IsNotExist(err) || err.Error() == "directory not found") {
+		resp.Diagnostics.AddError("Error importing directory: ",
+			fmt.Sprintf("no directory found at %q, the import id is the path to the directory", dirPath))
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Error importing directory: ", err.Error())
+		return
+	}
+	hasher := sha256.New()
+	hasher.Write([]byte(dirPath))
+	state := LocalDirectoryResourceModel{
+		ID:          types.StringValue(hex.EncodeToString(hasher.Sum(nil))),
+		Path:        types.StringValue(dirPath),
+		Permissions: types.StringValue(perm),
+		Created:     types.StringValue(dirPath),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

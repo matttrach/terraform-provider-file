@@ -30,7 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/rancher/ci-image/nix:20260603-18
-    timeout-minutes: 30
+    # The large tier deploys a server and runs the medium suite on it; `make testlarge` stops at
+    # 50 minutes, which leaves time to destroy the relay before the job is cancelled.
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -70,10 +72,52 @@ jobs:
           IDENTIFIER: ${{github.run_id}}
         run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh acc-relay
 
+  # test/run_tests.sh cleans up on any exit it sees; this catches release tests that are cancelled or
+  # time out before it can. It's a separate job because a step in the timed-out job doesn't run.
+  # Ids start with IDENTIFIER (the run id), and test/cleanup.sh accepts that prefix.
+  # run_tests.sh exits with the test result even when its own cleanup fails, so this job is also
+  # the release gate for leftovers: rc-release needs it, and test/cleanup.sh fails when resources
+  # remain after its retries.
+  release-test-cleanup:
+    needs: release-test
+    if: always() && needs.release-test.result != 'skipped'
+    name: 'Clean Up Relay Leftovers'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure AWS Credentials
+        id: aws-creds
+        # https://github.com/aws-actions/configure-aws-credentials/releases
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::270074865685:role/terraform-module-ci-test
+          role-session-name: ${{github.run_id}}-cleanup
+          aws-region: us-west-2
+          role-duration-seconds: 3600 # 1 hour
+          output-credentials: true
+      - name: Clean Up Relay Leftovers
+        id: cleanup-relay
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws-creds.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws-creds.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws-creds.outputs.aws-session-token }}
+          AWS_REGION: us-west-2
+          IDENTIFIER: ${{github.run_id}}
+        run: .github/workflows/scripts/nix-run.sh bash test/cleanup.sh "$IDENTIFIER"
+
   rc-release:
     needs:
       - get-version
       - release-test
+      - release-test-cleanup
     name: 'RC Release'
     runs-on: ubuntu-latest
     container:

@@ -6,11 +6,19 @@ This document provides a comprehensive guide to the testing framework, test harn
 
 ## 1. Testing Framework Overview
 
-This project uses **Go (1.24+)** and **Terratest** to write and run end-to-end integration and acceptance tests.
-The tests are split into:
+This project uses **Go (1.26+)** and **Terratest**. Tests are classified by size, following the Google SET small/medium/large taxonomy. The size decides where a test may run and what it may touch:
 
-- **Unit/Local Integration Tests:** Run on the developer's local machine against local file systems.
-- **AWS Test Relay Validation Tests:** Automatically deploy resources on AWS, upload the provider source and test binaries, run native OS-level concurrency and validation tests, and monitor them remotely over SSH.
+| Tier   | Build tag           | Where it lives                                                                                                             | What it may touch                                                                                          | Run with                               |
+| ------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Small  | none                | `internal/**/*_test.go`                                                                                                    | Only the test process: in-memory fakes, no filesystem, network, subprocesses, or working-directory changes | `make test`                            |
+| Medium | `//go:build medium` | OS clients in `internal/**` (real filesystem in `t.TempDir()`), and all of `test/**` (terratest driving the terraform CLI) | Anything on the local machine                                                                              | `make testmedium` (`make testacc`)     |
+| Large  | `//go:build large`  | `test/**` e2e workflows                                                                                                    | Real infrastructure (AWS relay); skips unless `LARGE_TESTS=1` and AWS credentials are set                  | `make testlarge` (`make testaccrelay`) |
+
+The [`test-size` rulecheck rule](../tools/rulecheck/README.md) enforces the taxonomy: untagged tests may not import `os/exec`, `net`, `net/http` or terratest, or call filesystem functions such as `os.WriteFile` and `t.TempDir()`. Every test under `test/` must also declare a tier tag. Medium tests count toward the `no-untested-code` coverage rule, which runs `go test -tags=medium`.
+
+The [product map](../product-map/MATRIX.md) records which lifecycle permutations (create, targeted apply, taint, drift, import, targeted and full destroy, and each attribute's update or replace) and which user workflows the tests cover. When a test exercises one, it says so with a `// product-map: <subject> <permutation>...` comment above the step. `make productmap-check` fails when a permutation or workflow has no such test. See [.gemini/tools/productmap/README.md](../.gemini/tools/productmap/README.md).
+
+User use cases are Gherkin features in [`features/users/`](../features/users). Each `Feature` is a product feature, each `Rule` tagged `@usecase:<id>` is a use case, and each `Scenario` is a given/when/then example of it. [`TestUserFeatures`](bdd/users/users_test.go) runs them as medium tests with [godog](https://github.com/cucumber/godog), using the step library in [`test/bdd/steps`](bdd/steps). Set `BDD_TAGS` to filter scenarios (for example `BDD_TAGS=@usecase:config-file`) and `BDD_CONCURRENCY` to change the number of parallel scenarios (default 4). Scenarios tagged `@known-issue` describe a confirmed defect and are skipped unless `LIFECYCLE_KNOWN_DEFECTS=1`. To add a scenario, write it under the matching rule using existing steps; add a step to `test/bdd/steps/steps.go` only when no existing step says what you need.
 
 ---
 
@@ -39,19 +47,25 @@ This instructs the local Terraform CLI to bypass registry resolution for `"ranch
 
 All tests are run via the `GNUmakefile` at the project root:
 
-1. **Unit/Integration Tests:**
+1. **Small tests** (fast, in-process; run them constantly):
 
    ```bash
    make test
    ```
 
-2. **Acceptance Tests (including AWS Relay tests if credentials are set):**
+2. **Medium tests** (small tests again with `-tags=medium`, plus the terratest suite in `test/`; run them before pushing):
 
    ```bash
-   make testacc
+   make testmedium   # alias: make testacc
    ```
 
-Both targets first run the `build` step to compile the latest code into `./bin/terraform-provider-file` and then trigger `gotestsum` inside the `test/` directory.
+3. **Large tests** (e2e on real AWS infrastructure; CI runs them on release PRs only):
+
+   ```bash
+   make testlarge    # alias: make testaccrelay
+   ```
+
+The medium and large targets first run the `build` step to compile the latest code into `./bin/terraform-provider-file`, then run `gotestsum` inside the `test/` directory. Use `make et t=TestName` to run a single medium test.
 
 ---
 
@@ -74,189 +88,80 @@ When a test starts:
    - Removes `.terraform.lock.hcl`.
    - Recursively deletes the dynamic `test/data/<id>` workspace.
 
+### Lifecycle Tests (`test/lifecycle`)
+
+The `test/lifecycle` package is a harness for walking a resource through every permutation a user runs: targeted apply, full apply, an idempotent re-plan, `-replace`, in-place changes, changes that force replacement, drift (contents, permissions, deletion), targeted destroy, import (the CLI and `import {}` blocks), and full destroy. It asserts both the planned action (`create`, `update`, `replace`, `no-op`) and what actually lands on disk.
+
+- `lifecycle.New(t)` creates an isolated workspace under `test/data/<id>` with its own state, data directory, and a generated `.terraformrc` that points `dev_overrides` at the absolute `<repo>/bin` path. Cleanup destroys and removes it.
+- `w.Config(hcl)` writes `main.tf`. The `terraform` block and `local.dir` (the directory the test manages files in) are added for you.
+- `w.Steps(...)` runs named steps as subtests in order and stops at the first failure, because each step depends on the state the previous one left.
+- A step with `KnownDefect` set documents a product defect. It is skipped with the description in the report unless `LIFECYCLE_KNOWN_DEFECTS=1`, and it does not block later steps. When such a step passes it logs `KNOWN DEFECT DID NOT REPRODUCE`; remove the field once the defect is fixed.
+
+Each resource has one suite: `test/lifecycle/file_local`, `test/lifecycle/directory`, and `test/lifecycle/snapshot`. Run them with `make et t=TestLifecycle`, or with `LIFECYCLE_KNOWN_DEFECTS=1 make et t=TestLifecycle` to also exercise the known defects.
+
 ---
 
 ## 4. The AWS Test Relay Harness (`test/test_relay`)
 
-Certain tests (e.g., high-concurrency stress testing, multi-user file lockups, and kernel-level wait channel checks) cannot be reliably reproduced on standard workstations (like macOS) or restricted CI environments.
-
-The **AWS Test Relay** is a multi-tier test execution harness designed to deploy real-world AWS infrastructure, cross-compile and copy test suites, run tests natively on SLES (or other Linux kernels), monitor them remotely, and guarantee a clean teardown on exit.
+Local tests run on a developer's workstation (often macOS) with whatever terraform is installed there. Users run the provider on Linux terraform runners, often with an older terraform. The **AWS Test Relay** is the large tier: before each release, it deploys a fresh SLES 15 server in AWS and runs the whole medium suite there natively, with the oldest supported terraform and a provider compiled on that server. It then destroys everything.
 
 ```text
-┌──────────────────────────────────────┐          Deploy VPC/Subnets/EC2        ┌──────────────────────────────────────┐
-│        Local Workstation/CI          ├───────────────────────────────────────>│               AWS EC2                │
-│                                      │                                        │             (SLES 15 VM)             │
-│  1. Programmatic linux/amd64 build   │                                        │                                      │
-│  2. Generate keypair & SSH Agent     │          Copy Source & Binaries        │  1. Installs Go 1.26.0 & TF 1.5.7    │
-│  3. Poll server_info.json (Select)   ├───────────────────────────────────────>│  2. Compiles provider natively       │
-│  4. Run remote ps & monitor CPU/WCHAN│                                        │  3. Runs test binary natively        │
-│  5. Terminate and trigger Destroy    │<───────────────────────────────────────┤                                      │
-└──────────────────────────────────────┘             SSH Poll & Control         └──────────────────────────────────────┘
+┌──────────────────────────────────────┐      Deploy VPC, subnets, EC2 (SLES 15)     ┌──────────────────────────────────────┐
+│ Workstation or release CI            ├────────────────────────────────────────────>│ AWS EC2 (SLES 15)                    │
+│ (TestRelay, //go:build large)        │                                             │                                      │
+│                                      │      Upload bundle.tar.gz (file provisioner)│ 1. Installs Terraform 1.5.7 and Go   │
+│ 1. Tars main.go, go.*, internal/,    ├────────────────────────────────────────────>│ 2. Compiles the provider natively    │
+│    test/ and examples/               │                                             │ 3. go test -tags=medium ./internal/..│
+│ 2. Generates a throwaway SSH key     │      remote-exec output streams back        │ 4. go test -tags=medium ./... (test/)│
+│ 3. terraform apply (fails if a test  │<────────────────────────────────────────────┤                                      │
+│    fails on the server)              │                                             │                                      │
+│ 4. Checks server_info.json           │                                             │                                      │
+│ 5. terraform destroy (always)        │                                             │                                      │
+└──────────────────────────────────────┘                                             └──────────────────────────────────────┘
 ```
 
 ### Core Architecture & Components
 
-- **The Relay Terraform Configuration (`test/test_relay/main.tf`):**
-  - Sets up dualstack networking and security groups via `rancher/access/aws`.
-  - Deploys an AWS EC2 instance running SLES 15 (`rancher/server/aws`).
-  - Generates `server_info.json` containing the VM's public IP and username.
-  - Generates `.terraformrc_remote` to set up developer overrides on the VM.
-  - Uses Terraform `file` provisioners to copy:
-    - The complete `test/` and `examples/` source directories.
-    - The precompiled test suite binary (`spinning.test`).
-    - The provider's Go source code (`main.go`, `go.mod`, `go.sum`, `internal/`).
-  - Uses a `remote-exec` provisioner to bootstrap the VM:
-    1. Installs Terraform 1.5.7 and Go 1.26.0.
-    2. Compiles the provider natively on the SLES kernel with the exact Go version.
-    3. Runs the remote-side test binary natively.
-- **The Go Controller (`test/local/spinning/spinning_test.go` pattern):**
-  - Coordinates the entire multi-tier execution on the host machine.
-  - Directly handles SSH credential setup and in-memory key agents.
-  - Asynchronously executes the workstation-side Terraform Apply in a background goroutine so that the main thread can actively poll, monitor, and manage the remote execution.
+- **The relay configuration (`test/test_relay/*.tf`):**
+  - Sets up dualstack networking and a security group with `rancher/access/aws`. SSH is allowed only from the runner's public IP.
+  - Deploys a SLES 15 EC2 instance with `rancher/server/aws`.
+  - Writes `server_info.json` (the server's IP and user) with the provider's own `file_local`. The provider is installed through `dev_overrides` from the locally built `bin/`.
+  - Uploads the source bundle with one `file` provisioner, then a `remote-exec` provisioner installs Terraform (`terraform_version`, default `1.5.7`) and Go (`go_version`), compiles the provider and runs the medium suite. The script runs under `set -e`, so a failing test fails the apply.
+- **The Go controller (`test/e2e/relay/relay_test.go`, `//go:build large`):**
+  - Skips unless `LARGE_TESTS=1` (set only by `make testlarge`) **and** AWS credentials are present. Credentials alone are not consent to deploy, because developers often have an AWS profile in their environment.
+  - Works in `t.TempDir()`: it copies the relay's `.tf` files there and writes the bundle, the generated key, the CLI configuration and the relay's state there. Nothing is written to, or uploaded from, the checkout's `test/data` or `.terraform` directories.
+  - Logs the identifier tagged on every AWS resource (`Id=<identifier>`) and its region before deploying, so orphaned resources can be found if a run is killed.
+  - Registers `terraform destroy` with `t.Cleanup` before applying, and fails the test if the destroy fails. When the destroy fails it also runs `test/cleanup.sh <identifier>`.
+
+**Running it and cleaning up.** Always run the large tier through [`test/run_tests.sh`](run_tests.sh) (which `make testlarge` calls), not with `go test` or `terraform` directly. The wrapper:
+
+- picks the run's `IDENTIFIER` prefix (default `tfci-<random>`) and region, and prints them before anything is deployed;
+- builds the provider and checks that the large tests compile;
+- runs the tests with `LARGE_TESTS=1`;
+- runs [`test/cleanup.sh`](cleanup.sh) with that prefix on every exit, including failures, `go test` timeouts (which skip `t.Cleanup`) and interrupts.
+
+Its options are `-t TEST` (one test), `-c ID` (cleanup only), `-d` (dirty: keep the resources and print the cleanup command), `-w SECONDS` (wait before cleaning up after a failure) and `-b` (skip the build).
+
+`test/cleanup.sh` deletes everything tagged with an identifier or identifier prefix, using `leftovers`, `aws` and `jq` from the nix dev shell. For example, `bash test/run_tests.sh -c tfci-1a2b3c4d` runs it alone. Release CI also runs it with the run's `IDENTIFIER` in a separate `release-test-cleanup` job that runs even when the tests fail or time out, for jobs that are cancelled before the wrapper can clean up. The RC release waits for that job, so resources left behind block the release until they are cleaned up and the job is rerun. Never kill a large run with `SIGKILL` without noting its identifier.
 
 ---
 
-## 5. How to Implement a New Test Relay Test
+## 5. Extending the Large Tier
 
-This section outlines the exact implementation pattern required to write a new AWS Test Relay test. Both human engineers and AI agents must follow this structure to ensure robust execution, fast early-failure detection, and perfect resource cleanup.
+- **New behaviour to check on Linux:** write a medium test. The relay runs every medium test on the server, so the test is part of the large tier automatically.
+- **A new user workflow on real infrastructure:** add it to the relay configuration and assert on it in `TestRelay`. Then declare it in `product-map/map.json` with `"tier": "large"` and annotate the test with `// product-map: workflow.<id>`.
+- **A different OS or terraform version:** set `terraform_version` or `go_version` on the relay, or change `local.image` in `test/test_relay/main.tf`. The provisioner supports `zypper` and `apt-get`.
 
-### Step 1: Declare the `relay` Go Build Constraint (Isolation standard)
+Rules for any large test:
 
-To prevent the test relay test from compiling or executing during standard, lightweight workstation test runs or standard CI pull request workflows (which lack AWS access keys), you **must** specify the `relay` build tag as the very first line of your test file:
+1. Declare `//go:build large` as the first line, and keep the package three directories below the repository root (`test/<group>/<name>`), because `make testlarge` sets `REPO_ROOT=../../../.`.
+2. Skip unless `LARGE_TESTS=1` and AWS credentials are present.
+3. Log the resource identifier before the first `terraform` command.
+4. Register the destroy with `t.Cleanup` before applying, and fail on a destroy error.
+5. Keep state and generated secrets in `t.TempDir()`, never in the repository.
+6. Fit in the time limits: `make testlarge` stops at 50 minutes and the release job at 60, which leaves time for the destroy.
 
-```go
-//go:build relay
-
-package your_feature
-```
-
-This isolates the test, ensuring it is only executed during explicit relay-specific acceptance test runs via:
-
-- `make testaccrelay`
-- `bash .github/workflows/scripts/test.sh acc-relay`
-
-### Step 2: Check AWS Credentials (Friendliness & CI Integration)
-
-At the very beginning of your test, ensure it skips gracefully if AWS credentials are not configured:
-
-```go
-if os.Getenv("AWS_ACCESS_KEY_ID") == "" && os.Getenv("AWS_PROFILE") == "" {
-    t.Skip("Skipping TestName because AWS credentials are not set in the environment.")
-}
-```
-
-### Step 3: Programmatic Cross-Compilation
-
-To avoid relying on brittle external scripts, the workstation-side Go test must programmatically cross-compile the target remote test suite binary before deploying the relay:
-
-```go
-t.Log("Cross-compiling remote test suite binary for linux/amd64 (CGO_ENABLED=0)...")
-compileCmd := exec.Command("go", "test", "-c", "-o", "./your_feature.test", "./local/your_feature")
-compileCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-compileCmd.Dir = filepath.Join(repoRoot, "test")
-
-if output, err := compileCmd.CombinedOutput(); err != nil {
-    t.Fatalf("Failed to cross-compile remote test binary: %v\nOutput: %s", err, string(output))
-}
-
-// Clean up the compiled binary on exit
-defer func() {
-    _ = os.Remove(filepath.Join(repoRoot, "test", "your_feature.test"))
-}()
-```
-
-### Step 4: Start In-Memory SSH Agent
-
-Generate a dynamic SSH keypair and start an in-memory SSH agent using Terratest to communicate with the AWS VM securely:
-
-```go
-keyPair := ssh.GenerateRSAKeyPair(t, 2048)
-sshAgent := ssh.SshAgentWithKeyPair(t, keyPair)
-defer sshAgent.Stop()
-
-// Write private key with 0600 permissions so local SSH CLI can use it
-err = os.WriteFile(tempPrivateKeyPath, []byte(keyPair.PrivateKey), 0600)
-if err != nil {
-    t.Fatalf("Failed to write private key to file: %v", err)
-}
-defer func() {
-    _ = os.Remove(tempPrivateKeyPath)
-}()
-```
-
-### Step 5: Asynchronous Apply & Bulletproof Cleanup Deferral
-
-Start the Terraform Apply in a background goroutine and register a deferred `terraform.Destroy` block _immediately_ afterward:
-
-```go
-applyErrChan := make(chan error, 1)
-go func() {
-    _, applyErr := terraform.InitAndApplyE(t, terraformOptions)
-    applyErrChan <- applyErr
-}()
-
-// Cleanup AWS resources on test exit (crucial to prevent orphaned resources)
-defer func() {
-    t.Log("Tearing down AWS Test Relay resources...")
-    terraform.Destroy(t, terraformOptions)
-}()
-```
-
-### Step 6: Fast Early-Failure Detection (The Select Polling Loop)
-
-**CRITICAL:** When waiting for the AWS VM to boot and write `server_info.json`, you must NOT use a simple `time.Sleep` loop. If the Terraform apply fails early (e.g., due to networking, AWS service quota, or file copy issues), a sleep loop will hang for the full timeout (e.g., 5 minutes) and exceed the global test runner timeout. This causes the test runner to SIGKILL the process, bypassing the deferred `terraform.Destroy` and leaving orphaned AWS resources.
-
-Instead, implement a select-based polling loop that monitors both `applyErrChan` and a ticker:
-
-```go
-t.Log("Waiting for AWS server to boot and write server_info.json...")
-var serverInfo struct {
-    IP   string `json:"ip"`
-    User string `json:"user"`
-}
-bootTimeout := 5 * time.Minute
-bootStartTime := time.Now()
-booted := false
-
-bootTicker := time.NewTicker(2 * time.Second)
-defer bootTicker.Stop()
-
-Loop:
-for time.Since(bootStartTime) < bootTimeout {
-    select {
-    case err := <-applyErrChan:
-        // Detect early provisioning failure and exit immediately to trigger teardown
-        if err == nil {
-            t.Fatalf("FAIL: Terraform apply completed early without error, but server_info.json was not created.")
-        } else {
-            t.Fatalf("FAIL: Terraform apply failed early: %v", err)
-        }
-    case <-bootTicker.C:
-        content, err := os.ReadFile(serverInfoPath)
-        if err == nil {
-            err = json.Unmarshal(content, &serverInfo)
-            if err == nil && serverInfo.IP != "" && serverInfo.User != "" {
-                booted = true
-                break Loop
-            }
-        }
-    }
-}
-
-if !booted {
-    t.Fatalf("Timeout reached waiting for AWS server to boot and write server_info.json")
-}
-```
-
-### Step 7: Remote Monitoring & Control
-
-Once the server is booted, the test can run process monitoring loops via SSH commands to extract performance statistics and thread wait channels (WCHAN) or trigger native signals:
-
-```go
-// Run SSH commands remotely to find and monitor the process
-cmd := exec.Command("ssh", "-i", keyPath, "-o", "StrictHostKeyChecking=no", fmt.Sprintf("%s@%s", user, ip), "pgrep ^terraform-prov")
-output, err := cmd.Output()
-```
+Run it with `make testlarge` (alias `make testaccrelay`) or `bash .github/workflows/scripts/test.sh acc-relay`. CI runs it only on release-please PRs (`.github/workflows/release-pr-ci.yml`), with credentials from an OIDC role in `us-west-2`.
 
 ---
 

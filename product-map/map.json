@@ -1,0 +1,91 @@
+{
+  "provider": { "source": "rancher/file", "directory": "bin" },
+  "surface": "surface.json",
+  "matrix": "MATRIX.md",
+  "tests": { "include": ["test/**/*_test.go"], "exclude": ["test/data/**"] },
+  "features": { "include": ["features/**/*.feature"] },
+  "resources": {
+    "file_local": {
+      "description": "Writes a file to the local filesystem and keeps its contents, location and mode in step with the configuration. A protected file must carry an id that matches the HMAC of its contents.",
+      "attributes": {
+        "contents": "update",
+        "directory": "update",
+        "hmac_secret_key": "replace",
+        "id": "update",
+        "name": "update",
+        "permissions": "update",
+        "protected": "replace"
+      }
+    },
+    "file_local_directory": {
+      "description": "Creates a directory and any missing parents, and on destroy removes only the directories it created.",
+      "attributes": {
+        "created": "computed",
+        "id": "computed",
+        "path": "replace",
+        "permissions": "update"
+      }
+    },
+    "file_local_snapshot": {
+      "description": "Captures a file's contents into state, optionally compressed, and refreshes the capture only when update_trigger changes.",
+      "attributes": {
+        "compress": "replace",
+        "directory": "replace",
+        "id": "computed",
+        "name": "replace",
+        "snapshot": "computed",
+        "update_trigger": "update"
+      }
+    }
+  },
+  "dataSources": {
+    "file_local": {
+      "description": "Reads a local file's contents and mode.",
+      "attributes": {
+        "contents": "output",
+        "directory": "input",
+        "hmac_secret_key": "input",
+        "id": "output",
+        "name": "input",
+        "permissions": "output"
+      }
+    },
+    "file_local_directory": {
+      "description": "Lists a directory's files and reports its mode.",
+      "attributes": {
+        "files": "output",
+        "files.is_directory": "output",
+        "files.last_modified": "output",
+        "files.name": "output",
+        "files.permissions": "output",
+        "files.size": "output",
+        "id": "output",
+        "path": "input",
+        "permissions": "output"
+      }
+    },
+    "file_local_snapshot": {
+      "description": "Decodes, and optionally decompresses, a snapshot taken by the file_local_snapshot resource.",
+      "attributes": {
+        "contents": "input",
+        "data": "output",
+        "decompress": "input",
+        "id": "output"
+      }
+    }
+  },
+  "workflows": {
+    "linux-release": {
+      "description": "Before a release, run every medium workflow and lifecycle suite natively on a fresh SLES 15 server in AWS, with the oldest supported terraform (1.5.7) and a provider compiled on that server, the way a user's Linux terraform runner would (test/test_relay).",
+      "tier": "large",
+      "uses": [
+        "file_local",
+        "file_local_directory",
+        "file_local_snapshot",
+        "data.file_local",
+        "data.file_local_directory",
+        "data.file_local_snapshot"
+      ]
+    }
+  }
+}

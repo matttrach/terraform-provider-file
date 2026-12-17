@@ -23,6 +23,8 @@ modules-dev/
 *.iml
 *.test
 report.json
+rulecheck-report.json
+verification-summary.md
 
 # Local environment files may hold secrets. .envrc is tracked on purpose; agent settings
 # such as GEMINI_SYSTEM_MD come from .dev/variables.sh.
@@ -40,15 +42,21 @@ report.json
 .claude/settings.local.json
 
 node_modules
+# Python bytecode caches, at any depth
+__pycache__/
+*.py[cod]
 gemini-reset.lock
 plans/*
 plans/current.md
 *.pdf
 agent-scripts/*.log
 # Older orchestrator versions wrote their logs here; they now go to .gemini/tmp
-.gemini/orchestrator/*.log
+.gemini/tools/orchestrator/*.log
 PR_DESCRIPTION.md
 REVIEW_FINDINGS.md
 .gemini/tmp
 .gemini/.gemini
 .aiexclude
+
+# rulecheck Go engine binary (built on demand into a temp dir)
+/tools/goengine

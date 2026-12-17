@@ -43,8 +43,11 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# IDENTIFIER="$(echo -n "path/to/file" sha256sum | awk '{print $1}')"
-terraform import file_local_directory.example "IDENTIFIER"
+#!/usr/bin/env bash
 
-# after this is run you will need to refine the resource further by setting the path and created properties.
+# The import id is the path to the directory, it should match the path in the configuration exactly.
+terraform import file_local_directory.example "path/to/dir"
+
+# The imported directory becomes the 'created' directory,
+# so destroying the resource removes the directory and everything in it, but not its parents.
 ```

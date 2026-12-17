@@ -1,0 +1,10 @@
+{
+  "rubric": "REVIEW_RUBRIC.md",
+  "method": {
+    "changes": "../.gemini/prompts/review-diff.md",
+    "codebase": "../.gemini/prompts/review-directory.md"
+  },
+  "base": "origin/main",
+  "exclude": ["plans/", ".gemini/.env", ".gemini/tmp/", ".claude/", "node_modules/"],
+  "context": [".gemini/system.md", ".gemini/README.md", ".gemini/prompts/", ".gemini/agents/", ".agents/"]
+}

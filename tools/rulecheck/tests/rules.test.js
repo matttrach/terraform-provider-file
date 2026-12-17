@@ -1,0 +1,387 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, test } from 'node:test';
+import { deepMerge, loadConfig } from '../lib/config.js';
+import { compileGoEngine, runGoEngine } from '../lib/go-engine.js';
+import { analyzeJs, parseJs } from '../lib/js-ast.js';
+import { runRules } from '../lib/runner.js';
+import { RULES, selectRules } from '../rules/index.js';
+import { directRequires, mentions } from '../rules/architecture-docs.js';
+import { evaluateJsFile } from '../rules/no-untested-code.js';
+import {
+  DEFAULT_OPTIONS,
+  approvedCallee,
+  checkHelperCopies,
+  classifyCall,
+  gitSubcommand,
+  processCommand,
+  remoteProcessLabel,
+  resolveImport,
+  staticString,
+} from '../rules/remote-call-retry.js';
+
+const tempDirs = [];
+
+function tempDir(files = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rulecheck-rules-'));
+  tempDirs.push(dir);
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content);
+  }
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function runOne(ruleId, files, config = {}) {
+  const root = tempDir({ ...files, 'rulecheck.config.json': JSON.stringify(config) });
+  const [result] = await runRules({ root, config: loadConfig(root), ruleIds: [ruleId] });
+  return result;
+}
+
+const call = (code) => parseJs(code, 'a.js').body[0].expression;
+
+describe('rule registry', () => {
+  test('every rule exposes the rule interface', () => {
+    for (const rule of RULES) {
+      assert.match(rule.id, /^[a-z0-9-]+$/);
+      assert.equal(typeof rule.description, 'string');
+      assert.ok(rule.languages.length > 0);
+      assert.equal(typeof rule.check, 'function');
+    }
+  });
+
+  test('selectRules returns all rules or the requested ones', () => {
+    assert.deepEqual(
+      selectRules().map((r) => r.id),
+      RULES.map((r) => r.id),
+    );
+    assert.deepEqual(
+      selectRules(['remote-call-retry']).map((r) => r.id),
+      ['remote-call-retry'],
+    );
+    assert.throws(() => selectRules(['nope']), /unknown rule "nope"/);
+  });
+});
+
+describe('runner', () => {
+  test('rejects configuration for unknown rules', async () => {
+    const root = tempDir();
+    const config = deepMerge(loadConfig(root), { rules: { typo: {} } });
+    await assert.rejects(runRules({ root, config }), /unknown rule "typo"/);
+  });
+
+  test('reports a throwing rule as an error result', async () => {
+    const result = await runOne('catch-binding', { 'bad.js': 'let = ;' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /bad\.js: cannot parse JavaScript/);
+    assert.deepEqual(result.findings, []);
+  });
+});
+
+describe('test-size', () => {
+  test('is clean when there are no Go test files', async () => {
+    const result = await runOne('test-size', { 'a.go': 'package a\n' });
+    assert.equal(result.status, 'clean');
+  });
+
+  test('a configured scope replaces the rule default scope', async () => {
+    const files = { 'a_test.go': 'package a\n\nimport "os/exec"\n\nvar _ = exec.Command\n' };
+    const scoped = await runOne('test-size', files, {
+      rules: { 'test-size': { scope: { go: { include: ['x/**'] } } } },
+    });
+    assert.equal(scoped.status, 'clean');
+    const unscoped = await runOne('test-size', files);
+    assert.deepEqual(
+      unscoped.findings.map((f) => f.detail),
+      ['import:os/exec'],
+    );
+  });
+
+  test('reports unparsable test files as an error', async () => {
+    const result = await runOne('test-size', { 'a_test.go': 'package a\n\nfunc {\n' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /parsing a_test\.go/);
+  });
+});
+
+describe('remote-call-retry classification', () => {
+  const options = DEFAULT_OPTIONS.js;
+  const cases = [
+    ['fetch(u)', 'fetch'],
+    ['globalThis.fetch(u)', 'fetch'],
+    ['api.fetch(u)', null],
+    ['octokit.rest.pulls.get({})', 'octokit.rest.pulls.get'],
+    ['this.octokit.rest.pulls.get({})', 'this.octokit.rest.pulls.get'],
+    ['rest.pulls.get({})', null],
+    ['octokit.request("GET /")', 'octokit.request'],
+    ['octokit.paginate.iterator(x)', 'octokit.paginate.iterator'],
+    ['octokit.graphql.paginate(q)', 'octokit.graphql.paginate'],
+    ['octokit.request.defaults(x)', null],
+    ['git.push()', 'git.push'],
+    ['this.git.fetch()', 'this.git.fetch'],
+    ['git.status()', null],
+    ['getClient().rest.pulls.list()', '<expr>.rest.pulls.list'],
+    ['execFileSync("gh", ["pr", "view"])', 'execFileSync: gh pr view'],
+    ['execFileSync("gh", ["auth", "token"])', null],
+    ['execFileSync("/usr/bin/git", ["-C", "dir", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["-C", dir, "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--git-dir", dir, "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--work-tree", "w", "--namespace", "n", "fetch"])', 'execFileSync: git fetch'],
+    ['execFileSync("git", ["--git-dir=d", "-P", "--literal-pathspecs", "pull"])', 'execFileSync: git pull'],
+    ['execFileSync("git", ["--frobnicate", "x", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--frobnicate", "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", [opt, "push"])', 'execFileSync: git push'],
+    ['execFileSync("git", ["--version", "push"])', null],
+    ['execFileSync("git", ["-C", dir, "status"])', null],
+    ['execFileSync("git", ["--frobnicate", "x", "status"])', null],
+    ['execFileSync("git", [...base, "push"])', null],
+    ['execFileSync("git", ["status"])', null],
+    ['execFileSync(cmd, [])', null],
+    ['execSync("git fetch origin")', 'execSync: git fetch'],
+    ['execSync(`git --git-dir ${dir} push`)', 'execSync: git push'],
+    ['execSync(`git --git-dir=${dir} push`)', 'execSync: git push'],
+    ['execSync(`gh api ${path}`)', 'execSync: gh api'],
+    ['execSync(`gh ${sub} view`)', 'execSync: gh'],
+    ['execSync(`${tool} run`)', null],
+    ['exec("ls -la")', null],
+    ['(() => 1)()', null],
+    ['a[b]()', null],
+    ['fetch.call(globalThis, u)', 'fetch'],
+    ['fetch.apply(null, [u])', 'fetch'],
+    ['fetch.bind(globalThis)', 'fetch'],
+    ['fetch.call.call(fetch, null, u)', 'fetch'],
+    ['octokit.graphql.call(octokit, q)', 'octokit.graphql'],
+    ['octokit.rest.pulls.get.apply(null, args)', 'octokit.rest.pulls.get'],
+    ['execFileSync.call(null, "git", ["push"])', 'execFileSync: git push'],
+    ['execFileSync.apply(null, ["git", ["push"]])', 'execFileSync: git push'],
+    ['execFileSync.apply(null, args)', null],
+    ['execFileSync.call(null, "git", ["status"])', null],
+    ['api.fetch.call(api, u)', null],
+    ['handler.call(this, u)', null],
+  ];
+  for (const [code, expected] of cases) {
+    test(code, () => {
+      assert.equal(classifyCall(call(code), options), expected);
+    });
+  }
+
+  test('helpers handle partial information', () => {
+    assert.equal(staticString(undefined), null);
+    assert.deepEqual(staticString(call('`a${b}c`')), { text: 'a', complete: false });
+    assert.deepEqual(processCommand(call('execFile("gh", ["pr", x, "y", `${z}`, ...r, "w"])'), 'execFile'), {
+      program: 'gh',
+      args: ['pr', null, 'y', null],
+    });
+    assert.deepEqual(processCommand(call('execFile("gh", [, "x"])'), 'execFile'), { program: 'gh', args: [null, 'x'] });
+    assert.deepEqual(processCommand(call('spawn("gh")'), 'spawn'), { program: 'gh', args: [] });
+    assert.equal(processCommand(call('exec(" ")'), 'exec'), null);
+    assert.equal(processCommand(call('exec(`${tool} push`)'), 'exec'), null);
+    assert.deepEqual(processCommand(call('exec(`gh pr ${n}`)'), 'exec'), { program: 'gh', args: ['pr', null] });
+    assert.deepEqual(processCommand(call('exec(`gh pr${n} x`)'), 'exec'), { program: 'gh', args: [null, 'x'] });
+    assert.deepEqual(gitSubcommand(['-c', 'k=v', '--no-pager']), []);
+    assert.deepEqual(gitSubcommand(['--no-pager', 'clone']), ['clone']);
+    assert.deepEqual(gitSubcommand(['--unknown', null, 'push']), ['push']);
+    assert.deepEqual(gitSubcommand(['--unknown']), []);
+    assert.deepEqual(gitSubcommand(['-c', null, null]), []);
+    assert.equal(remoteProcessLabel({ program: 'curl', args: [] }, DEFAULT_OPTIONS.js), null);
+    assert.equal(remoteProcessLabel({ program: 'gh', args: ['--version'] }, DEFAULT_OPTIONS.js), null);
+    assert.equal(remoteProcessLabel({ program: 'gh', args: ['pr', null] }, DEFAULT_OPTIONS.js), 'gh pr');
+  });
+});
+
+describe('remote-call-retry helper copies', () => {
+  test('reports missing and drifted copies', () => {
+    const root = tempDir({ 'src.js': 'a', 'same.js': 'a', 'drift.js': 'b' });
+    const findings = checkHelperCopies(root, {
+      helperSource: 'src.js',
+      helperCopies: ['same.js', 'drift.js', 'missing.js'],
+    });
+    assert.deepEqual(
+      findings.map((f) => `${f.file}:${f.detail}`),
+      ['drift.js:helper-copy-drifted', 'missing.js:helper-copy-missing'],
+    );
+  });
+
+  test('is a no-op without a helper source and an error when the source is missing', () => {
+    assert.deepEqual(checkHelperCopies(tempDir(), { helperSource: null, helperCopies: ['x'] }), []);
+    assert.throws(() => checkHelperCopies(tempDir(), { helperSource: 'gone.js', helperCopies: [] }), /does not exist/);
+  });
+
+  test('requires Go approved helpers when Go files are in scope', async () => {
+    const result = await runOne('remote-call-retry', { 'go.mod': 'module x\n', 'a.go': 'package a\n' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /approvedHelpers is empty/);
+  });
+
+  test('surfaces Go package load errors', async () => {
+    const result = await runOne(
+      'remote-call-retry',
+      { 'go.mod': 'module example.com/x\n\ngo 1.26\n', 'a.go': 'package a\n\nfunc broken( {\n' },
+      { rules: { 'remote-call-retry': { go: { approvedHelpers: ['example.com/x.Do'] } } } },
+    );
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /packages failed to load|loading packages/);
+  });
+});
+
+describe('remote-call-retry helper binding', () => {
+  test('without a helper source, any callee with an approved name counts and nothing is a shadow', async () => {
+    const result = await runOne('remote-call-retry', {
+      'a.js': [
+        'function withRetry(fn) { return fn(); }',
+        'export const a = (u) => withRetry(() => fetch(u));',
+        'export const b = (api, u) => api.withRetry(() => fetch(u));',
+        'export const c = () => new Worker(fetch);',
+        '',
+      ].join('\n'),
+    });
+    assert.deepEqual(
+      result.findings.map((f) => `${f.line}:${f.message}`),
+      ['4:remote function `fetch` is used as a value; call it directly inside an approved retry helper (withRetry)'],
+    );
+  });
+
+  test('resolves relative imports and ignores package imports', () => {
+    assert.equal(resolveImport('a/b/c.js', '../lib/with-retry.js'), 'a/lib/with-retry.js');
+    assert.equal(resolveImport('c.js', './lib/x.js'), 'lib/x.js');
+    assert.equal(resolveImport('c.js', 'retry-lib'), null);
+  });
+
+  test('binds only approved names imported from the helper files', () => {
+    const options = { ...DEFAULT_OPTIONS.js, helperSource: 'lib/with-retry.js', helperCopies: ['copy/with-retry.js'] };
+    const nodes = analyzeJs(
+      "import { withRetry as r } from '../copy/with-retry.js';\nimport { other } from '../lib/with-retry.js';\n",
+      'src/a.js',
+    ).nodes;
+    const approved = approvedCallee('src/a.js', nodes, options);
+    assert.equal(approved(call('r()').callee), true);
+    assert.equal(approved(call('other()').callee), false);
+    assert.equal(approved(call('withRetry()').callee), false);
+    assert.equal(approved(call('x.r()').callee), false);
+    assert.equal(approvedCallee('copy/with-retry.js', [], options)(call('withRetry()').callee), true);
+  });
+});
+
+describe('no-untested-code', () => {
+  const jsConfig = {
+    rules: { 'no-untested-code': { exclude: ['**/*.spec.js'], js: { testFiles: ['**/*.spec.js'] } } },
+  };
+
+  test('is clean when there is nothing in scope', async () => {
+    const result = await runOne('no-untested-code', { 'README.md': '' });
+    assert.equal(result.status, 'clean');
+  });
+
+  test('refuses coverage from a failing JS suite', async () => {
+    const result = await runOne(
+      'no-untested-code',
+      {
+        'package.json': '{"type":"module"}',
+        'a.js': 'export const a = 1;\n',
+        'a.spec.js': 'import { test } from "node:test";\ntest("x", () => { throw new Error("nope"); });\n',
+      },
+      jsConfig,
+    );
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /JS tests failed/);
+  });
+
+  test('requires go.mod for Go files', async () => {
+    const result = await runOne('no-untested-code', { 'a.go': 'package a\n' });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /no go\.mod/);
+  });
+
+  test('refuses coverage from a failing Go suite', async () => {
+    const result = await runOne('no-untested-code', {
+      'go.mod': 'module example.com/x\n\ngo 1.26\n',
+      'a.go': 'package a\n\n// A is covered.\nfunc A() int { return 1 }\n',
+      'a_test.go': 'package a\n\nimport "testing"\n\nfunc TestA(t *testing.T) { t.Fatal("nope") }\n',
+    });
+    assert.equal(result.status, 'error');
+    assert.match(result.error, /Go tests failed/);
+  });
+});
+
+describe('go engine', () => {
+  test('reports engine failures', async () => {
+    await assert.rejects(runGoEngine('no-such-command', {}), /Go engine "no-such-command" failed/);
+  });
+
+  test('reports build failures', async () => {
+    const dir = tempDir();
+    await assert.rejects(compileGoEngine(dir, path.join(dir, 'bin')), /building the Go engine failed/);
+  });
+});
+
+describe('no-untested-code JS evaluation', () => {
+  test('lists every unexecuted line once, in order', () => {
+    const source = 'function f(a) {\n  if (a) {\n    b();\n    c();\n  }\n}\n';
+    const analysis = analyzeJs(source, 'a.js');
+    const fn = analysis.nodes.find((n) => n.type === 'FunctionDeclaration');
+    const ifStmt = analysis.nodes.find((n) => n.type === 'IfStatement');
+    const ranges = [
+      { startOffset: 0, endOffset: source.length, count: 1 },
+      { startOffset: ifStmt.consequent.start, endOffset: ifStmt.consequent.end, count: 0 },
+    ];
+    assert.ok(fn);
+    const [finding] = evaluateJsFile('a.js', analysis, [ranges]);
+    assert.equal(finding.symbol, 'f');
+    assert.equal(finding.message, '2 statement(s) never executed (line(s) 3, 4) by any test');
+  });
+});
+
+describe('architecture-docs', () => {
+  test('mentions matches whole paths, with an optional trailing slash', () => {
+    assert.ok(mentions('see `internal/provider/`.', 'internal/provider'));
+    assert.ok(mentions('internal/provider', 'internal/provider'));
+    assert.ok(mentions('It lives in internal/provider.', 'internal/provider'));
+    assert.ok(!mentions('see internal/provider/file_local', 'internal/provider'));
+    assert.ok(!mentions('see my-internal/provider', 'internal/provider'));
+    assert.ok(!mentions('example.com/a.b', 'example.com/a'));
+    assert.ok(mentions('uses (example.com/a+b)', 'example.com/a+b'));
+  });
+
+  test('directRequires reads single-line and block requirements and skips indirect ones', () => {
+    const goMod = [
+      'module m',
+      '',
+      'require a.example/x v1.0.0',
+      'require (',
+      '\t// a comment line',
+      '\tb.example/y v1.0.0',
+      '\tc.example/z v1.0.0 // indirect',
+      ')',
+      'replace a.example/x => ../x',
+    ].join('\n');
+    assert.deepEqual(directRequires(goMod), [
+      { module: 'a.example/x', line: 3 },
+      { module: 'b.example/y', line: 6 },
+    ]);
+  });
+
+  test('works without a go.mod and reports a package even without a package clause', async () => {
+    const result = await runOne('architecture-docs', { 'internal/a/a.go': '// no package clause\n' });
+    assert.deepEqual(
+      result.findings.map((f) => [f.file, f.line, f.symbol, f.detail]),
+      [['internal/a/a.go', 1, 'internal/a', 'package']],
+    );
+  });
+
+  test('honors a custom docs location and ignored packages', async () => {
+    const result = await runOne(
+      'architecture-docs',
+      { 'docs/arch.md': 'internal/a', 'internal/a/a.go': 'package a\n', 'cmd/b/b.go': 'package main\n' },
+      { rules: { 'architecture-docs': { docs: ['docs/*.md'], ignorePackages: ['cmd/b'] } } },
+    );
+    assert.equal(result.status, 'clean');
+  });
+});

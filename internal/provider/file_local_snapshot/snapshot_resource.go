@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
-	"github.com/google/uuid"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -98,7 +97,7 @@ func (r *LocalSnapshotResource) Schema(_ context.Context, _ resource.SchemaReque
 				Sensitive: true,
 			},
 			"id": schema.StringAttribute{
-				MarkdownDescription: "Unique identifier for the resource. The SHA256 hash of the base64 encoded contents.",
+				MarkdownDescription: "Unique identifier for the resource. The SHA256 hash of the contents that were base64 encoded (the compressed contents when compress is 'true').",
 				Computed:            true,
 			},
 		},
@@ -128,71 +127,72 @@ func (r *LocalSnapshotResource) Create(ctx context.Context, req resource.CreateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	pName := plan.Name.ValueString()
-	pDir := plan.Directory.ValueString()
-	pCompress := plan.Compress.ValueBool()
 
-	tempDir := filepath.Join(os.TempDir(), "terraform-provider-file", "snapshot", uuid.New().String())
-	err := os.MkdirAll(tempDir, os.ModePerm)
+	encodedContents, hash, err := r.takeSnapshot(plan.Directory.ValueString(), plan.Name.ValueString(), plan.Compress.ValueBool())
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating temporary directory: ", err.Error())
-		return
-	}
-	defer os.RemoveAll(tempDir)
-
-	// copy the file to a temporary directory to prevent issues with encoding and compressing large files
-	err = r.client.Copy(filepath.Join(pDir, pName), filepath.Join(tempDir, pName))
-	if err != nil {
-		resp.Diagnostics.AddError("Error copying file to temporary directory: ", err.Error())
-		return
-	}
-
-	name := pName
-	if pCompress {
-		err := r.client.Compress(tempDir, pName, "compressed_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error compressing file: ", err.Error())
-			return
-		}
-		name = "compressed_" + pName
-	}
-
-	err = r.client.Encode(tempDir, name, "encoded_"+pName)
-	if err != nil {
-		resp.Diagnostics.AddError("Error encoding file: ", err.Error())
-		return
-	}
-	_, encodedContents, err := r.client.Read(tempDir, "encoded_"+pName)
-	if err != nil {
-		resp.Diagnostics.AddError("Error reading encoded file: ", err.Error())
+		resp.Diagnostics.AddError("Error creating snapshot: ", err.Error())
 		return
 	}
 	plan.LocalSnapshot = types.StringValue(encodedContents)
-
-	hash, err := r.client.Hash(tempDir, name)
-	if err != nil {
-		resp.Diagnostics.AddError("Error hashing file: ", err.Error())
-		return
-	}
 	plan.ID = types.StringValue(hash)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-
-	if pCompress {
-		err := r.client.Delete(pDir, "compressed_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error cleaning up temporary compressed file: ", err.Error())
-			return
-		}
-	}
-
-	err = r.client.Delete(pDir, "encoded_"+pName)
-	if err != nil {
-		resp.Diagnostics.AddError("Error cleaning up temporary encoded file: ", err.Error())
-		return
-	}
-
 	tflog.Debug(ctx, fmt.Sprintf("Create Response Object: %+v", *resp))
+}
+
+// Names of the intermediate files in the snapshot's temporary directory. They're fixed rather than
+// derived from the configured name, so a name such as "../x" can't place a file outside the directory.
+const (
+	stagedSource     = "source"
+	stagedCompressed = "compressed"
+	stagedEncoded    = "encoded"
+)
+
+// takeSnapshot copies the file into a private temporary directory, optionally compresses it, and
+// returns the base64 encoded contents and the id (the SHA256 hash of the file that was encoded).
+// All intermediate files live in the temporary directory, so the source directory is never touched
+// and concurrent snapshots of the same file can't collide.
+func (r *LocalSnapshotResource) takeSnapshot(directory string, name string, compress bool) (encoded string, id string, err error) {
+	// MkdirTemp creates a uniquely named directory that only the current user can access (0700),
+	// so other local users can't read the staged copy of the file.
+	tempDir, err := os.MkdirTemp("", "terraform-provider-file-snapshot-")
+	if err != nil {
+		return "", "", fmt.Errorf("creating temporary directory: %w", err)
+	}
+	defer func() {
+		// The staged files hold the snapshot's contents, so a failed cleanup is an error,
+		// unless an earlier error is already being returned.
+		if rmErr := os.RemoveAll(tempDir); rmErr != nil && err == nil {
+			encoded, id, err = "", "", fmt.Errorf("removing temporary directory: %w", rmErr)
+		}
+	}()
+
+	// copy the file to a temporary directory to prevent issues with encoding and compressing large files
+	if err = r.client.Copy(filepath.Join(directory, name), filepath.Join(tempDir, stagedSource)); err != nil {
+		return "", "", fmt.Errorf("copying file to temporary directory: %w", err)
+	}
+
+	snapshotName := stagedSource
+	if compress {
+		if err = r.client.Compress(tempDir, stagedSource, stagedCompressed); err != nil {
+			return "", "", fmt.Errorf("compressing file: %w", err)
+		}
+		snapshotName = stagedCompressed
+	}
+
+	if err = r.client.Encode(tempDir, snapshotName, stagedEncoded); err != nil {
+		return "", "", fmt.Errorf("encoding file: %w", err)
+	}
+	_, encoded, err = r.client.Read(tempDir, stagedEncoded)
+	if err != nil {
+		return "", "", fmt.Errorf("reading encoded file: %w", err)
+	}
+
+	id, err = r.client.Hash(tempDir, snapshotName)
+	if err != nil {
+		return "", "", fmt.Errorf("hashing file: %w", err)
+	}
+	return encoded, id, nil
 }
 
 func (r *LocalSnapshotResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -237,52 +237,24 @@ func (r *LocalSnapshotResource) Update(ctx context.Context, req resource.UpdateR
 	sCompress := state.Compress.ValueBool()
 	sID := state.ID.ValueString()
 
-	plan.ID = types.StringValue(sID)
-
 	if pUpdateTrigger != sUpdateTrigger {
 		tflog.Debug(ctx, fmt.Sprintf("Update trigger has changed from %s to %s, updating snapshot.", sUpdateTrigger, pUpdateTrigger))
 
-		name := pName
-		if sCompress {
-			err := r.client.Compress(pDir, pName, "compressed_"+pName)
-			if err != nil {
-				resp.Diagnostics.AddError("Error compressing file: ", err.Error())
-				return
-			}
-			name = "compressed_" + pName
-		}
-
-		err := r.client.Encode(pDir, name, "encoded_"+pName)
+		encodedContents, hash, err := r.takeSnapshot(pDir, pName, sCompress)
 		if err != nil {
-			resp.Diagnostics.AddError("Error encoding file: ", err.Error())
-			return
-		}
-		_, encodedContents, err := r.client.Read(pDir, "encoded_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error reading encoded file: ", err.Error())
+			resp.Diagnostics.AddError("Error updating snapshot: ", err.Error())
 			return
 		}
 		plan.LocalSnapshot = types.StringValue(encodedContents)
+		plan.ID = types.StringValue(hash)
 	} else {
 		tflog.Debug(ctx, fmt.Sprintf("Update trigger hasn't changed, keeping previous snapshot (%s).", sLocalSnapshot))
 		plan.LocalSnapshot = types.StringValue(sLocalSnapshot)
+		plan.ID = types.StringValue(sID)
 	}
 
 	tflog.Debug(ctx, fmt.Sprintf("Setting state to this plan: \n%+v", &plan))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-
-	if sCompress {
-		err := r.client.Delete(pDir, "compressed_"+pName)
-		if err != nil {
-			resp.Diagnostics.AddError("Error cleaning up temporary compressed file: ", err.Error())
-			return
-		}
-	}
-	err := r.client.Delete(pDir, "encoded_"+pName)
-	if err != nil {
-		resp.Diagnostics.AddError("Error cleaning up temporary encoded file: ", err.Error())
-		return
-	}
 	tflog.Debug(ctx, fmt.Sprintf("Update Response Object: %+v", *resp))
 }
 
@@ -294,6 +266,29 @@ func (r *LocalSnapshotResource) Delete(ctx context.Context, req resource.DeleteR
 	tflog.Debug(ctx, fmt.Sprintf("Delete Response Object: %+v", *resp))
 }
 
+// ImportState takes a new uncompressed snapshot of the file at the import id, "<directory>/<name>".
+// The update_trigger argument can't be imported, so the first apply after the import updates the snapshot
+// (or replaces it when the configuration compresses it).
 func (r *LocalSnapshotResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	if req.ID == "" || strings.HasSuffix(req.ID, "/") || strings.HasSuffix(req.ID, string(os.PathSeparator)) {
+		resp.Diagnostics.AddError("Error importing snapshot: ",
+			fmt.Sprintf("invalid import id %q, the import id is the path to the file in the format <directory>/<name>", req.ID))
+		return
+	}
+	directory, name := filepath.Dir(req.ID), filepath.Base(req.ID)
+	encodedContents, hash, err := r.takeSnapshot(directory, name, false)
+	if err != nil {
+		resp.Diagnostics.AddError("Error importing snapshot: ",
+			fmt.Sprintf("can't snapshot %q, the import id is the path to the file in the format <directory>/<name>: %s", req.ID, err))
+		return
+	}
+	state := LocalSnapshotResourceModel{
+		ID:            types.StringValue(hash),
+		Name:          types.StringValue(name),
+		Directory:     types.StringValue(directory),
+		LocalSnapshot: types.StringValue(encodedContents),
+		UpdateTrigger: types.StringNull(),
+		Compress:      types.BoolValue(false),
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

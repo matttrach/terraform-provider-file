@@ -84,8 +84,8 @@ run_agent_script_tests() {
   echo "==> Running agent script unit tests..."
 
   local test_dirs=()
-  if [[ -d ".gemini/orchestrator" ]]; then
-    test_dirs+=(".gemini/orchestrator")
+  if [[ -d ".gemini/tools/orchestrator" ]]; then
+    test_dirs+=(".gemini/tools/orchestrator")
   fi
   if [[ -d "agent-scripts" ]]; then
     test_dirs+=("agent-scripts")
@@ -95,6 +95,15 @@ run_agent_script_tests() {
   fi
   if [[ -d ".gemini/skills" ]]; then
     test_dirs+=(".gemini/skills")
+  fi
+  if [[ -d ".gemini/tools/productmap" ]]; then
+    test_dirs+=(".gemini/tools/productmap")
+  fi
+  if [[ -d ".gemini/tools/exercise" ]]; then
+    test_dirs+=(".gemini/tools/exercise")
+  fi
+  if [[ -d ".gemini/tools/sync" ]]; then
+    test_dirs+=(".gemini/tools/sync")
   fi
 
   if [[ ${#test_dirs[@]} -eq 0 ]]; then
@@ -115,11 +124,71 @@ run_agent_script_tests() {
   fi
 }
 
+# The .gemini platform's cucumber-js specs. .gemini has its own package.json, so its dependencies
+# are installed there (architecture/adr/0009-self-contained-platform-directories.md).
+ensure_platform_dependencies() {
+  if [[ ! -d ".gemini/node_modules/@cucumber/cucumber" ]]; then
+    (cd .gemini && npm ci --silent)
+  fi
+}
+
+run_platform_features() {
+  if [[ ! -f ".gemini/cucumber.mjs" ]]; then
+    echo "No .gemini cucumber specs found."
+    return 0
+  fi
+  ensure_platform_dependencies
+  echo "==> Running .gemini platform specs..."
+  make test-features-gemini
+}
+
+# The .dev environment's ShellSpec specs and product map check. ShellSpec comes from the Nix shell
+# (.dev/flake.nix), so nothing is installed here (architecture/adr/0009-self-contained-platform-directories.md).
+run_dev_env_specs() {
+  if [[ ! -f ".dev/.shellspec" ]]; then
+    echo "No .dev specs found."
+    return 0
+  fi
+  echo "==> Running .dev environment specs..."
+  make test-dev
+}
+
+run_rule_checks() {
+  ensure_node_dependencies
+  # Run every check even when one fails, so the verification summary covers all of them.
+  local status=0
+  echo "==> Running static rule checks..."
+  make rulecheck || status=1
+  echo "==> Checking the product map..."
+  make productmap-check || status=1
+  echo "==> Checking the .gemini platform's product map..."
+  make productmap-gemini-check || status=1
+  echo "==> Checking the Copilot audit statistics..."
+  make copilot-audit-check || status=1
+  write_verification_summary
+  return "${status}"
+}
+
+# Writes verification-summary.md for reviewers (CI appends it to the job summary). The summary is
+# informational, so a failure to produce it does not fail the job.
+write_verification_summary() {
+  local args=()
+  if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
+    args+=(--base "origin/${GITHUB_BASE_REF}")
+  fi
+  echo "==> Writing the verification summary to verification-summary.md..."
+  if ! node tools/verify-summary/cli.js ${args[@]+"${args[@]}"} >verification-summary.md; then
+    echo "Warning: the verification summary is incomplete or could not be produced (see the messages above)." >&2
+  fi
+}
+
 run_all_tests() {
   run_compile_check
   run_unit_tests
   run_workflow_script_tests
   run_agent_script_tests
+  run_platform_features
+  run_dev_env_specs
 }
 
 show_help() {
@@ -135,7 +204,9 @@ Modes:
   acc               Run acceptance tests
   acc-relay         Run AWS Test Relay acceptance tests
   workflow-scripts  Run workflow script unit tests
-  agent-scripts     Run agent script unit tests
+  agent-scripts     Run agent script unit tests, then the .gemini platform's cucumber-js specs
+  dev-env           Run the .dev environment's ShellSpec specs and product map check
+  rulecheck         Run static rule checks (tools/rulecheck) against the baseline, then both product map checks
   all               Run all compile, unit, and script tests
 
 Default mode is 'unit'.
@@ -178,6 +249,13 @@ main() {
       ;;
     agent-scripts)
       run_agent_script_tests
+      run_platform_features
+      ;;
+    dev-env)
+      run_dev_env_specs
+      ;;
+    rulecheck)
+      run_rule_checks
       ;;
     all)
       run_all_tests

@@ -46,10 +46,10 @@ resource "file_local" "protected_example" {
 ### Optional
 
 - `directory` (String) The directory where the file will be placed, defaults to the current working directory.
-- `hmac_secret_key` (String, Sensitive) A string used to generate the file identifier, you can pass this value in the environment variable `TF_FILE_HMAC_SECRET_KEY`. The provider will use a hard coded value as the secret key for unprotected files. As this is used to calculate the id of the file, it can't be updated, any change will force a recreate. Since this also protects delete operations, you will need to first remove the old resource from your configuration with the old key, then add a new resource with the new key.
+- `hmac_secret_key` (String, Sensitive) A string used to generate the file identifier, you can pass this value in the environment variable `TF_FILE_HMAC_SECRET_KEY`. The provider will use a hard coded value as the secret key for unprotected files. As this is used to calculate the id of the file, it can't be updated, any change will force a recreate. The key saved in state never authorizes a change: removing this argument doesn't let anyone change the file. Terraform sends no configuration when it destroys a resource, so destroying or replacing a protected file (including rotating its key or unprotecting it) needs the existing file's key in the `TF_FILE_HMAC_SECRET_KEY` environment variable. To rotate the key in one apply, set the old key in the environment variable and the new key in this argument. Leave it unset or empty when 'protected' is false: a key on an unprotected file is rejected when the configuration is validated, or when the plan is made if the key is only known at apply time. When this is set, replacing an existing file also needs 'protected' to be known when the plan is made.
 - `id` (String) Identifier derived from sha256+HMAC hash of file contents. When setting 'protected' to true this argument is required. However, when 'protected' is false then this should be left empty (computed by the provider).
 - `permissions` (String) The file permissions to assign to the file, defaults to '0600'.
-- `protected` (Boolean) Whether or not to fail update or create if the calculated id doesn't match the given id. When this is true, the 'id' field is required and must match what we calculate as the hash at both create and update times. If the 'id' configured doesn't match what we calculate then the provider will error rather than updating or creating the file. When setting this to true, you will need to either set the `TF_FILE_HMAC_SECRET_KEY` environment variable or set the hmac_secret_key argument.
+- `protected` (Boolean) Whether or not to fail update or create if the calculated id doesn't match the given id. When this is true, the 'id' field is required and must match what we calculate as the hash at both create and update times. If the 'id' configured doesn't match what we calculate then the provider will error rather than updating or creating the file. When setting this to true, you will need to either set the `TF_FILE_HMAC_SECRET_KEY` environment variable or set the hmac_secret_key argument. Without the key that verifies the id, plans and applies that create, change or destroy the file fail; plans that leave the file unchanged don't need the key. Only a key you supply verifies the id, never the key saved in state, and destroying the file needs the key in the `TF_FILE_HMAC_SECRET_KEY` environment variable.
 
 ## Import
 
@@ -58,12 +58,14 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# echo "Test data" > data.txt
-# FILEPATH="./data.txt"
-# TF_FILE_HMAC_SECRET_KEY="super-secret-key"
-# IDENTIFIER="$(openssl dgst -sha256 -hmac "$TF_FILE_HMAC_SECRET_KEY" "$FILE" | awk '{print $2}')"
+#!/usr/bin/env bash
 
-terraform import file_local.example "IDENTIFIER"
+# The import id is the path to the file, "<directory>/<name>".
+# The directory and name in the configuration should match the path,
+# for example directory = "path/to/dir" and name = "file.txt".
+terraform import file_local.example "path/to/dir/file.txt"
 
-# after this is run you will need to refine the resource further by setting the directory and name.
+# The file is imported as an unprotected file.
+# If the configuration sets protected = true, then the next plan replaces the file,
+# which needs the key that verifies its id (hmac_secret_key or TF_FILE_HMAC_SECRET_KEY).
 ```

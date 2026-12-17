@@ -8,9 +8,10 @@ import (
 	"github.com/gruntwork-io/terratest/modules/git"
 	"github.com/gruntwork-io/terratest/modules/random"
 	"github.com/gruntwork-io/terratest/modules/terraform"
+	terratesting "github.com/gruntwork-io/terratest/modules/testing"
 )
 
-func Setup(t *testing.T, id string, testDirectory string) error {
+func Setup(t terratesting.TestingT, id string, testDirectory string) error {
 	return createTestDirectories(t, testDirectory, id)
 }
 
@@ -50,7 +51,7 @@ func GetRetryableTerraformErrors() map[string]string {
 	return retryableTerraformErrors
 }
 
-func createTestDirectories(t *testing.T, testDirectory string, id string) error {
+func createTestDirectories(t terratesting.TestingT, testDirectory string, id string) error {
 	gwd, err := GetRepoRoot(t)
 	if err != nil {
 		return err
@@ -89,7 +90,7 @@ func GetOwner() string {
 	return owner
 }
 
-func GetRepoRoot(t *testing.T) (string, error) {
+func GetRepoRoot(t terratesting.TestingT) (string, error) {
 	if root := os.Getenv("REPO_ROOT"); root != "" {
 		return filepath.Abs(root)
 	}

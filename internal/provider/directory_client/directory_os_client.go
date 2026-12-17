@@ -15,7 +15,6 @@ type OsDirectoryClient struct {
 func (c *OsDirectoryClient) Create(path string, permissions string) (string, error) {
 	created, err := makePath(path, permissions)
 	if len(created) > 0 {
-		fmt.Printf("created: %#v", created)
 		return created[0], err
 	}
 	return "", err

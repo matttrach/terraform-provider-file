@@ -1,0 +1,65 @@
+{
+  "scopes": {
+    "js": {
+      "include": ["**/*.js", "**/*.mjs"],
+      "exclude": [
+        "**/*.test.js",
+        "**/*.test.mjs",
+        "**/tests/**",
+        "**/testdata/**",
+        "eslint.config.mjs",
+        ".gemini/tmp/**",
+        ".gemini/features/**",
+        ".gemini/cucumber.mjs"
+      ]
+    },
+    "go": {
+      "include": ["**/*.go"],
+      "exclude": ["**/*_test.go", "**/testdata/**", "test/**", "tools/**", "examples/**"]
+    }
+  },
+  "rules": {
+    "catch-binding": {
+      "scope": {
+        "js": {
+          "include": ["**/*.js", "**/*.mjs"],
+          "exclude": ["**/node_modules/**", "**/testdata/**", ".gemini/tmp/**"]
+        }
+      }
+    },
+    "no-untested-code": {
+      "exclude": ["main.go"],
+      "js": {
+        "testFiles": [
+          "tools/**/*.test.js",
+          ".github/workflows/scripts/tests/**/*.test.js",
+          ".gemini/tools/orchestrator/lib/**/*.test.js",
+          ".gemini/skills/**/tests/**/*.test.js",
+          ".gemini/hooks/**/*.test.js",
+          ".gemini/tools/*/tests/*.test.js"
+        ]
+      },
+      "go": {
+        "packages": ["./..."],
+        "tags": ["medium"]
+      }
+    },
+    "test-size": {
+      "tieredRoots": ["test/"]
+    },
+    "remote-call-retry": {
+      "js": {
+        "helperSource": ".github/workflows/scripts/lib/with-retry.js",
+        "helperCopies": [
+          ".gemini/skills/git/scripts/lib/with-retry.js",
+          ".gemini/skills/github-ci/scripts/lib/with-retry.js",
+          ".gemini/skills/github-issues/scripts/lib/with-retry.js",
+          ".gemini/skills/github-pr/scripts/lib/with-retry.js"
+        ]
+      },
+      "go": {
+        "approvedHelpers": ["github.com/rancher/terraform-provider-file/internal/retry.Do"]
+      }
+    }
+  }
+}

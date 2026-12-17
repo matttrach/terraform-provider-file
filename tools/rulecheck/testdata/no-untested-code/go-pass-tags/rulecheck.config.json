@@ -1,0 +1,7 @@
+{
+  "rules": {
+    "no-untested-code": {
+      "go": { "tags": ["medium"] }
+    }
+  }
+}

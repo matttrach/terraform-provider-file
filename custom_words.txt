@@ -47,6 +47,7 @@ geminiignore
 genai
 genproto
 getline
+godog
 gofmt
 goimports
 golangci
@@ -101,6 +102,7 @@ pkgs
 planmodifier
 popd
 providerserver
+productmap
 PRRT
 pushd
 quotepath
@@ -123,6 +125,7 @@ shellcheck
 shfmt
 signingkey
 simplifiable
+SLES
 stalediff
 staticcheck
 statting
@@ -176,3 +179,15 @@ worklist
 worktree
 yamux
 yubi
+baselined
+nolint
+rulecheck
+terratest
+testlarge
+testmedium
+dedup
+kubeconfigs
+pytest
+pydantic
+usecase
+topsecret

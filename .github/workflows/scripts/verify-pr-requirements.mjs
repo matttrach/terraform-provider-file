@@ -1,18 +1,64 @@
 // verify-pr-requirements.mjs - Read-only validation script for a single Pull Request.
 // Conforms to github-script.instructions.md guidelines.
 
-async function withRetry(core, fn, retries = 3, delay = 2000) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (i === retries - 1) {
-        throw err;
+import { tallyThreads } from '../../../tools/copilot-audit/lib/tally.js';
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js';
+
+const COMMENT_FIELDS = 'pageInfo { hasNextPage endCursor } nodes { body url author { login } }';
+
+const REVIEW_THREADS_QUERY = `
+  query($owner: String!, $repo: String!, $pullNumber: Int!, $cursor: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pullNumber) {
+        reviewThreads(first: 100, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id isResolved path line comments(first: 100) { ${COMMENT_FIELDS} } }
+        }
       }
-      core.warning(`API call failed (Attempt ${i + 1}/${retries}): ${err.message}. Retrying in ${delay}ms...`);
-      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
+`;
+
+const THREAD_COMMENTS_QUERY = `
+  query($id: ID!, $cursor: String) {
+    node(id: $id) {
+      ... on PullRequestReviewThread { comments(first: 100, after: $cursor) { ${COMMENT_FIELDS} } }
+    }
+  }
+`;
+
+/**
+ * Fetches every review thread of the pull request with all of its comments: the gate counts every
+ * unresolved thread, and a thread's audit verdict is the last marker in it.
+ * A page without pageInfo is the last page.
+ */
+async function fetchReviewThreads(core, github, owner, repo, pullNumber) {
+  const threads = [];
+  let cursor = null;
+  do {
+    const result = await withRetry(
+      () => github.graphql(REVIEW_THREADS_QUERY, { owner, repo, pullNumber, cursor }),
+      logRetries(core),
+    );
+    const page = result.repository?.pullRequest?.reviewThreads;
+    threads.push(...(page?.nodes || []));
+    cursor = page?.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+  } while (cursor !== null);
+
+  for (const thread of threads) {
+    let commentCursor = thread.comments?.pageInfo?.hasNextPage ? thread.comments.pageInfo.endCursor : null;
+    while (commentCursor !== null) {
+      const result = await withRetry(
+        () => github.graphql(THREAD_COMMENTS_QUERY, { id: thread.id, cursor: commentCursor }),
+        logRetries(core),
+      );
+      const page = result.node?.comments;
+      thread.comments.nodes.push(...(page?.nodes || []));
+      commentCursor = page?.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    }
+  }
+  return threads;
 }
 
 export default async ({ github, context, core, process }) => {
@@ -26,12 +72,14 @@ export default async ({ github, context, core, process }) => {
 
   core.info(`Running read-only requirements validation for PR #${prNumber}...`);
 
-  const { data: pr } = await withRetry(core, () =>
-    github.rest.pulls.get({
-      owner,
-      repo,
-      pull_number: prNumber,
-    }),
+  const { data: pr } = await withRetry(
+    () =>
+      github.rest.pulls.get({
+        owner,
+        repo,
+        pull_number: prNumber,
+      }),
+    logRetries(core),
   );
 
   if (pr.draft) {
@@ -85,12 +133,14 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
   // 1. Verify CI Check Runs
   if (checkCI) {
     core.info(`Checking CI status for PR #${pr.number} at SHA ${pr.head.sha}...`);
-    const { data: checks } = await withRetry(core, () =>
-      github.rest.checks.listForRef({
-        owner,
-        repo,
-        ref: pr.head.sha,
-      }),
+    const { data: checks } = await withRetry(
+      () =>
+        github.rest.checks.listForRef({
+          owner,
+          repo,
+          ref: pr.head.sha,
+        }),
+      logRetries(core),
     );
 
     core.info(`Total check runs found on GitHub: ${checks.check_runs.length}`);
@@ -137,12 +187,14 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
 
   // 2. Verify Commits Signature
   core.info(`Checking commit signatures for PR #${pr.number}...`);
-  const commits = await withRetry(core, () =>
-    github.paginate(github.rest.pulls.listCommits, {
-      owner,
-      repo,
-      pull_number: pr.number,
-    }),
+  const commits = await withRetry(
+    () =>
+      github.paginate(github.rest.pulls.listCommits, {
+        owner,
+        repo,
+        pull_number: pr.number,
+      }),
+    logRetries(core),
   );
 
   const unverifiedCommits = commits.filter((c) => !c.commit.verification?.verified);
@@ -159,12 +211,14 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
 
   // 3. Verify Reviews & Approvals
   core.info(`Checking reviewer approvals for PR #${pr.number}...`);
-  const reviews = await withRetry(core, () =>
-    github.paginate(github.rest.pulls.listReviews, {
-      owner,
-      repo,
-      pull_number: pr.number,
-    }),
+  const reviews = await withRetry(
+    () =>
+      github.paginate(github.rest.pulls.listReviews, {
+        owner,
+        repo,
+        pull_number: pr.number,
+      }),
+    logRetries(core),
   );
 
   const latestReviews = {};
@@ -193,12 +247,14 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
     let isTrusted = assoc === 'OWNER' || assoc === 'MEMBER' || assoc === 'COLLABORATOR';
 
     try {
-      const { data: permData } = await withRetry(core, () =>
-        github.rest.repos.getCollaboratorPermissionLevel({
-          owner,
-          repo,
-          username: login,
-        }),
+      const { data: permData } = await withRetry(
+        () =>
+          github.rest.repos.getCollaboratorPermissionLevel({
+            owner,
+            repo,
+            username: login,
+          }),
+        logRetries(core),
       );
       const perm = permData.permission;
       isTrusted = perm === 'admin' || perm === 'write' || perm === 'maintain' || perm === 'triage';
@@ -259,37 +315,7 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
 
   // 4. Verify Resolved Comments (GraphQL)
   core.info(`Checking for unresolved review comment threads for PR #${pr.number}...`);
-  const gqlQuery = `
-    query($owner: String!, $repo: String!, $pullNumber: Int!) {
-      repository(owner: $owner, name: $repo) {
-        pullRequest(number: $pullNumber) {
-          reviewThreads(first: 100) {
-            nodes {
-              isResolved
-              comments(first: 1) {
-                nodes {
-                  body
-                  author {
-                    login
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  `;
-
-  const gqlResult = await withRetry(core, () =>
-    github.graphql(gqlQuery, {
-      owner,
-      repo,
-      pullNumber: pr.number,
-    }),
-  );
-
-  const threads = gqlResult.repository?.pullRequest?.reviewThreads?.nodes || [];
+  const threads = await fetchReviewThreads(core, github, owner, repo, pr.number);
   const unresolvedThreads = threads.filter((t) => !t.isResolved);
 
   if (unresolvedThreads.length > 0) {
@@ -305,6 +331,15 @@ async function verifyPullRequest({ github, core, pr, owner, repo, checkCI }) {
             return `  - Thread by ${author}: "${body}"`;
           })
           .join('\n'),
+    );
+  }
+
+  // 5. Verify Copilot Audit Verdicts (ADR 0006): every Copilot thread needs an `audit: <verdict>` reply.
+  const { unmarked } = tallyThreads(threads);
+  if (unmarked.length > 0) {
+    reasons.push(
+      `- **Copilot Audit**: Every Copilot review thread needs a reply with \`audit: accepted\`, \`audit: rejected\` or \`audit: duplicate\`. There are currently ${unmarked.length} thread(s) without a verdict:\n` +
+        unmarked.map((u) => `  - ${u.path}${u.line === null ? '' : `:${u.line}`} ${u.url} "${u.excerpt}"`).join('\n'),
     );
   }
 

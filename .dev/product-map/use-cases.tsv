@@ -1,0 +1,6 @@
+id	use case
+enter-dev-shell	I enter the development environment from the repository root: the CI container when a runtime is reachable, the native Nix shell otherwise, and only the helpers when I am already inside
+run-in-ci-container	I run a command or an interactive shell in the container image CI uses, with only the repository mounted and only the credentials it needs
+shell-helpers	The shell gives me the prompt, aliases, variables and personal overrides I expect
+check-shell-scripts	I check every tracked shell script with shellcheck in one command
+commit-with-checks	I commit and push in one command that enforces the commit format, spelling, lint and tests, and never pushes to the upstream repository

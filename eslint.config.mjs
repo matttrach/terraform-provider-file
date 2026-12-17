@@ -1,6 +1,8 @@
 import js from '@eslint/js';
 
 export default [
+  // rulecheck fixtures intentionally contain violations; they are verified by the rulecheck self-test.
+  { ignores: ['tools/rulecheck/testdata/**'] },
   js.configs.recommended,
   {
     languageOptions: {
@@ -14,6 +16,7 @@ export default [
         setInterval: 'readonly',
         clearInterval: 'readonly',
         clearTimeout: 'readonly',
+        URL: 'readonly',
       },
     },
     rules: {
@@ -49,9 +52,11 @@ export default [
   // Non-restricted rules for local utility, hooks, and test files
   {
     files: [
-      '.gemini/hooks/**/*.js',
+      '.gemini/hooks/**/*.{js,mjs}',
       '.gemini/skills/**/*.js',
-      '.gemini/orchestrator/**/*.js',
+      '.gemini/tools/orchestrator/**/*.js',
+      '.gemini/tools/exercise/**/*.js',
+      '.gemini/tools/sync/**/*.js',
       'test/**/*.js',
       '**/*.test.js',
     ],

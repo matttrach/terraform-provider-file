@@ -18,6 +18,9 @@ The `.dev` directory groups all environment configuration files into a single po
 | `rc.sh`            | Unified shell initialization script that sources variables, functions, aliases, and optional non-blocking personal overrides. |
 | `container-run.sh` | Launches the containerized environment matching CI (`ghcr.io/rancher/ci-image/nix:20260603-18`).                              |
 | `envrc.sh`         | Entrypoint for direnv integration, shell sourcing, and container delegation.                                                  |
+| `.shellspec`       | ShellSpec options for the specs (bash, the spec helper, documentation output).                                                |
+| `spec/`            | ShellSpec specs for every script above, plus the product map check (`product_map_spec.sh`).                                   |
+| `product-map/`     | `use-cases.tsv`: the environment's use cases, each covered by spec groups tagged `usecase:<id>`.                              |
 
 ## Architectural Principles
 
@@ -93,6 +96,29 @@ For the pure CI toolchain:
 ```bash
 nix develop .dev#ci
 ```
+
+## Specs and Product Map
+
+The environment tests itself with [ShellSpec](https://github.com/shellspec/shellspec), which both
+Nix shells provide. Like the scripts, the specs are bash only and live inside `.dev`, so the
+directory stays self-contained when it is copied to another repository
+(`architecture/adr/0009-self-contained-platform-directories.md`).
+
+```bash
+make test-dev        # from the repository root, or: cd .dev && shellspec
+```
+
+- Each spec runs the real scripts in a temporary sandbox repository with a fake home directory and
+  stubbed host commands (`git`, `nix`, `docker`, `podman`, `gh`, ...), so nothing touches your
+  workstation. The helpers are in `spec/spec_helper.sh`.
+- `product-map/use-cases.tsv` lists what the environment is for. Every use case needs at least one
+  `Describe` or `Context` tagged `usecase:<id>`, and every tag must name a listed use case;
+  `spec/product_map_spec.sh` fails otherwise.
+- Examples tagged `known-issue` describe the intended behavior of a known defect. They are skipped
+  unless `DEV_KNOWN_ISSUES=1` is set, and fail until the defect is fixed.
+- Workstation examples (container delegation, native Nix setup) skip inside a container, because
+  `envrc.sh` checks for the container first. CI runs the rest in the `Dev Environment Specs` job
+  (`.github/workflows/scripts/test.sh dev-env`).
 
 ## Migration Guide for Other Repositories
 

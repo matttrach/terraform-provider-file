@@ -3,22 +3,10 @@
 
 import { execFileSync } from 'child_process';
 import fs from 'node:fs/promises';
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js';
 
 const COMMENT_SIGNATURE = '<!-- auto-merge-verification-signature -->';
-
-async function withRetry(core, fn, retries = 3, delay = 2000) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (i === retries - 1) {
-        throw err;
-      }
-      core.warning(`API call failed (Attempt ${i + 1}/${retries}): ${err.message}. Retrying in ${delay}ms...`);
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
 
 export default async ({ github, context, core, process }) => {
   const owner = context.repo.owner;
@@ -34,35 +22,41 @@ export default async ({ github, context, core, process }) => {
   }
 
   core.info(`Fetching PR #${prNumber} details to execute merge...`);
-  const { data: pr } = await withRetry(core, () =>
-    github.rest.pulls.get({
-      owner,
-      repo,
-      pull_number: parseInt(prNumber, 10),
-    }),
+  const { data: pr } = await withRetry(
+    () =>
+      github.rest.pulls.get({
+        owner,
+        repo,
+        pull_number: parseInt(prNumber, 10),
+      }),
+    logRetries(core),
   );
 
   const sha = pr.head.sha;
 
   core.info(`Fetching PR #${prNumber} changed files list to evaluate product scope...`);
-  const files = await withRetry(core, () =>
-    github.paginate(github.rest.pulls.listFiles, {
-      owner,
-      repo,
-      pull_number: parseInt(prNumber, 10),
-    }),
+  const files = await withRetry(
+    () =>
+      github.paginate(github.rest.pulls.listFiles, {
+        owner,
+        repo,
+        pull_number: parseInt(prNumber, 10),
+      }),
+    logRetries(core),
   );
 
   const affectsProduct = files.some((f) => f.filename.startsWith('internal/'));
   core.info(`PR #${prNumber} affects product (contains changes inside 'internal/'): ${affectsProduct}`);
 
   core.info(`Fetching PR #${prNumber} commits to craft squash message...`);
-  const commits = await withRetry(core, () =>
-    github.paginate(github.rest.pulls.listCommits, {
-      owner,
-      repo,
-      pull_number: parseInt(prNumber, 10),
-    }),
+  const commits = await withRetry(
+    () =>
+      github.paginate(github.rest.pulls.listCommits, {
+        owner,
+        repo,
+        pull_number: parseInt(prNumber, 10),
+      }),
+    logRetries(core),
   );
 
   const commitsList = commits.map((c) => `- ${c.commit.message}`).join('\n');
@@ -191,7 +185,7 @@ export default async ({ github, context, core, process }) => {
     } catch (directErr) {
       core.warning(`Failed direct merge via gh CLI: ${directErr.message}. Retrying REST API merge with merge token...`);
       try {
-        await withRetry(core, () => github.rest.pulls.merge(mergeParams));
+        await withRetry(() => github.rest.pulls.merge(mergeParams), logRetries(core));
         core.info(`PR #${prNumber} merged via REST API successfully!`);
       } catch (apiErr) {
         core.error(`All merge attempts failed for PR #${prNumber}: ${apiErr.message}`);
@@ -306,24 +300,28 @@ function validateCommitTitle(title, affectsProduct) {
  * Deletes the warning comment if it exists.
  */
 async function deleteBotCommentIfExists({ github, core, owner, repo, prNumber }) {
-  const comments = await withRetry(core, () =>
-    github.paginate(github.rest.issues.listComments, {
-      owner,
-      repo,
-      issue_number: prNumber,
-    }),
+  const comments = await withRetry(
+    () =>
+      github.paginate(github.rest.issues.listComments, {
+        owner,
+        repo,
+        issue_number: prNumber,
+      }),
+    logRetries(core),
   );
 
   const botComment = comments.find((c) => c.body && c.body.includes(COMMENT_SIGNATURE));
   if (botComment) {
     core.info(`Deleting old auto-merge warning comment on PR #${prNumber} before merging`);
     try {
-      await withRetry(core, () =>
-        github.rest.issues.deleteComment({
-          owner,
-          repo,
-          comment_id: botComment.id,
-        }),
+      await withRetry(
+        () =>
+          github.rest.issues.deleteComment({
+            owner,
+            repo,
+            comment_id: botComment.id,
+          }),
+        logRetries(core),
       );
     } catch (err) {
       core.warning(`Could not delete comment ${botComment.id}: ${err.message}`);

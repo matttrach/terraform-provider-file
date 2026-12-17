@@ -213,6 +213,26 @@ jobs:
         id: run-agent-script-tests
         run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh agent-scripts
 
+  dev-env-specs:
+    name: 'Dev Environment Specs'
+    needs: enforce-fork-contribution
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Run Dev Environment Specs
+        id: run-dev-env-specs
+        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh dev-env
+
   shellcheck:
     name: 'Shellcheck'
     needs: enforce-fork-contribution
@@ -340,6 +360,36 @@ jobs:
       - name: Run Unit Tests
         id: run-unit-tests
         run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh unit
+
+  rule-check:
+    name: 'Static Rule Checks'
+    needs: enforce-fork-contribution
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/rancher/ci-image/nix:20260603-18
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        id: checkout-repository
+        # https://github.com/actions/checkout/releases
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Run Static Rule Checks
+        id: run-rule-checks
+        # TEMPORARY: the rulecheck findings listed in the PR that adds this are fixed in the next PR,
+        # which removes this line. Do not add findings to the baseline instead.
+        continue-on-error: true
+        run: .github/workflows/scripts/nix-run.sh bash .github/workflows/scripts/test.sh rulecheck
+      - name: Publish Verification Summary
+        id: publish-verification-summary
+        if: always()
+        run: |
+          if [[ -f verification-summary.md ]]; then
+            cat verification-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   acceptance-tests:
     name: 'Acceptance Tests (No Relay)'

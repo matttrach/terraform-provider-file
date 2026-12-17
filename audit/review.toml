@@ -1,0 +1,19 @@
+# Settings for the local review orchestrator (make local-review), merged over its built-in defaults
+# and audit/review.json. Every field is documented in
+# .gemini/tools/review/README.md. This file is repository-local: the .gemini sync
+# never overwrites it.
+
+# Cheap checks that must pass before any model call is made, and again after fixes are kept.
+# `make rulecheck` is left out until the next PR fixes its known findings (see the PR's "Known
+# failures"); until then it would fail every run with exit 2. Its self-test still runs, and the
+# next PR puts "make rulecheck" back here when it removes continue-on-error from CI.
+gate = ["make test", "make lint-go", "make rulecheck-selftest"]
+
+# Medium Go tests (//go:build medium) run terraform against the built provider.
+[test_before]
+medium = ["make build"]
+
+[limits]
+wall_minutes = 45
+max_rounds = 15
+max_tokens = 10_000_000

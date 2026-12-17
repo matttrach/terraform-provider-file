@@ -22,6 +22,7 @@
     "examples/**",
     "docs/**",
     "CHANGELOG.md",
+    "rulecheck-report.json",
     "**/go.mod",
     "**/go.sum",
     "modules/**",

@@ -1,21 +1,8 @@
-// handle-merge-failure.js - Handles PR merge failure with graceful maintainer fallbacks and prevents spam.
+import { logRetries } from './lib/log-retries.js';
+import { withRetry } from './lib/with-retry.js'; // handle-merge-failure.js - Handles PR merge failure with graceful maintainer fallbacks and prevents spam.
 // Conforms to github-script.instructions.md guidelines.
 
 const COMMENT_SIGNATURE = '<!-- fork-merge-failure-signature -->';
-
-async function withRetry(core, fn, retries = 3, delay = 2000) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (i === retries - 1) {
-        throw err;
-      }
-      core.warning(`API call failed (Attempt ${i + 1}/${retries}): ${err.message}. Retrying in ${delay}ms...`);
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
 
 export default async ({ github, context, core, process }) => {
   const owner = context.repo.owner;
@@ -31,12 +18,14 @@ export default async ({ github, context, core, process }) => {
   core.info(`Handling merge failure for PR #${prNumber}...`);
 
   // Fetch PR to determine if it is a fork
-  const { data: pr } = await withRetry(core, () =>
-    github.rest.pulls.get({
-      owner,
-      repo,
-      pull_number: parseInt(prNumber, 10),
-    }),
+  const { data: pr } = await withRetry(
+    () =>
+      github.rest.pulls.get({
+        owner,
+        repo,
+        pull_number: parseInt(prNumber, 10),
+      }),
+    logRetries(core),
   );
 
   const isFork = pr.head.repo?.full_name !== pr.base.repo?.full_name;
@@ -45,13 +34,15 @@ export default async ({ github, context, core, process }) => {
     core.info(`PR #${prNumber} is a fork. Executing graceful maintainer fallback labeling and commenting.`);
     try {
       // 1. Add ready-to-merge label
-      await withRetry(core, () =>
-        github.rest.issues.addLabels({
-          owner,
-          repo,
-          issue_number: parseInt(prNumber, 10),
-          labels: ['ready-to-merge'],
-        }),
+      await withRetry(
+        () =>
+          github.rest.issues.addLabels({
+            owner,
+            repo,
+            issue_number: parseInt(prNumber, 10),
+            labels: ['ready-to-merge'],
+          }),
+        logRetries(core),
       );
 
       // 2. Post or update detailed fork permission barrier comment
@@ -82,12 +73,14 @@ ${errorMessage}
 };
 
 async function updateOrPostComment({ github, core, owner, repo, prNumber, message }) {
-  const comments = await withRetry(core, () =>
-    github.paginate(github.rest.issues.listComments, {
-      owner,
-      repo,
-      issue_number: prNumber,
-    }),
+  const comments = await withRetry(
+    () =>
+      github.paginate(github.rest.issues.listComments, {
+        owner,
+        repo,
+        issue_number: prNumber,
+      }),
+    logRetries(core),
   );
 
   const botComment = comments.find((c) => c.body && c.body.includes(COMMENT_SIGNATURE));
@@ -96,26 +89,30 @@ async function updateOrPostComment({ github, core, owner, repo, prNumber, messag
   if (botComment) {
     if (botComment.body !== fullBody) {
       core.info(`Updating existing fork-merge-failure comment on PR #${prNumber}`);
-      await withRetry(core, () =>
-        github.rest.issues.updateComment({
-          owner,
-          repo,
-          comment_id: botComment.id,
-          body: fullBody,
-        }),
+      await withRetry(
+        () =>
+          github.rest.issues.updateComment({
+            owner,
+            repo,
+            comment_id: botComment.id,
+            body: fullBody,
+          }),
+        logRetries(core),
       );
     } else {
       core.info(`Fork-merge-failure comment on PR #${prNumber} is already up to date`);
     }
   } else {
     core.info(`Posting new fork-merge-failure comment on PR #${prNumber}`);
-    await withRetry(core, () =>
-      github.rest.issues.createComment({
-        owner,
-        repo,
-        issue_number: prNumber,
-        body: fullBody,
-      }),
+    await withRetry(
+      () =>
+        github.rest.issues.createComment({
+          owner,
+          repo,
+          issue_number: prNumber,
+          body: fullBody,
+        }),
+      logRetries(core),
     );
   }
 }

@@ -8,9 +8,13 @@
     "node": ">=22.5"
   },
   "scripts": {
-    "test": "cd .. && node --test \".gemini/orchestrator/lib/**/*.test.js\" \".gemini/hooks/**/*.test.js\" \".gemini/skills/**/tests/**/*.test.js\"",
-    "setup": "node orchestrator/install-sdk.js",
-    "update": "node orchestrator/gemini-dir-update.js"
+    "test": "cd .. && node --test \".gemini/tools/orchestrator/lib/**/*.test.js\" \".gemini/hooks/**/*.test.js\" \".gemini/skills/**/tests/**/*.test.js\" \".gemini/tools/*/tests/*.test.js\"",
+    "setup": "node tools/orchestrator/install-sdk.js",
+    "update": "node tools/sync/gemini-dir-update.js",
+    "test:features": "cucumber-js",
+    "test:features:known": "cucumber-js --profile known",
+    "productmap": "node tools/productmap/cli.js matrix",
+    "productmap:check": "node tools/productmap/cli.js check"
   },
   "dependencies": {
     "@google/gemini-cli-core": "0.60.0",
@@ -22,5 +26,8 @@
     "simple-git": "^4.0.2",
     "zod": "^3.25.76",
     "zod-to-json-schema": "^3.25.1"
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "13.3.0"
   }
 }

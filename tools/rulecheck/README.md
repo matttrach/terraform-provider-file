@@ -1,0 +1,122 @@
+# rulecheck
+
+Deterministic, pass/fail static checks of this repository against custom rules. It covers the Go provider
+code and the JavaScript tooling, runs in one command, and prints one report.
+
+```sh
+make rulecheck            # check; writes rulecheck-report.json (exit 0 pass, 1 fail, 2 usage/config error)
+make rulecheck-baseline   # rewrite rulecheck.baseline.json from the current findings
+make rulecheck-selftest   # rule fixtures + framework unit tests
+node tools/rulecheck/cli.js --help
+```
+
+## Rules
+
+| Rule                | Languages | What it enforces                                                                                                                                                                             |
+| ------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-untested-code`  | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).                                     |
+| `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go).                            |
+| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Replaces the regex-based `check-catch.js`, which was never actually executed.                                        |
+| `test-size`         | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`. |
+| `architecture-docs` | Go        | Every Go package in scope and every direct `go.mod` requirement is named, as a whole path, in `architecture/**/*.md` ([architecture/README.md](../../architecture/README.md)).               |
+
+## How pass/fail is decided
+
+1. Each rule produces findings: `{rule, file, line, col, symbol, detail, message}`.
+2. Findings are compared with the committed baseline `rulecheck.baseline.json` by fingerprint
+   `rule|file|symbol|detail`. Line numbers are not part of the fingerprint, so moving code does not churn it.
+3. The run **fails** if any of these is true:
+   - there is a finding that is not in the baseline (a new violation);
+   - a baseline entry no longer occurs (a stale entry: the violation was fixed, so remove it with
+     `make rulecheck-baseline`);
+   - a rule could not complete. For example, `no-untested-code` refuses to judge coverage from a failing test suite.
+
+Because of the stale check, the baseline works as a ratchet: it can only shrink. Do not add entries to
+silence new violations. Fix the code instead.
+
+The report contains no timestamps or absolute paths, and every list in it is sorted, so the same tree always
+produces a byte-identical report.
+
+## Configuration
+
+`rulecheck.config.json` (repo root) is deep-merged over the defaults in [lib/config.js](lib/config.js):
+
+- `scopes.js` / `scopes.go`: include and exclude globs (`**/`, `*`, `?`, `{a,b}`) relative to the root.
+  The walk never descends into `.git`, `node_modules` or `.venv`, and never follows symlinks (`.agents/` mirrors `.gemini/`).
+- `rules.<id>.scope.<lang>`: replaces the scope for one rule. Without it, a rule's exported `defaultScope`
+  (if any) is used, then `scopes.<lang>`.
+- `rules.<id>.exclude`: adds excludes for one rule.
+- `rules.<id>.*`: rule options. See each rule's `DEFAULT_OPTIONS`.
+
+## Adding a rule
+
+1. Create `rules/<id>.js` exporting `id`, `description`, `languages`, and `async check(ctx)`.
+   `ctx.files(lang)` gives the in-scope files and `ctx.analyzeJs(file)` gives a cached acorn AST with parents
+   and named units. Go rules that need type information belong in the Go engine (`goengine/`, called via
+   `ctx.runGoEngine`).
+2. Register it in [rules/index.js](rules/index.js).
+3. Add fixtures under `testdata/<id>/`: at least one `<lang>-pass*` and one `<lang>-fail*` directory for
+   **every** declared language. Each fixture is a scan root with its own optional `rulecheck.config.json`.
+   - Mark each line that must produce a finding with `// want: <id>`. Use `// want-above: <id>` on the
+     following line where a formatter would move a trailing comment.
+   - The self-test requires the findings to match the annotations exactly. Pass fixtures must have no
+     annotations, and fail fixtures must have at least one. A rule that silently stops detecting anything
+     therefore fails CI.
+   - Go fixtures need a `go.mod`, which may also carry `// want:` annotations. JS coverage fixtures name their tests `*.spec.js`, so the repository's own
+     `tools/**/*.test.js` glob does not pick them up.
+4. Run `make rulecheck-selftest`, then `make rulecheck-baseline` if the new rule has pre-existing findings.
+
+## Notes and limits
+
+- **JS remote-call detection is pattern-based.** It recognizes:
+  - `fetch`;
+  - `<client>.rest.<ns>.<method>`, `.request`, `.graphql`, `.paginate` (Octokit and `actions/github-script`);
+  - simple-git `git.push/pull/fetch/clone/listRemote`;
+  - `exec*`/`spawn*` running `gh` (except `auth token`, `help`, `version`) or `git push/fetch/pull/clone/ls-remote`.
+    git global options before the subcommand (`-C`, `--git-dir`, `--no-pager` and the rest) are skipped. After an
+    option the rule does not know, or an argument that is not a static string, both the next argument and the
+    one after it may be the subcommand, so either one being a network subcommand is reported.
+
+  `.call(...)` and `.apply(...)` on a remote function count as calls to it, with the forwarded arguments.
+  `.bind(...)` is reported where the copy is made. A call through an alias (for example
+  `const gql = octokit.graphql; gql(...)`) is not detected, but the alias itself is reported (see below). Go
+  detection is exact, because it resolves callees with full type information.
+
+- **Octokit's built-in retry is not exponential.** `@octokit/plugin-retry` waits `(retryCount + 1)^2` seconds,
+  which is quadratic. Wrap calls in `withRetry` and, when constructing a client that has the plugin, consider
+  `retry: { enabled: false }` so retries don't multiply.
+- **`withRetry` has one canonical source,** [.github/workflows/scripts/lib/with-retry.js](../../.github/workflows/scripts/lib/with-retry.js),
+  with byte-identical copies in `.gemini/skills/{git,github-ci,github-issues,github-pr}/scripts/lib/`. Skills must
+  be self-contained, which is why the copies exist. `remote-call-retry` reports a missing or drifted copy.
+  `.gemini/` is synced from upstream, so a sync that drops or changes a copy shows up here.
+- **With `helperSource` set, the helper is bound to its module, not its name.** A callee counts as the approved helper
+  only when it is imported (an alias is fine) from `helperSource` or one of `helperCopies`. A local function,
+  variable or parameter named like the helper is reported outside the helper files, because it shadows the real one
+  and usually does not retry. Without `helperSource`, any callee with an approved name counts.
+- **Remote functions passed around as values are reported.** `const get = octokit.rest.pulls.get`,
+  `const { get } = octokit.rest.pulls`, `{ fetch: fetch }` or `run(fetch)` would let a call escape the check, so the
+  reference itself is a finding, even inside an approved helper's callback, where it could be stored outside the
+  callback (`withRetry(() => { saved = fetch; })`) and called later without a retry. Exempt: arguments of a call that is
+  itself remote (`octokit.paginate(octokit.rest.pulls.list)`), the object of a member expression (other than `.bind`),
+  and decorating a function in place (`octokit.graphql = wrap(octokit.graphql)`), because callers still use the remote
+  name. The check has no scope analysis, so a local variable named `fetch` that is passed as a value is reported too.
+  Go reports a sink used as a value the same way: package functions (`get := http.Get`), method values (`c.Do`) and
+  method expressions (`(*http.Client).Do`), inside an approved helper's callback too. Go resolves
+  names with type information, so a local named like a sink is not reported.
+- **The retry policy covers every language; detection does not.** Every remote call retries an explicit list of
+  retryable errors with exponential backoff and never waits less than 3 seconds (`withRetry`, `internal/retry.Do`
+  and the Python review tool's `review.backoff` all raise shorter delays to 3 seconds). `remote-call-retry` checks
+  JS and Go only. Python callers are held to the same policy by code review ([audit/REVIEW_RUBRIC.md](../../audit/REVIEW_RUBRIC.md)).
+- **`no-untested-code` coverage sources.**
+  - JS runs the configured `node --test` globs with `NODE_V8_COVERAGE`. Raw V8 ranges map exactly onto AST
+    offsets. LCOV does not: it misses uncalled callbacks on covered lines.
+  - Go runs `go test ./... -coverpkg=./...`, so cross-package tests count. `go.tags` adds `-tags=...`; this
+    repository sets `["medium"]` so the medium-tier OS-client tests count.
+  - Both refuse to judge coverage when the tests fail.
+- **`test-size` is syntactic.** It parses test files with `go/parser` (no type checking). It resolves package
+  calls through each file's imports (aliases and dot imports included), and matches `forbiddenMethods` (`TempDir`,
+  `Chdir`) on any receiver. With a dot import such as `import . "os"`, an unqualified `WriteFile(...)` is reported;
+  a local function with the same name is reported too, because there is no type information to tell them apart. A file is small when its build constraint can hold with every tier tag false, for some setting of
+  the other tags, so `//go:build linux` and `//go:build !windows` are small and `//go:build medium` and
+  `//go:build medium && !windows` are not. A constraint with more than 10 other tags is checked as small. Its scope comes from
+  `rules.test-size.scope.go` if configured, otherwise from the rule's `defaultScope` (`**/*_test.go`).

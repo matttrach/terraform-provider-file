@@ -63,8 +63,8 @@ This swimlane diagram traces the detailed event triggers and data flow between d
 |                                             |       --► Release PR CI runs:                                  |
 |                                             |           - Nix: Runs Unit Tests                               |
 |                                             |           - AWS: Assumes OIDC IAM Role                         |
-|                                             |           - Nix: Executes FULL ACCEPTANCE TEST SUITE           |
-|                                             |                  (acc-relay: Real AWS resource deployment)     |
+|                                             |           - Nix: Executes LARGE (E2E) TEST TIER                |
+|                                             |                  (acc-relay: medium suite on an AWS SLES VM)   |
 |                                             |         │                                                      |
 |                                             |         ▼ (Heavy Integration Tests Pass)                       |
 |                                             |       --► Release Candidate (RC) Step:                         |
@@ -185,7 +185,7 @@ This guarantees that GPG signing never fails due to subkey mismatches, whitespac
 ### **Phase 4: Release Management & The Integration Test Gate (GATES)**
 
 - **Release PR Maintained:** Merging into `main` triggers `Release Please`. It calculates the next version and automatically updates a draft "Release PR" containing updated version coordinates and changelogs.
-- **Integration Tests Gate:** The Release PR acts as a staging queue where a dedicated CI workflow executes the **full integration and acceptance test suite** (using real cloud resources/relays). Merging is blocked until this suite passes.
+- **Integration Tests Gate:** The Release PR acts as a staging queue where a dedicated CI workflow runs the **large (e2e) test tier** (`make testlarge`). It deploys a fresh SLES 15 server in AWS (`test/test_relay`) and runs the whole medium suite there with the oldest supported Terraform and a provider compiled on that server, then destroys it. Merging is blocked until this tier passes. See [test/README.md](test/README.md#4-the-aws-test-relay-harness-testtest_relay).
 - **Release PR Merged:** Merging this PR triggers the final release process.
 
 ---

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,13 +31,7 @@ func (c *OsFileClient) Create(directory string, name string, data string, permis
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, os.FileMode(modeInt))
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = io.WriteString(f, data)
-	return err
+	return writeFile(path, os.O_CREATE, data, os.FileMode(modeInt))
 }
 
 func (c *OsFileClient) Read(directory string, name string) (rMode string, rContents string, err error) {
@@ -75,26 +70,95 @@ func (c *OsFileClient) Update(currentDirectory string, currentName string, newDi
 		}
 	}()
 
-	currentPath := filepath.Join(currentDirectory, currentName)
-	newPath := filepath.Join(newDirectory, newName)
-	if currentPath != newPath {
-		err = os.Rename(currentPath, newPath)
-		if err != nil {
-			return err
-		}
-	}
+	// Parse the mode before touching the filesystem so a bad value changes nothing.
 	modeInt, err := strconv.ParseUint(permissions, 8, 32)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(newPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, os.FileMode(modeInt))
+	mode := os.FileMode(modeInt)
+
+	currentPath := filepath.Join(currentDirectory, currentName)
+	newPath := filepath.Join(newDirectory, newName)
+	if currentPath == newPath {
+		// Recreate the file if it was removed outside of Terraform.
+		return writeFile(currentPath, os.O_CREATE, data, mode)
+	}
+	// Check the destination before changing anything, so a move into a missing directory (or a
+	// path that isn't a directory) fails with the file untouched.
+	if err = checkDirectory(filepath.Dir(newPath)); err != nil {
+		return err
+	}
+	// os.Rename refuses to replace a directory, so reject one now rather than rewriting the file
+	// and then failing the move. A symbolic link at newPath is replaced, like any other file.
+	// Any error other than a missing destination (such as a directory without search
+	// permission) would also fail the rename, so it is returned before anything changes.
+	info, statErr := os.Lstat(newPath)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return fmt.Errorf("checking the destination: %w", statErr)
+	}
+	if statErr == nil && info.IsDir() {
+		return fmt.Errorf("checking the destination: %s is a directory", newPath)
+	}
+	// Rewrite the file before moving it: if the rewrite fails, the file is still at the path in
+	// state, so the next plan finds it and corrects it, rather than losing track of a moved file.
+	// If the rename itself fails, the file is rewritten but still at the path in state: the next
+	// refresh reads its new contents and mode, and the next apply only has to move it.
+	if err = writeFile(currentPath, 0, data, mode); err != nil {
+		return err
+	}
+	return os.Rename(currentPath, newPath)
+}
+
+// checkDirectory returns an error unless path is an existing directory.
+func checkDirectory(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("checking the destination directory: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("checking the destination directory: %s is not a directory", path)
+	}
+	return nil
+}
+
+// writeFile writes data to the file at path with exactly the given permissions.
+// flags are added to os.O_WRONLY, such as os.O_CREATE to create a missing file.
+//
+// The file is rewritten in place, rather than replaced by a renamed temporary file, so that its
+// inode, owner, group, hard links and symbolic links are kept. The mode is set before the contents
+// change, so a refused chmod leaves the file as it was.
+func writeFile(path string, flags int, data string, mode os.FileMode) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|flags, mode)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-
-	_, err = io.WriteString(f, data)
+	defer func() {
+		// Close reports write errors that were deferred by the filesystem, such as on NFS.
+		err = errors.Join(err, f.Close())
+	}()
+	// OpenFile filters the mode through the umask and ignores it for an existing file,
+	// so set it explicitly to get exactly the configured permissions.
+	if err = applyMode(f, mode); err != nil {
+		return err
+	}
+	// Truncate like O_TRUNC, which only applies to regular files.
+	if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() {
+		err = f.Truncate(0)
+	}
+	if err == nil {
+		_, err = io.WriteString(f, data)
+	}
 	return err
+}
+
+// applyMode sets the file's permissions to mode, unless it already has them.
+// Skipping the no-op chmod keeps writes working where chmod is refused, such as a
+// group-writable file owned by another user or a filesystem without permissions.
+func applyMode(f *os.File, mode os.FileMode) error {
+	if info, err := f.Stat(); err == nil && info.Mode().Perm() == mode.Perm() {
+		return nil
+	}
+	return f.Chmod(mode)
 }
 
 func (c *OsFileClient) Delete(directory string, name string) (err error) {

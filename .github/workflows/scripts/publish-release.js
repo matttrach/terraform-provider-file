@@ -8,7 +8,7 @@ export default async ({ github, context, core, process }) => {
 
     let release;
     const maxRetries = 5;
-    const baseDelayMs = 2000; // Start with a 2-second delay
+    const baseDelayMs = 3000; // Start with a 3-second delay, the minimum for any remote retry
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       core.info(`Listing releases to find tag ${tag} (Attempt ${attempt}/${maxRetries})...`);

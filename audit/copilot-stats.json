@@ -1,0 +1,11 @@
+{
+  "policy": {
+    "window": 5,
+    "baseline": 20,
+    "minBaseline": 5,
+    "factor": 2,
+    "minMean": 1
+  },
+  "entries": [],
+  "remediations": []
+}

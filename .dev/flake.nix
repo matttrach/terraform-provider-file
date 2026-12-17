@@ -130,6 +130,7 @@
           age
           awscli2
           bashInteractive
+          bats
           cspell
           curl
           dig
@@ -155,9 +156,12 @@
           openssh
           openssl
           prettier
+          python313
           ripgrep
           ripgrep-all
+          ruff
           shellcheck
+          shellspec
           shfmt
           tflint
           tfsec
@@ -165,6 +169,7 @@
           tree
           trivy
           updatecli
+          uv
           vim
           which
           xz
