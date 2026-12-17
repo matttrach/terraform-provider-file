@@ -121,9 +121,12 @@ test('sync-fork.js - syncForkRemote', async (t) => {
     assert.strictEqual((await syncForkRemote({ origin, exec: scriptedGh([{ fork: true }]) })).status, 'not-fork');
   });
 
-  await t.test('compares and syncs the requested branch, accepting merge_type none', async () => {
+  await t.test('compares and fast-forwards the requested branch with a non-forced ref update', async () => {
     const calls = [];
-    const exec = scriptedGh([FORK_INFO, { ahead_by: 0, behind_by: 3 }, { merge_type: 'none' }], calls);
+    const exec = scriptedGh(
+      [FORK_INFO, { ahead_by: 0, behind_by: 3, base_commit: { sha: 'abc123' } }, { ref: 'x' }],
+      calls,
+    );
     const result = await syncForkRemote({ origin, branch: 'release/v1', exec });
     assert.deepStrictEqual(result, {
       status: 'synced',
@@ -136,14 +139,55 @@ test('sync-fork.js - syncForkRemote', async (t) => {
     assert.deepStrictEqual(calls[2].args, [
       'api',
       '-X',
-      'POST',
-      'repos/me/repo/merge-upstream',
+      'PATCH',
+      'repos/me/repo/git/refs/heads/release/v1',
       '-f',
-      'branch=release/v1',
+      'sha=abc123',
+      '-F',
+      'force=false',
     ]);
   });
 
-  await t.test("defaults to the parent's default branch and skips merge-upstream when up to date", async () => {
+  await t.test('escapes URL-reserved characters in the branch but keeps the slashes', async () => {
+    const calls = [];
+    const exec = scriptedGh([FORK_INFO, { ahead_by: 0, behind_by: 1, base_commit: { sha: 'abc' } }, {}], calls);
+    await syncForkRemote({ origin, branch: 'release/#12%', exec });
+    assert.strictEqual(calls[1].args[1], 'repos/acme/repo/compare/release/%2312%25...me:release/%2312%25');
+    assert.strictEqual(calls[2].args[3], 'repos/me/repo/git/refs/heads/release/%2312%25');
+  });
+
+  await t.test('reports a fork that changed before the ref update as diverged, without retrying', async () => {
+    const calls = [];
+    const exec = scriptedGh(
+      [
+        FORK_INFO,
+        { ahead_by: 0, behind_by: 1, base_commit: { sha: 'abc' } },
+        httpError(422, 'Update is not a fast forward'),
+      ],
+      calls,
+    );
+    await assert.rejects(syncForkRemote({ origin, exec, retry: noSleep }), {
+      code: 'DIVERGED',
+      message: /me\/repo:main has new commit\(s\) that acme\/repo:main does not/,
+    });
+    assert.strictEqual(calls.length, 3);
+  });
+
+  await t.test('rethrows any other failure of the ref update', async () => {
+    const exec = scriptedGh([
+      FORK_INFO,
+      { ahead_by: 0, behind_by: 1, base_commit: { sha: 'abc' } },
+      httpError(422, 'refusing to allow an OAuth App to create or update workflow without workflow scope'),
+    ]);
+    await assert.rejects(syncForkRemote({ origin, exec, retry: noSleep }), (err) => {
+      assert.strictEqual(err.status, 422);
+      assert.strictEqual(err.code, undefined);
+      assert.match(err.message, /workflow scope/);
+      return true;
+    });
+  });
+
+  await t.test("defaults to the parent's default branch and changes nothing when up to date", async () => {
     const calls = [];
     const result = await syncForkRemote({
       origin,
@@ -162,12 +206,7 @@ test('sync-fork.js - syncForkRemote', async (t) => {
       code: 'DIVERGED',
       message: /me\/repo:main has 1 commit\(s\) that acme\/repo:main does not/,
     });
-    assert.strictEqual(calls.length, 2, 'merge-upstream is never called');
-  });
-
-  await t.test('rejects a sync that GitHub did not do as a fast-forward', async () => {
-    const exec = scriptedGh([FORK_INFO, { ahead_by: 0, behind_by: 1 }, { merge_type: 'merge' }]);
-    await assert.rejects(syncForkRemote({ origin, exec }), /with a 'merge' instead of a fast-forward/);
+    assert.strictEqual(calls.length, 2, 'the fork branch is never updated');
   });
 
   await t.test('reports a branch missing on one side, and rethrows other compare failures', async () => {
@@ -226,7 +265,7 @@ test('sync-fork.js - syncOriginFork (create-branch.js step)', async (t) => {
     const synced = await syncOriginFork({
       git,
       branch: 'main',
-      exec: scriptedGh([FORK_INFO, { ahead_by: 0, behind_by: 2 }, { merge_type: 'fast-forward' }]),
+      exec: scriptedGh([FORK_INFO, { ahead_by: 0, behind_by: 2, base_commit: { sha: 'abc' } }, { ref: 'x' }]),
       ...out,
     });
     assert.strictEqual(synced.status, 'synced');

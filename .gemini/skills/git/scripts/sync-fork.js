@@ -92,10 +92,12 @@ export async function syncForkRemote({ origin, branch, exec, retry } = {}) {
   const base = { status: '', fork, upstream, branch: target };
   const forkName = `${fork.owner}/${fork.repo}`;
   const upstreamName = `${upstream.owner}/${upstream.repo}`;
+  // Branch names may contain URL-reserved characters such as '#' or '%'; '/' stays a separator
+  const ref = target.split('/').map(encodeURIComponent).join('/');
 
   // ahead_by: commits on the fork's branch that upstream lacks; behind_by: the reverse.
   // A 404 means one side lacks the branch (e.g. a feature branch), so there is nothing to sync.
-  const cmp = await api([`repos/${upstreamName}/compare/${target}...${fork.owner}:${target}`]).catch((err) => {
+  const cmp = await api([`repos/${upstreamName}/compare/${ref}...${fork.owner}:${ref}`]).catch((err) => {
     if (err.status === 404) {
       return null;
     }
@@ -105,26 +107,45 @@ export async function syncForkRemote({ origin, branch, exec, retry } = {}) {
     return { ...base, status: 'missing-branch' };
   }
   if (cmp.ahead_by > 0) {
-    const error = new Error(
-      `${forkName}:${target} has ${cmp.ahead_by} commit(s) that ${upstreamName}:${target} does not, so it cannot be ` +
-        `fast-forwarded. The fork sync never merges or force-pushes. Move those commits to a feature branch and ` +
-        `reset the fork's ${target} yourself (or ask the user).`,
-    );
-    error.code = 'DIVERGED';
-    throw error;
+    throw divergedError(forkName, upstreamName, target, cmp.ahead_by);
   }
   if (cmp.behind_by === 0) {
     return { ...base, status: 'up-to-date', behind: 0 };
   }
-  // Safe to retry: once the branch matches, GitHub answers with merge_type "none"
-  const res = await api(['-X', 'POST', `repos/${forkName}/merge-upstream`, '-f', `branch=${target}`]);
-  if (res?.merge_type !== 'fast-forward' && res?.merge_type !== 'none') {
-    throw new Error(
-      `GitHub synced ${forkName}:${target} with a '${res?.merge_type}' instead of a fast-forward ` +
-        '(the branch probably changed during the sync). Check the branch on GitHub.',
-    );
-  }
+  // A ref update without force is fast-forward only on GitHub's side: when the fork's branch gained
+  // commits after the compare, GitHub rejects it and changes nothing, so a merge can never happen.
+  // Forks share their parent's objects, so the parent's commit is valid in the fork. Safe to retry:
+  // pointing the branch at the commit it already has succeeds.
+  const sha = cmp.base_commit.sha;
+  await api(['-X', 'PATCH', `repos/${forkName}/git/refs/heads/${ref}`, '-f', `sha=${sha}`, '-F', 'force=false']).catch(
+    (err) => {
+      if (err.status === 422 && /not a fast[- ]forward/i.test(err.message)) {
+        throw divergedError(forkName, upstreamName, target, 'new', { cause: err });
+      }
+      throw err;
+    },
+  );
   return { ...base, status: 'synced', behind: cmp.behind_by };
+}
+
+/**
+ * The error for a fork branch that has commits its parent does not, so it cannot be fast-forwarded.
+ * @param {string} forkName
+ * @param {string} upstreamName
+ * @param {string} branch
+ * @param {number|string} count How many commits, or a word such as 'new'.
+ * @param {ErrorOptions} [options]
+ * @returns {Error & {code: string}}
+ */
+function divergedError(forkName, upstreamName, branch, count, options) {
+  const error = new Error(
+    `${forkName}:${branch} has ${count} commit(s) that ${upstreamName}:${branch} does not, so it cannot be ` +
+      `fast-forwarded. The fork sync never merges or force-pushes. Move those commits to a feature branch and ` +
+      `reset the fork's ${branch} yourself (or ask the user).`,
+    options,
+  );
+  error.code = 'DIVERGED';
+  return error;
 }
 
 /**
