@@ -14,11 +14,14 @@ import {
   ghApi,
   ghError,
   parseGitHubUrl,
+  parseLsRemoteTags,
   parseSyncForkArgs,
   redact,
+  siblingUrl,
   syncFork,
   syncForkRemote,
   syncOriginFork,
+  syncTags,
   sys,
 } from '../scripts/sync-fork.js';
 
@@ -114,6 +117,7 @@ async function advanceUpstream(setup, file = 'b.txt', content = 'two\n') {
 
 /** What GitHub's compare API reports for upstream main...fork main. */
 function compareBranches(setup) {
+  // --no-tags: auto-followed tags would land in the fork and hide what --tags copies
   runGit(
     setup.root,
     '--git-dir',
@@ -158,6 +162,9 @@ function fakeGh(setup, { info = FORK_INFO, calls = [] } = {}) {
     return { stdout: JSON.stringify(info) };
   };
 }
+
+const lsRemoteTags = (repo) => parseLsRemoteTags(runGit(repo, 'ls-remote', '--tags', repo));
+const tempRefs = (repo) => runGit(repo, 'for-each-ref', '--format=%(refname)', 'refs/sync-fork/');
 
 test('sync-fork.js - parseGitHubUrl', async (t) => {
   await t.test('reads scp-like, ssh:// and https:// GitHub URLs', () => {
@@ -478,7 +485,40 @@ test('sync-fork.js - syncOriginFork (create-branch.js step)', async (t) => {
   });
 });
 
-test('sync-fork.js - URL helpers', async (t) => {
+test('sync-fork.js - URL and tag helpers', async (t) => {
+  await t.test('siblingUrl keeps the style of the parsed URL', () => {
+    assert.strictEqual(
+      siblingUrl(parseGitHubUrl('git@github.com:me/repo.git'), 'acme', 'up'),
+      'git@github.com:acme/up.git',
+    );
+    assert.strictEqual(
+      siblingUrl(parseGitHubUrl('https://github.com/me/repo'), 'acme', 'up'),
+      'https://github.com/acme/up.git',
+    );
+  });
+
+  await t.test('parseLsRemoteTags keeps only tags', () => {
+    const tags = parseLsRemoteTags('aaa\trefs/tags/v1\nbbb\trefs/heads/main\n\n  ccc refs/tags/v2/rc  \n');
+    assert.deepStrictEqual(
+      [...tags],
+      [
+        ['v1', 'aaa'],
+        ['v2/rc', 'ccc'],
+      ],
+    );
+  });
+
+  await t.test('parseLsRemoteTags uses the peeled commit of annotated tags in either order', () => {
+    const tags = parseLsRemoteTags('t1\trefs/tags/v1\nc1\trefs/tags/v1^{}\nc2\trefs/tags/v2^{}\nt2\trefs/tags/v2\n');
+    assert.deepStrictEqual(
+      [...tags],
+      [
+        ['v1', 'c1'],
+        ['v2', 'c2'],
+      ],
+    );
+  });
+
   await t.test('assertUrlsAre accepts the repository in any GitHub URL style', () => {
     const urls = ['git@github.com:me/repo.git', 'https://tok@github.com/Me/Repo'];
     assert.doesNotThrow(() => assertUrlsAre(urls, { owner: 'me', repo: 'repo' }, 'x', 'y'));
@@ -714,6 +754,150 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
     assert.strictEqual(calls[0][0], 'fetch');
   });
 
+  await t.test('copies missing tags and reports conflicting ones without overwriting', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v0');
+    runGit(setup.seed, 'push', '-q', setup.fork, 'v0');
+    await advanceUpstream(setup);
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'tag', '-a', 'v2', '-m', 'v2');
+    runGit(setup.seed, 'tag', 'v3');
+    runGit(setup.seed, 'push', '-q', 'origin', '--tags');
+    runGit(setup.clone, 'tag', 'v3');
+    runGit(setup.clone, 'push', '-q', 'origin', 'v3');
+    const forkV3 = lsRemoteTags(setup.fork).get('v3');
+
+    const result = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.deepStrictEqual(result.tags, { pushed: ['v1', 'v2'], conflicts: ['v3'] });
+    const upstreamTags = lsRemoteTags(setup.upstream);
+    const forkTags = lsRemoteTags(setup.fork);
+    assert.strictEqual(forkTags.get('v1'), upstreamTags.get('v1'));
+    assert.strictEqual(forkTags.get('v2'), upstreamTags.get('v2'));
+    assert.strictEqual(forkTags.get('v3'), forkV3);
+    assert.notStrictEqual(forkV3, upstreamTags.get('v3'));
+    assert.strictEqual(tempRefs(setup.clone), '');
+
+    const again = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.deepStrictEqual(again.tags, { pushed: [], conflicts: ['v3'] });
+  });
+
+  await t.test('copies a tag that also exists locally with another commit, leaving the local tag', async () => {
+    const setup = await makeForkSetup();
+    await advanceUpstream(setup);
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    runGit(setup.clone, 'tag', 'v1');
+    const localV1 = runGit(setup.clone, 'rev-parse', 'refs/tags/v1');
+
+    const result = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.deepStrictEqual(result.tags, { pushed: ['v1'], conflicts: [] });
+    assert.strictEqual(lsRemoteTags(setup.fork).get('v1'), lsRemoteTags(setup.upstream).get('v1'));
+    assert.notStrictEqual(lsRemoteTags(setup.fork).get('v1'), localV1);
+    assert.strictEqual(runGit(setup.clone, 'rev-parse', 'refs/tags/v1'), localV1);
+    assert.strictEqual(tempRefs(setup.clone), '');
+  });
+
+  await t.test('removes the temporary tag refs when the push fails', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    await fs.writeFile(path.join(setup.fork, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await assert.rejects(
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      /pre-receive hook declined/,
+    );
+    assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
+    assert.strictEqual(tempRefs(setup.clone), '');
+  });
+
+  await t.test('compares annotated tags by commit, not by tag object', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', '-a', 'v1', '-m', 'upstream v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    runGit(setup.clone, 'tag', '-a', 'v1', '-m', 'fork v1', 'origin/main');
+    runGit(setup.clone, 'push', '-q', 'origin', 'v1');
+    const forkTag = runGit(setup.fork, 'rev-parse', 'refs/tags/v1');
+    assert.notStrictEqual(forkTag, runGit(setup.upstream, 'rev-parse', 'refs/tags/v1'));
+
+    const result = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.deepStrictEqual(result.tags, { pushed: [], conflicts: [] });
+    assert.strictEqual(runGit(setup.fork, 'rev-parse', 'refs/tags/v1'), forkTag);
+  });
+
+  await t.test('refuses to push tags when a push URL is not the fork', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    runGit(setup.clone, 'config', 'remote.origin.pushurl', 'git@github.com:acme/repo.git');
+    await assert.rejects(
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      /origin pushes to git@github\.com:acme\/repo\.git, not me\/repo\. Tags are only pushed to the fork/,
+    );
+    runGit(setup.clone, 'config', 'remote.origin.pushurl', 'git@github.com:me/repo.git');
+    runGit(setup.clone, 'config', '--add', 'remote.origin.pushurl', 'https://me:s3cret@example.com/x.git');
+    await assert.rejects(syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }), (err) => {
+      assert.match(err.message, /^origin pushes to https:\/\/\*\*\*@example\.com\/x\.git, not me\/repo/);
+      assert.doesNotMatch(err.message, /s3cret/);
+      return true;
+    });
+    assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
+  });
+
+  await t.test('refuses to push tags when insteadOf rewriting sends pushes elsewhere', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    // The configured URL is the fork, but git would push to the parent
+    runGit(setup.clone, 'config', 'url.git@github.com:acme/.pushInsteadOf', 'git@github.com:me/');
+    await assert.rejects(
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      /origin pushes to git@github\.com:acme\/repo\.git, not me\/repo/,
+    );
+    assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
+  });
+
+  await t.test("refuses to copy tags when insteadOf rewrites the parent's URL to another repository", async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    runGit(setup.clone, 'config', 'url.git@github.com:other/.insteadOf', 'git@github.com:acme/');
+    await assert.rejects(
+      syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep }),
+      /^Error: git@github\.com:acme\/repo\.git is rewritten to git@github\.com:other\/repo\.git, not acme\/repo\./,
+    );
+    assert.strictEqual(lsRemoteTags(setup.fork).has('v1'), false);
+  });
+
+  await t.test('pushes tags through a push URL that is the fork', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'tag', 'v1');
+    runGit(setup.seed, 'push', '-q', 'origin', 'v1');
+    runGit(setup.clone, 'config', 'remote.origin.pushurl', 'git@github.com:me/repo.git');
+    const result = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.deepStrictEqual(result.tags, { pushed: ['v1'], conflicts: [] });
+  });
+
+  await t.test("removes credentials from the parent's URL in errors", async () => {
+    const setup = await makeForkSetup();
+    // Only the parent is rewritten (to a local path), so origin still pushes to GitHub
+    runGit(setup.clone, 'config', `url.${setup.root}/nobody/.insteadOf`, 'https://me:s3cret@github.com/nobody/');
+    const originUrl = 'https://me:s3cret@github.com/me/repo.git';
+    runGit(setup.clone, 'remote', 'set-url', 'origin', originUrl);
+    await assert.rejects(
+      syncTags({
+        git: setup.git,
+        origin: parseGitHubUrl(originUrl),
+        upstream: { owner: 'nobody', repo: 'missing' },
+        retry: noSleep,
+      }),
+      (err) => {
+        assert.match(err.message, /^https:\/\/\*\*\*@github\.com\/nobody\/missing\.git is rewritten to \//);
+        assert.doesNotMatch(err.message, /s3cret/);
+        return true;
+      },
+    );
+  });
+
   await t.test('rebases the current branch onto the synced origin/main', async () => {
     const setup = await makeForkSetup();
     runGit(setup.clone, 'checkout', '-q', '-b', 'feature');
@@ -773,16 +957,24 @@ test('sync-fork.js - formatting and arguments', async (t) => {
       status: 'synced',
       behind: 2,
       local: 'updated',
+      tags: { pushed: ['v1', 'v2'], conflicts: ['v3'] },
       rebase: { status: 'done', onto: 'origin/main', conflicts: [] },
     });
     assert.match(full, /^✅ Fast-forwarded me\/repo:main to acme\/repo:main \(2 commit\(s\)\)\.$/m);
     assert.match(full, /^Local 'main' fast-forwarded to origin\/main\.$/m);
+    assert.match(full, /^Copied 2 tag\(s\) to me\/repo: v1, v2\.$/m);
+    assert.match(full, /Tags on both with different commits \(left unchanged\): v3\./);
     assert.match(full, /Rebase complete onto 'origin\/main'/);
 
-    const current = formatSyncResult({ ...base, status: 'up-to-date', local: 'unchanged' });
+    const current = formatSyncResult({
+      ...base,
+      status: 'up-to-date',
+      local: 'unchanged',
+      tags: { pushed: [], conflicts: [] },
+    });
     assert.strictEqual(
       current,
-      "✅ me/repo:main already matches acme/repo:main.\nLocal 'main' was already up to date.",
+      "✅ me/repo:main already matches acme/repo:main.\nLocal 'main' was already up to date.\nme/repo already has every acme/repo tag.",
     );
     assert.match(formatSyncResult({ ...base, status: 'up-to-date', local: 'absent' }), /There is no local 'main'/);
   });
@@ -791,12 +983,14 @@ test('sync-fork.js - formatting and arguments', async (t) => {
     assert.deepStrictEqual(parseSyncForkArgs(), {
       help: false,
       json: false,
+      tags: false,
       rebase: false,
       gpgSign: true,
     });
-    assert.deepStrictEqual(parseSyncForkArgs(['release/v1', '--rebase', '--no-gpg-sign', '--json']), {
+    assert.deepStrictEqual(parseSyncForkArgs(['release/v1', '--tags', '--rebase', '--no-gpg-sign', '--json']), {
       help: false,
       json: true,
+      tags: true,
       rebase: true,
       gpgSign: false,
       branch: 'release/v1',
@@ -807,7 +1001,6 @@ test('sync-fork.js - formatting and arguments', async (t) => {
 
   await t.test('parseSyncForkArgs rejects unknown options, extra arguments and refspecs', () => {
     assert.throws(() => parseSyncForkArgs(['--force']), /Unknown option '--force'/);
-    assert.throws(() => parseSyncForkArgs(['--tags']), /Unknown option '--tags'/);
     assert.throws(() => parseSyncForkArgs(['main', 'dev']), /Unexpected argument 'dev'/);
     assert.throws(() => parseSyncForkArgs(['x:main']), /refspecs/);
   });
