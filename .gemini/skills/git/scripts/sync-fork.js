@@ -29,17 +29,6 @@ export function parseGitHubUrl(url) {
 }
 
 /**
- * Builds the URL of another repository in the same style (SSH or HTTPS) as a parsed remote URL.
- * @param {{prefix: string}} parsed
- * @param {string} owner
- * @param {string} repo
- * @returns {string}
- */
-export function siblingUrl(parsed, owner, repo) {
-  return `${parsed.prefix}${owner}/${repo}.git`;
-}
-
-/**
  * Turns a failed `gh api` call into an error with the HTTP status on `status`, so withRetry
  * classifies it by status (408, 429 and 5xx retry; 404, 409 and 422 fail fast).
  * @param {any} err The execFile rejection.
@@ -243,8 +232,8 @@ export function redact(text) {
 }
 
 /**
- * Runs a network git command (fetch, ls-remote, push) with retries. Credentials in URLs are
- * removed from the error, whose command line and stderr echo the URL.
+ * Runs a network git command with retries. Credentials in URLs are removed from the error, whose
+ * command line and stderr can echo the URL.
  * @returns {Promise<string>} stdout
  */
 async function runRemoteGit(git, args, { timeoutMs, retry }) {
@@ -259,73 +248,34 @@ async function runRemoteGit(git, args, { timeoutMs, retry }) {
 }
 
 /**
- * Parses `git ls-remote --tags` output into a map of tag name to commit. For an annotated tag it
- * keeps the commit from the peeled `^{}` line, not the id of the tag object.
- * @param {string} output
- * @returns {Map<string, string>}
+ * Throws unless every URL is the expected GitHub repository. Used on the URLs git really uses,
+ * after `url.<base>.insteadOf` rewriting, which can differ from the configured URL.
+ * @param {Array<string>} urls
+ * @param {{owner: string, repo: string}} expected
+ * @param {string} what Starts the error, e.g. 'origin fetches from'.
+ * @param {string} hint Ends the error: what to check.
  */
-export function parseLsRemoteTags(output) {
-  const tags = new Map();
-  const peeled = new Set();
-  for (const line of `${output}`.split('\n')) {
-    const [sha, ref] = line.trim().split(/\s+/);
-    if (!sha || !ref?.startsWith('refs/tags/')) {
-      continue;
-    }
-    const name = ref.slice('refs/tags/'.length);
-    if (name.endsWith('^{}')) {
-      tags.set(name.slice(0, -'^{}'.length), sha);
-      peeled.add(name.slice(0, -'^{}'.length));
-    } else if (!peeled.has(name)) {
-      tags.set(name, sha);
-    }
+export function assertUrlsAre(urls, expected, what, hint) {
+  const name = `${expected.owner}/${expected.repo}`;
+  const wrong = urls.filter((url) => {
+    const parsed = parseGitHubUrl(url);
+    return !parsed || `${parsed.owner}/${parsed.repo}`.toLowerCase() !== name.toLowerCase();
+  });
+  if (wrong.length > 0) {
+    throw new Error(`${what} ${wrong.map(redact).join(', ')}, not ${name}. ${hint}`);
   }
-  return tags;
 }
 
 /**
- * Throws unless every URL that `git push origin` really uses is the origin repository on GitHub, so
- * tags can only go to the fork. `git remote get-url --push --all` lists each `remote.origin.pushurl`
- * (or else the origin URL) after `url.<base>.insteadOf` and `pushInsteadOf` rewriting.
+ * Throws unless every URL that `git fetch origin` really uses is the origin repository on GitHub.
+ * `git remote get-url --all` lists each origin URL after `url.<base>.insteadOf` rewriting, which
+ * the check of the configured URL does not see.
  * @param {import('simple-git').SimpleGit} git
  * @param {{owner: string, repo: string}} origin
  */
-async function assertPushesToOrigin(git, origin) {
-  const urls = `${await git.raw(['remote', 'get-url', '--push', '--all', 'origin'])}`.split('\n').filter(Boolean);
-  const name = `${origin.owner}/${origin.repo}`.toLowerCase();
-  const wrong = urls.filter((url) => {
-    const parsed = parseGitHubUrl(url);
-    return !parsed || `${parsed.owner}/${parsed.repo}`.toLowerCase() !== name;
-  });
-  if (wrong.length > 0) {
-    throw new Error(
-      `origin pushes to ${wrong.map(redact).join(', ')}, not to ${origin.owner}/${origin.repo}; ` +
-        `tags are only pushed to the fork. Check remote.origin.pushurl and url.*.insteadOf/pushInsteadOf.`,
-    );
-  }
-}
-
-/**
- * Copies the parent's tags that the fork lacks to the fork. Tags that exist on both with
- * different commits are reported, never overwritten.
- * @returns {Promise<{pushed: Array<string>, conflicts: Array<string>}>}
- */
-export async function syncTags({ git, origin, upstream, timeoutMs = FETCH_TIMEOUT_MS, retry }) {
-  await assertPushesToOrigin(git, origin);
-  const upstreamUrl = siblingUrl(origin, upstream.owner, upstream.repo);
-  const opts = { timeoutMs, retry };
-  // Without --refs: annotated tags also list their peeled commit, which is what gets compared
-  const theirs = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', upstreamUrl], opts));
-  const ours = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', 'origin'], opts));
-  const missing = [...theirs.keys()].filter((t) => !ours.has(t)).sort();
-  const conflicts = [...theirs.keys()].filter((t) => ours.has(t) && ours.get(t) !== theirs.get(t)).sort();
-  if (missing.length > 0) {
-    const refspecs = missing.map((t) => `refs/tags/${t}:refs/tags/${t}`);
-    // No force: a local tag with the same name but another commit makes the fetch fail
-    await runRemoteGit(git, ['fetch', '--no-tags', upstreamUrl, ...refspecs], opts);
-    await runRemoteGit(git, ['push', 'origin', ...refspecs], opts);
-  }
-  return { pushed: missing, conflicts };
+async function assertFetchesFromOrigin(git, origin) {
+  const urls = `${await git.raw(['remote', 'get-url', '--all', 'origin'])}`.split('\n').filter(Boolean);
+  assertUrlsAre(urls, origin, 'origin fetches from', 'Check remote.origin.url and url.*.insteadOf.');
 }
 
 /**
@@ -363,12 +313,11 @@ async function fastForwardLocal(git, branch) {
 
 /**
  * Syncs the origin fork with its parent repository: fast-forwards the fork's branch on GitHub,
- * fetches it, fast-forwards the local branch, and optionally copies tags and rebases the current
- * branch onto the result.
+ * fetches it, fast-forwards the local branch, and optionally rebases the current branch onto the
+ * result.
  * @param {object} [params]
  * @param {import('simple-git').SimpleGit} [params.git]
  * @param {string} [params.branch] Branch to sync (default: the parent's default branch).
- * @param {boolean} [params.tags] Copy the parent's missing tags to the fork.
  * @param {boolean} [params.rebase] Rebase the current branch onto origin/<branch> afterwards.
  * @param {boolean} [params.gpgSign] Sign rebased commits (default true, like rebase.js).
  * @param {Function} [params.exec] gh runner (test seam).
@@ -379,7 +328,6 @@ async function fastForwardLocal(git, branch) {
 export async function syncFork({
   git = simpleGit(),
   branch,
-  tags = false,
   rebase = false,
   gpgSign = true,
   exec,
@@ -399,6 +347,8 @@ export async function syncFork({
       `origin (${redact(originUrl)}) is not a GitHub repository URL; sync-fork.js only syncs GitHub forks.`,
     );
   }
+  // The fetch below goes to whatever insteadOf rewrites origin's URL to; check before changing anything
+  await assertFetchesFromOrigin(git, origin);
   const remote = await syncForkRemote({ origin, branch, exec, retry });
   if (remote.status === 'not-fork') {
     return remote;
@@ -416,9 +366,6 @@ export async function syncFork({
     retry,
   });
   const result = { ...remote, local: await fastForwardLocal(git, target) };
-  if (tags) {
-    result.tags = await syncTags({ git, origin, upstream: remote.upstream, timeoutMs, retry });
-  }
   if (rebase) {
     const current = (await git.raw(['branch', '--show-current'])).trim();
     if (current && current !== target) {
@@ -451,16 +398,6 @@ export function formatSyncResult(result) {
     absent: `There is no local '${result.branch}'; origin/${result.branch} is up to date.`,
   };
   lines.push(local[result.local]);
-  if (result.tags) {
-    lines.push(
-      result.tags.pushed.length > 0
-        ? `Copied ${result.tags.pushed.length} tag(s) to ${fork}: ${result.tags.pushed.join(', ')}.`
-        : `${fork} already has every ${upstream} tag.`,
-    );
-    if (result.tags.conflicts.length > 0) {
-      lines.push(`⚠️  Tags on both with different commits (left unchanged): ${result.tags.conflicts.join(', ')}.`);
-    }
-  }
   if (result.rebase) {
     lines.push(formatRebaseResult(result.rebase));
   }
@@ -470,11 +407,11 @@ export function formatSyncResult(result) {
 /**
  * Parses CLI arguments for sync-fork.js.
  * @param {Array<string>} [args]
- * @returns {{help: boolean, json: boolean, tags: boolean, rebase: boolean, gpgSign: boolean, branch?: string}}
+ * @returns {{help: boolean, json: boolean, rebase: boolean, gpgSign: boolean, branch?: string}}
  */
 export function parseSyncForkArgs(args = []) {
-  const options = { help: false, json: false, tags: false, rebase: false, gpgSign: true };
-  const flags = { '-h': 'help', '--help': 'help', '--json': 'json', '--tags': 'tags', '--rebase': 'rebase' };
+  const options = { help: false, json: false, rebase: false, gpgSign: true };
+  const flags = { '-h': 'help', '--help': 'help', '--json': 'json', '--rebase': 'rebase' };
   for (const arg of args) {
     if (flags[arg]) {
       options[flags[arg]] = true;
@@ -496,7 +433,7 @@ export function parseSyncForkArgs(args = []) {
  * Prints help and usage information.
  */
 export function printHelp() {
-  console.log(`Usage: sync-fork.js [branch] [--tags] [--rebase] [--no-gpg-sign] [--json]
+  console.log(`Usage: sync-fork.js [branch] [--rebase] [--no-gpg-sign] [--json]
 
 Brings your fork (origin) up to date with the repository it was forked from, fast-forward only.
 Replaces 'gh repo sync' and hand-made "add upstream, pull, force-push main" scripts.
@@ -510,7 +447,6 @@ Arguments:
   branch            Branch to sync (default: the parent's default branch)
 
 Options:
-  --tags            Also copy the parent's tags that the fork lacks (never overwrites a tag)
   --rebase          Then rebase the current branch onto origin/<branch> (like rebase.js)
   --no-gpg-sign     With --rebase, do not sign the rewritten commits
   --json            Print the result as JSON
