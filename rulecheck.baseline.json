@@ -3195,30 +3195,6 @@
     },
     {
       "rule": "remote-call-retry",
-      "file": ".gemini/skills/git/scripts/create-branch.js",
-      "symbol": "createBranch",
-      "detail": "git.fetch#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/git/scripts/create-branch.js",
-      "symbol": "createBranch",
-      "detail": "git.fetch#2"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/git/scripts/push.js",
-      "symbol": "checkBranchAncestry",
-      "detail": "git.fetch#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/git/scripts/push.js",
-      "symbol": "pushBranch",
-      "detail": "git.push#1"
-    },
-    {
-      "rule": "remote-call-retry",
       "file": ".gemini/skills/github-ci/scripts/auth.js",
       "symbol": "getOctokit",
       "detail": "octokit.request#1"
