@@ -1,6 +1,11 @@
+#!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { simpleGit } from 'simple-git';
+import { isMainModule } from './is-main-module.js';
+import { FETCH_TIMEOUT_MS, nonInteractiveEnv } from './fetch.js';
 import { assertPlainBranchName } from './push.js';
+import { formatRebaseResult, startRebase } from './rebase.js';
 import { withRetry } from './lib/with-retry.js';
 
 export const sys = {
@@ -195,4 +200,291 @@ export async function syncOriginFork({ git, branch, exec, retry, log = console.l
     );
     return { status: 'failed', error: err };
   }
+}
+
+/**
+ * Runs a git command in the repository without prompts or pagers.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {Array<string>} args
+ * @param {number} timeoutMs
+ * @returns {Promise<string>} stdout
+ */
+async function runGit(git, args, timeoutMs) {
+  const cwd = (await git.revparse(['--show-toplevel'])).trim();
+  const { stdout } = await sys.execFileAsync('git', args, {
+    cwd,
+    env: await nonInteractiveEnv(git),
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: timeoutMs,
+    killSignal: 'SIGTERM',
+  });
+  return stdout;
+}
+
+/**
+ * Hides credentials in URLs (`https://user:token@host` becomes `https://***@host`). The plain
+ * `git@` user of SSH URLs is kept.
+ * @param {string} [text]
+ * @returns {string}
+ */
+export function redact(text) {
+  return `${text ?? ''}`.replace(/([a-z][a-z0-9+.-]*:\/\/)(?!git@)[^@/\s]+@/gi, '$1***@');
+}
+
+/**
+ * Runs a network git command with retries. Credentials in URLs are removed from the error, whose
+ * command line and stderr can echo the URL.
+ * @returns {Promise<string>} stdout
+ */
+async function runRemoteGit(git, args, { timeoutMs, retry }) {
+  try {
+    return await withRetry(() => runGit(git, args, timeoutMs), retry);
+  } catch (err) {
+    err.message = redact(err.message);
+    err.stderr = redact(err.stderr);
+    err.cmd = redact(err.cmd);
+    throw err;
+  }
+}
+
+/**
+ * Throws unless every URL is the expected GitHub repository. Used on the URLs git really uses,
+ * after `url.<base>.insteadOf` rewriting, which can differ from the configured URL.
+ * @param {Array<string>} urls
+ * @param {{owner: string, repo: string}} expected
+ * @param {string} what Starts the error, e.g. 'origin fetches from'.
+ * @param {string} hint Ends the error: what to check.
+ */
+export function assertUrlsAre(urls, expected, what, hint) {
+  const name = `${expected.owner}/${expected.repo}`;
+  const wrong = urls.filter((url) => {
+    const parsed = parseGitHubUrl(url);
+    return !parsed || `${parsed.owner}/${parsed.repo}`.toLowerCase() !== name.toLowerCase();
+  });
+  if (wrong.length > 0) {
+    throw new Error(`${what} ${wrong.map(redact).join(', ')}, not ${name}. ${hint}`);
+  }
+}
+
+/**
+ * Throws unless every URL that `git fetch origin` really uses is the origin repository on GitHub.
+ * `git remote get-url --all` lists each origin URL after `url.<base>.insteadOf` rewriting, which
+ * the check of the configured URL does not see.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {{owner: string, repo: string}} origin
+ */
+async function assertFetchesFromOrigin(git, origin) {
+  const urls = `${await git.raw(['remote', 'get-url', '--all', 'origin'])}`.split('\n').filter(Boolean);
+  assertUrlsAre(urls, origin, 'origin fetches from', 'Check remote.origin.url and url.*.insteadOf.');
+}
+
+/**
+ * Updates the local copy of `branch` from `origin/<branch>`, fast-forward only.
+ * @returns {Promise<'updated'|'unchanged'|'absent'>}
+ */
+async function fastForwardLocal(git, branch) {
+  // for-each-ref prints nothing and succeeds when the ref does not exist. It also matches refs below
+  // the pattern (refs/heads/a/b for refs/heads/a), so only the exact ref counts.
+  const sha = async (ref) => {
+    const lines = `${await git.raw(['for-each-ref', '--format=%(refname) %(objectname)', ref])}`.split('\n');
+    const line = lines.find((l) => l.startsWith(`${ref} `));
+    return line ? line.slice(ref.length + 1).trim() : '';
+  };
+  const local = await sha(`refs/heads/${branch}`);
+  const remote = await sha(`refs/remotes/origin/${branch}`);
+  if (!local) {
+    return 'absent';
+  }
+  if (local === remote) {
+    return 'unchanged';
+  }
+  const current = (await git.raw(['branch', '--show-current'])).trim();
+  try {
+    if (current === branch) {
+      await git.raw(['merge', '--ff-only', `refs/remotes/origin/${branch}`]);
+    } else {
+      // A local fetch: no network, and git refuses anything but a fast-forward
+      await git.raw(['fetch', '.', `refs/remotes/origin/${branch}:refs/heads/${branch}`]);
+    }
+  } catch (err) {
+    throw new Error(
+      `Local '${branch}' could not be fast-forwarded to origin/${branch} (it has local commits, or uncommitted ` +
+        `changes are in the way): ${err.message}`,
+      { cause: err },
+    );
+  }
+  return 'updated';
+}
+
+/**
+ * Syncs the origin fork with its parent repository: fast-forwards the fork's branch on GitHub,
+ * fetches it, fast-forwards the local branch, and optionally rebases the current branch onto the
+ * result.
+ * @param {object} [params]
+ * @param {import('simple-git').SimpleGit} [params.git]
+ * @param {string} [params.branch] Branch to sync (default: the parent's default branch).
+ * @param {boolean} [params.rebase] Rebase the current branch onto origin/<branch> afterwards.
+ * @param {boolean} [params.gpgSign] Sign rebased commits (default true, like rebase.js).
+ * @param {Function} [params.exec] gh runner (test seam).
+ * @param {object} [params.retry] withRetry options (test seam).
+ * @param {number} [params.timeoutMs]
+ * @returns {Promise<object>}
+ */
+export async function syncFork({
+  git = simpleGit(),
+  branch,
+  rebase = false,
+  gpgSign = true,
+  exec,
+  retry,
+  timeoutMs = FETCH_TIMEOUT_MS,
+} = {}) {
+  if (branch !== undefined) {
+    assertPlainBranchName(branch);
+  }
+  const originUrl = await readOriginUrl(git);
+  if (!originUrl) {
+    throw new Error("Remote 'origin' is not configured.");
+  }
+  const origin = parseGitHubUrl(originUrl);
+  if (!origin) {
+    throw new Error(
+      `origin (${redact(originUrl)}) is not a GitHub repository URL; sync-fork.js only syncs GitHub forks.`,
+    );
+  }
+  // The fetch below goes to whatever insteadOf rewrites origin's URL to; check before changing anything
+  await assertFetchesFromOrigin(git, origin);
+  const remote = await syncForkRemote({ origin, branch, exec, retry });
+  if (remote.status === 'not-fork') {
+    return remote;
+  }
+  const target = remote.branch;
+  if (remote.status === 'missing-branch') {
+    throw new Error(
+      `Branch '${target}' does not exist on both ${remote.fork.owner}/${remote.fork.repo} and ` +
+        `${remote.upstream.owner}/${remote.upstream.repo}, so there is nothing to sync.`,
+    );
+  }
+  // An explicit refspec: with a narrow remote.origin.fetch, 'fetch origin <branch>' leaves origin/<branch> stale
+  await runRemoteGit(git, ['fetch', 'origin', `+refs/heads/${target}:refs/remotes/origin/${target}`], {
+    timeoutMs,
+    retry,
+  });
+  const result = { ...remote, local: await fastForwardLocal(git, target) };
+  if (rebase) {
+    const current = (await git.raw(['branch', '--show-current'])).trim();
+    if (current && current !== target) {
+      const cwd = (await git.revparse(['--show-toplevel'])).trim();
+      result.rebase = await startRebase({ onto: `origin/${target}`, gpgSign, cwd });
+    }
+  }
+  return result;
+}
+
+/**
+ * Formats a syncFork result as text.
+ * @param {object} result
+ * @returns {string}
+ */
+export function formatSyncResult(result) {
+  if (result.status === 'not-fork') {
+    return `origin (${result.fork}) is not a fork; nothing to sync.`;
+  }
+  const fork = `${result.fork.owner}/${result.fork.repo}`;
+  const upstream = `${result.upstream.owner}/${result.upstream.repo}`;
+  const lines = [
+    result.status === 'synced'
+      ? `✅ Fast-forwarded ${fork}:${result.branch} to ${upstream}:${result.branch} (${result.behind} commit(s)).`
+      : `✅ ${fork}:${result.branch} already matches ${upstream}:${result.branch}.`,
+  ];
+  const local = {
+    updated: `Local '${result.branch}' fast-forwarded to origin/${result.branch}.`,
+    unchanged: `Local '${result.branch}' was already up to date.`,
+    absent: `There is no local '${result.branch}'; origin/${result.branch} is up to date.`,
+  };
+  lines.push(local[result.local]);
+  if (result.rebase) {
+    lines.push(formatRebaseResult(result.rebase));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Parses CLI arguments for sync-fork.js.
+ * @param {Array<string>} [args]
+ * @returns {{help: boolean, json: boolean, rebase: boolean, gpgSign: boolean, branch?: string}}
+ */
+export function parseSyncForkArgs(args = []) {
+  const options = { help: false, json: false, rebase: false, gpgSign: true };
+  const flags = { '-h': 'help', '--help': 'help', '--json': 'json', '--rebase': 'rebase' };
+  for (const arg of args) {
+    if (flags[arg]) {
+      options[flags[arg]] = true;
+    } else if (arg === '--no-gpg-sign') {
+      options.gpgSign = false;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option '${arg}'. Run with --help for usage.`);
+    } else if (options.branch === undefined) {
+      assertPlainBranchName(arg);
+      options.branch = arg;
+    } else {
+      throw new Error(`Unexpected argument '${arg}'.`);
+    }
+  }
+  return options;
+}
+
+/**
+ * Prints help and usage information.
+ */
+export function printHelp() {
+  console.log(`Usage: sync-fork.js [branch] [--rebase] [--no-gpg-sign] [--json]
+
+Brings your fork (origin) up to date with the repository it was forked from, fast-forward only.
+Replaces 'gh repo sync' and hand-made "add upstream, pull, force-push main" scripts.
+
+  1. Asks GitHub for origin's parent repository (no upstream remote is needed).
+  2. Fast-forwards origin's branch on GitHub to match the parent. If origin's branch has commits
+     the parent does not, it stops and changes nothing: it never merges or force-pushes.
+  3. Fetches origin and fast-forwards your local copy of the branch.
+
+Arguments:
+  branch            Branch to sync (default: the parent's default branch)
+
+Options:
+  --rebase          Then rebase the current branch onto origin/<branch> (like rebase.js)
+  --no-gpg-sign     With --rebase, do not sign the rewritten commits
+  --json            Print the result as JSON
+  -h, --help        Show this help message
+
+Needs the GitHub CLI (gh), logged in. Remote calls retry transient errors with backoff.
+`);
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseSyncForkArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
+  if (options.help) {
+    printHelp();
+    process.exit(0);
+  }
+  try {
+    const result = await syncFork(options);
+    console.log(options.json ? JSON.stringify(result, null, 2) : formatSyncResult(result));
+    if (result.rebase && result.rebase.status !== 'done') {
+      process.exitCode = 1;
+    }
+  } catch (err) {
+    console.error(`❌ Error: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  main();
 }
