@@ -283,8 +283,13 @@ async function assertFetchesFromOrigin(git, origin) {
  * @returns {Promise<'updated'|'unchanged'|'absent'>}
  */
 async function fastForwardLocal(git, branch) {
-  // for-each-ref prints nothing and succeeds when the ref does not exist
-  const sha = async (ref) => (await git.raw(['for-each-ref', '--format=%(objectname)', ref])).trim();
+  // for-each-ref prints nothing and succeeds when the ref does not exist. It also matches refs below
+  // the pattern (refs/heads/a/b for refs/heads/a), so only the exact ref counts.
+  const sha = async (ref) => {
+    const lines = `${await git.raw(['for-each-ref', '--format=%(refname) %(objectname)', ref])}`.split('\n');
+    const line = lines.find((l) => l.startsWith(`${ref} `));
+    return line ? line.slice(ref.length + 1).trim() : '';
+  };
   const local = await sha(`refs/heads/${branch}`);
   const remote = await sha(`refs/remotes/origin/${branch}`);
   if (!local) {

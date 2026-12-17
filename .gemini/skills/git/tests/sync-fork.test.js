@@ -588,6 +588,17 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
     assert.strictEqual(calls.length, 2);
   });
 
+  await t.test('ignores a local branch nested below the synced one', async () => {
+    const setup = await makeForkSetup();
+    runGit(setup.seed, 'push', '-q', setup.fork, 'HEAD:refs/heads/release/v1');
+    runGit(setup.clone, 'checkout', '-q', '-b', 'release/v1/hotfix');
+    await commitFile(setup.clone, 'hotfix.txt', 'h\n', 'hotfix');
+    const hotfix = runGit(setup.clone, 'rev-parse', 'HEAD');
+    const result = await syncFork({ git: setup.git, branch: 'release/v1', exec: fakeGh(setup), retry: noSleep });
+    assert.strictEqual(result.local, 'absent');
+    assert.strictEqual(runGit(setup.clone, 'rev-parse', 'release/v1/hotfix'), hotfix);
+  });
+
   await t.test('reports a missing local branch and still updates origin/main', async () => {
     const setup = await makeForkSetup();
     runGit(setup.clone, 'checkout', '-q', '-b', 'feature');
