@@ -51,6 +51,17 @@ node ./scripts/create_pr.js -t "feat: my feature" --base main --repo rancher/ter
 
 _Critical Review Mandate_: Never trust automated review bots (including GitHub Copilot) to provide sound advice. Review all PR concerns critically. Do not accept suggestions by default; find the underlying cause and determine the best architectural solution to that problem. If a suggestion stems from a flawed premise or is out of scope, state the technical rationale in the reply.
 
+_Verify the premise before fixing_: a comment's description of the current behavior is a claim, not a fact.
+
+1. Read the code path the comment names. Where practical, reproduce the claimed behavior with a test before changing anything.
+2. Decide which kind of comment it is:
+   - **correct**: the premise holds;
+   - **wrong premise, real gap nearby**: fix the real gap;
+   - **narrower than the real problem**: fix the whole class;
+   - **wrong**: reject with evidence.
+3. Write the regression test against the real behavior. Confirm it fails on the old code; for example, temporarily disable the new check, run the test, then restore the check.
+4. In the reply, say plainly when the premise was wrong and what the real gap was. Verify every claim in the reply before sending it, and don't overstate risk ("could", not "did").
+
 To view all unresolved review threads grouped into structured, actionable 2-item remediation cycles (excluding out-of-scope Windows comments):
 
 ```bash
