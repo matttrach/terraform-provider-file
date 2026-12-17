@@ -174,9 +174,14 @@ describe('repository-derived values', () => {
     assert.match(workflows['fossa.yml'], /secret\/data\/github\/org\/\$\{\{ github\.repository_owner \}\}\/fossa/);
   });
 
-  it('reads release maintainers from the contract on the default branch', () => {
+  it('gates manual releases on a repository admin and the default-branch contract', () => {
     for (const file of ['manual-release.yml', 'manual-rc-release.yml']) {
-      assert.match(workflows[file], /RELEASE_MAINTAINERS: \$\{\{ needs\.contract\.outputs\.release_maintainers \}\}/);
+      assert.match(workflows[file], /scripts\/check-maintainer\.js/);
+      assert.ok(
+        workflows[file].indexOf('scripts/check-maintainer.js') < workflows[file].indexOf('scripts/create-push-tag.js'),
+        `${file}: the admin check must run before the tag is created`,
+      );
+      assert.doesNotMatch(workflows[file], /RELEASE_MAINTAINERS|release_maintainers/);
       assert.match(
         workflows[file],
         /^ {2}contract:\n(?: {4}.*\n)*? {4}with:\n {6}ref: \$\{\{ github\.event\.repository\.default_branch \}\}$/m,

@@ -15,8 +15,8 @@ jobs:
   contract:
     name: 'Contract'
     uses: ./.github/workflows/contract.yml
-    # The maintainer list comes from the default branch, not from the branch the release was
-    # dispatched from, so one reviewed place decides who may release.
+    # The contract is read from the default branch, not from the branch the release was
+    # dispatched from, so the reviewed configuration decides whether a release may run.
     with:
       ref: ${{ github.event.repository.default_branch }}
     permissions:
@@ -40,12 +40,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: 'Check User In Maintainers'
+      - name: 'Check User Is Repository Admin'
         id: check-user-in-maintainers
         # https://github.com/actions/github-script/releases
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          RELEASE_MAINTAINERS: ${{ needs.contract.outputs.release_maintainers }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |

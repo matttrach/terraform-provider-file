@@ -8,37 +8,41 @@ Feature: Manual release and release candidate
   I want to publish a release or release candidate from a chosen commit on demand
   So that I can ship outside the automatic release cadence
 
-  Background:
-    Given the repository declares CI_RELEASE_MAINTAINERS "octocat"
-
   @small
-  Scenario: Maintainers are read from the contract
+  Scenario: Releases are gated on the repository admin role
     When I read the manual release workflows
-    Then RELEASE_MAINTAINERS comes from the contract job
+    Then check-maintainer.js runs before the tag is created
+    And no maintainer list is passed to it
     And the contract job reads the default branch, not the dispatched branch
 
   @small
-  Scenario: A listed maintainer is recognized
-    Given the workflow is dispatched by "octocat"
+  Scenario: A repository admin may release
+    Given the workflow is dispatched by "octocat", an admin of the repository
     When check-maintainer.js runs
-    Then the actor is a maintainer
+    Then the step passes
 
   @small
-  Scenario: Maintainer matching is exact
-    Given the workflow is dispatched by "octo"
+  Scenario Outline: A role below admin fails the release
+    Given the workflow is dispatched by "octocat" with the "<permission>" permission
     When check-maintainer.js runs
-    Then the actor is not a maintainer
+    Then the step fails
+
+    Examples:
+      | permission |
+      | write      |
+      | read       |
+      | none       |
 
   @small
-  Scenario: Bot suffixes are not stripped before matching
-    Given the workflow is dispatched by "foobot[bot]"
-    And the repository declares CI_RELEASE_MAINTAINERS "foobot"
+  Scenario: A non-admin cannot re-run an admin's release
+    Given the workflow was dispatched by an admin and re-run by a user with the "write" permission
     When check-maintainer.js runs
-    Then the actor is not a maintainer
+    Then both users are checked
+    And the step fails
 
   @small
-  Scenario: An empty maintainer list fails the check
-    Given the repository declares no CI_RELEASE_MAINTAINERS
+  Scenario: A failed permission lookup fails the release
+    Given the GitHub API cannot report the actor's permission
     When check-maintainer.js runs
     Then the step fails
 

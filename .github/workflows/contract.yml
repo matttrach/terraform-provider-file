@@ -22,9 +22,6 @@ on:
       product_paths:
         description: Comma or space separated path prefixes that make up the shipped product
         value: ${{ jobs.contract.outputs.product_paths }}
-      release_maintainers:
-        description: Comma or space separated GitHub logins allowed to run manual releases
-        value: ${{ jobs.contract.outputs.release_maintainers }}
       aws_role_arn:
         description: AWS role assumed for large tests (empty disables AWS)
         value: ${{ jobs.contract.outputs.aws_role_arn }}
@@ -50,7 +47,6 @@ jobs:
     outputs:
       contract_version: ${{ steps.check.outputs.contract_version }}
       product_paths: ${{ steps.check.outputs.product_paths }}
-      release_maintainers: ${{ steps.check.outputs.release_maintainers }}
       aws_role_arn: ${{ steps.check.outputs.aws_role_arn }}
       aws_region: ${{ steps.check.outputs.aws_region }}
       aws_role_duration_seconds: ${{ steps.check.outputs.aws_role_duration_seconds }}
