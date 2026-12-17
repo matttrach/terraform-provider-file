@@ -28,6 +28,8 @@ The `github-pr` skill enables seamless local management of GitHub pull requests 
 
 ### 1. Create a Pull Request
 
+Before creating a PR, check its size from the repository root with `node .gemini/skills/git/scripts/get_branch_changes.js --stat`. Follow the "Small, Single-Concern PRs" rule in `.gemini/system.md` (at most 1000 changed lines or 25 files, excluding generated files, lockfiles and testdata, and not counting deleted files; one concern per PR): if the branch is over the limit or mixes concerns, propose a split instead of opening it.
+
 To create a new pull request for the current branch:
 
 ```bash
