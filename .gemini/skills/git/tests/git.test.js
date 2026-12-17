@@ -1298,6 +1298,68 @@ test('git skill - createBranch unit tests', async (t) => {
       await createBranch({ git: mockGit, branchName: 'failing-sync' });
     }, /Failed to sync base branch 'main' from 'upstream': Network unreachable/);
   });
+
+  await t.test('syncs a fork from its parent before fetching origin, but not with an upstream remote', async () => {
+    const steps = [];
+    const mockGit = (remotes) => ({
+      branchLocal: async () => ({ all: ['main'] }),
+      getRemotes: async () => remotes.map((name) => ({ name })),
+      fetch: async (remote, ref) => steps.push(`fetch ${remote} ${ref}`),
+      branch: async () => ({ current: 'feature' }),
+      checkoutBranch: async () => {},
+    });
+    const syncFork = async ({ git, branch }) => {
+      assert.ok(git.fetch, 'receives the git instance');
+      steps.push(`sync ${branch}`);
+    };
+    await createBranch({ git: mockGit(['origin']), branchName: 'fork-feature', baseBranch: 'origin/main', syncFork });
+    assert.deepStrictEqual(steps, ['sync main', 'fetch origin main', 'fetch origin main:main']);
+    steps.length = 0;
+    await createBranch({ git: mockGit(['upstream', 'origin']), branchName: 'up-feature', syncFork });
+    assert.deepStrictEqual(steps, ['fetch upstream main', 'fetch upstream main:main']);
+  });
+
+  await t.test('falls back to main when origin/HEAD is unreadable and no preferred branch exists', async () => {
+    let checkedOut = null;
+    const mockGit = {
+      raw: async () => {
+        throw new Error('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref');
+      },
+      branchLocal: async () => ({ all: ['feature'] }),
+      getRemotes: async () => [{ name: 'upstream' }],
+      fetch: async () => {},
+      branch: async () => ({ current: 'feature' }),
+      checkoutBranch: async (branchName, base) => {
+        checkedOut = { branchName, base };
+      },
+    };
+    const result = await createBranch({ git: mockGit, branchName: 'fallback' });
+    assert.strictEqual(result.baseBranch, 'main');
+    assert.deepStrictEqual(checkedOut, { branchName: 'fallback', base: 'main' });
+  });
+
+  await t.test('retries a transient fetch failure with backoff', async () => {
+    let attempts = 0;
+    const delays = [];
+    const mockGit = {
+      branchLocal: async () => ({ all: ['main'] }),
+      getRemotes: async () => [{ name: 'upstream' }],
+      fetch: async () => {
+        attempts++;
+        if (attempts === 1) {
+          throw new Error('fatal: unable to access: Could not resolve host: github.com');
+        }
+      },
+      branch: async () => ({ current: 'feature' }),
+      checkoutBranch: async () => {},
+    };
+    const retry = { sleep: async (ms) => delays.push(ms) };
+    const result = await createBranch({ git: mockGit, branchName: 'retried', retry });
+    assert.strictEqual(result.syncedRemote, 'upstream');
+    assert.strictEqual(attempts, 3);
+    assert.strictEqual(delays.length, 1);
+    assert.ok(delays[0] >= 3000, 'backoff is at least 3 seconds');
+  });
 });
 
 test('git skill - switchBranch unit tests', async (t) => {

@@ -101,7 +101,7 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
 ### 4. Branch Management
 
 - **Create New Branch (with Fork Upstream Sync)**:
-  Syncs the local base branch (`main` or `master`) from the upstream remote before creating and checking out a new feature branch:
+  Syncs the local base branch (`main` or `master`) from the upstream remote before creating and checking out a new feature branch. Without an `upstream` remote, when `origin` is a GitHub fork, it first fast-forwards the fork's base branch on GitHub from the repository it was forked from (through `gh`, fast-forward only; it never merges or force-pushes), so the branch does not start from a stale fork. That step is best effort: it is skipped quietly when the parent has no branch of that name, and when `gh` is missing or not logged in, or the fork cannot be fast-forwarded, it prints a warning and continues from `origin`. Fetches retry transient network errors with backoff:
 
   ```bash
   node ./scripts/create-branch.js <branch-name> [base-branch]
