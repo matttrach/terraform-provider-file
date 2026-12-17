@@ -1585,3 +1585,30 @@ test('git skill - protected-branch wording', async () => {
     assert.match(skill.slice(start, skill.indexOf('```', start)), rule, `${heading} should describe the full rule`);
   }
 });
+
+test('git skill - create-branch.js CLI', async (t) => {
+  const script = path.join(SCRIPTS, 'create-branch.js');
+  const expectExit1 = (promise, pattern) =>
+    assert.rejects(promise, (err) => {
+      assert.strictEqual(err.code, 1);
+      assert.match(err.stderr, pattern);
+      return true;
+    });
+
+  await t.test('prints help and rejects bad arguments', async () => {
+    const { stdout } = await execFileAsync('node', [script, '--help']);
+    assert.match(stdout, /^Usage: create-branch\.js/);
+    assert.match(stdout, /GitHub fork/);
+    await expectExit1(execFileAsync('node', [script, 'a', '--bogus']), /Unknown option '--bogus'/);
+    await expectExit1(execFileAsync('node', [script]), /^Usage: create-branch\.js/);
+  });
+
+  await t.test('creates a branch from a local origin, skipping the fork sync, and refuses a duplicate', async () => {
+    const { clone } = await makeClonedRepo();
+    const { stdout, stderr } = await execFileAsync('node', [script, 'feat/cli'], { cwd: clone });
+    assert.match(stdout, /Successfully created and switched to branch 'feat\/cli'/);
+    assert.doesNotMatch(stdout + stderr, /fork/i);
+    assert.strictEqual(runGit(clone, 'branch', '--show-current').trim(), 'feat/cli');
+    await expectExit1(execFileAsync('node', [script, 'feat/cli', 'main'], { cwd: clone }), /already exists/);
+  });
+});
