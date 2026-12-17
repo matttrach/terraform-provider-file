@@ -2,18 +2,30 @@
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
 import { assertPlainBranchName, getDefaultBranches, isProtectedBranch, protectedBranchHint } from './push.js';
+import { syncOriginFork } from './sync-fork.js';
+import { withRetry } from './lib/with-retry.js';
 
 export const PREFERRED_DEFAULT_BRANCHES = ['main', 'master', 'trunk', 'dev'];
 
 /**
- * Creates a new branch, syncing the base branch from upstream first.
+ * Creates a new branch, syncing the base branch from upstream first. Without an `upstream`
+ * remote, a GitHub fork's base branch is first fast-forwarded from its parent repository
+ * (best effort, see sync-fork.js), so the branch does not start from a stale fork.
  * @param {object} params
  * @param {import('simple-git').SimpleGit} [params.git]
  * @param {string} params.branchName
  * @param {string} [params.baseBranch]
+ * @param {Function} [params.syncFork] Fork sync step (test seam, default syncOriginFork).
+ * @param {object} [params.retry] withRetry options for the fetches (test seam).
  * @returns {Promise<{branchName: string, baseBranch: string, syncedRemote: string}>}
  */
-export async function createBranch({ git = simpleGit(), branchName, baseBranch } = {}) {
+export async function createBranch({
+  git = simpleGit(),
+  branchName,
+  baseBranch,
+  syncFork = syncOriginFork,
+  retry,
+} = {}) {
   if (!branchName) {
     throw new Error('Branch name cannot be empty.');
   }
@@ -63,14 +75,19 @@ export async function createBranch({ git = simpleGit(), branchName, baseBranch }
       ? base.replace(/^(?:origin|upstream|remotes\/upstream|remotes\/origin)\//, '')
       : base;
 
+  if (upstreamRemote === 'origin') {
+    // Never throws: when the fork cannot be synced it warns and the branch starts from origin
+    await syncFork({ git, branch: remoteRef, retry });
+  }
+
   console.log(`Syncing base branch '${remoteRef}' from remote '${upstreamRemote}'...`);
   try {
-    await git.fetch(upstreamRemote, remoteRef);
+    await withRetry(() => git.fetch(upstreamRemote, remoteRef), retry);
     const current = (await git.branch()).current;
     if (current === remoteRef) {
       await git.merge(['--ff-only', `${upstreamRemote}/${remoteRef}`]);
     } else {
-      await git.fetch(upstreamRemote, `${remoteRef}:${remoteRef}`);
+      await withRetry(() => git.fetch(upstreamRemote, `${remoteRef}:${remoteRef}`), retry);
     }
     console.log(`Base branch '${remoteRef}' synced with '${upstreamRemote}/${remoteRef}'.`);
   } catch (err) {
@@ -153,6 +170,9 @@ export function printHelp() {
   console.log(`Usage: create-branch.js <branch-name> [base-branch] [--base <base-branch>]
 
 Creates and checks out a new branch, synchronizing base from upstream or origin.
+Without an 'upstream' remote, when origin is a GitHub fork, the fork's base branch is first
+fast-forwarded from the repository it was forked from (fast-forward only; needs a logged-in gh,
+and only warns when it cannot sync).
 Replaces 'git switch -c <branch> [base]' and 'git checkout -b <branch> [base]'. Pass the new
 branch name first and without -b: here -b means --base, so '-b fix/x main' would use fix/x as
 the base of a new branch named main.
