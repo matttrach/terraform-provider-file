@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
 import { FETCH_TIMEOUT_MS, nonInteractiveEnv } from './fetch.js';
-import { assertPlainBranchName, CANONICAL_UPSTREAM_PATTERNS } from './push.js';
+import { assertPlainBranchName } from './push.js';
 import { formatRebaseResult, startRebase } from './rebase.js';
 import { withRetry } from './lib/with-retry.js';
 
@@ -233,27 +233,77 @@ async function runGit(git, args, timeoutMs) {
 }
 
 /**
- * Runs a network git command (fetch, ls-remote, push) with retries.
- * @returns {Promise<string>} stdout
+ * Hides credentials in URLs (`https://user:token@host` becomes `https://***@host`). The plain
+ * `git@` user of SSH URLs is kept.
+ * @param {string} [text]
+ * @returns {string}
  */
-function runRemoteGit(git, args, { timeoutMs, retry }) {
-  return withRetry(() => runGit(git, args, timeoutMs), retry);
+export function redact(text) {
+  return `${text ?? ''}`.replace(/([a-z][a-z0-9+.-]*:\/\/)(?!git@)[^@/\s]+@/gi, '$1***@');
 }
 
 /**
- * Parses `git ls-remote --tags --refs` output into a map of tag name to commit.
+ * Runs a network git command (fetch, ls-remote, push) with retries. Credentials in URLs are
+ * removed from the error, whose command line and stderr echo the URL.
+ * @returns {Promise<string>} stdout
+ */
+async function runRemoteGit(git, args, { timeoutMs, retry }) {
+  try {
+    return await withRetry(() => runGit(git, args, timeoutMs), retry);
+  } catch (err) {
+    err.message = redact(err.message);
+    err.stderr = redact(err.stderr);
+    err.cmd = redact(err.cmd);
+    throw err;
+  }
+}
+
+/**
+ * Parses `git ls-remote --tags` output into a map of tag name to commit. For an annotated tag it
+ * keeps the commit from the peeled `^{}` line, not the id of the tag object.
  * @param {string} output
  * @returns {Map<string, string>}
  */
 export function parseLsRemoteTags(output) {
   const tags = new Map();
+  const peeled = new Set();
   for (const line of `${output}`.split('\n')) {
     const [sha, ref] = line.trim().split(/\s+/);
-    if (sha && ref?.startsWith('refs/tags/')) {
-      tags.set(ref.slice('refs/tags/'.length), sha);
+    if (!sha || !ref?.startsWith('refs/tags/')) {
+      continue;
+    }
+    const name = ref.slice('refs/tags/'.length);
+    if (name.endsWith('^{}')) {
+      tags.set(name.slice(0, -'^{}'.length), sha);
+      peeled.add(name.slice(0, -'^{}'.length));
+    } else if (!peeled.has(name)) {
+      tags.set(name, sha);
     }
   }
   return tags;
+}
+
+/**
+ * Throws unless every URL that `git push origin` uses (each `remote.origin.pushurl`, or else the
+ * origin URL) is the origin repository on GitHub, so tags can only go to the fork.
+ * @param {import('simple-git').SimpleGit} git
+ * @param {string} originUrl
+ * @param {{owner: string, repo: string}} origin
+ */
+async function assertPushesToOrigin(git, originUrl, origin) {
+  const configured = (await git.listConfig()).all['remote.origin.pushurl'];
+  const urls = configured === undefined ? [originUrl] : [].concat(configured);
+  const name = `${origin.owner}/${origin.repo}`.toLowerCase();
+  const wrong = urls.filter((url) => {
+    const parsed = parseGitHubUrl(url);
+    return !parsed || `${parsed.owner}/${parsed.repo}`.toLowerCase() !== name;
+  });
+  if (wrong.length > 0) {
+    throw new Error(
+      `origin pushes to ${wrong.map(redact).join(', ')}, not to ${origin.owner}/${origin.repo}; ` +
+        `tags are only pushed to the fork. Check remote.origin.pushurl.`,
+    );
+  }
 }
 
 /**
@@ -262,13 +312,12 @@ export function parseLsRemoteTags(output) {
  * @returns {Promise<{pushed: Array<string>, conflicts: Array<string>}>}
  */
 export async function syncTags({ git, originUrl, origin, upstream, timeoutMs = FETCH_TIMEOUT_MS, retry }) {
-  if (CANONICAL_UPSTREAM_PATTERNS.some((p) => p.test(originUrl))) {
-    throw new Error(`origin (${originUrl}) is a canonical upstream repository; tags are only pushed to a fork.`);
-  }
+  await assertPushesToOrigin(git, originUrl, origin);
   const upstreamUrl = siblingUrl(origin, upstream.owner, upstream.repo);
   const opts = { timeoutMs, retry };
-  const theirs = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', '--refs', upstreamUrl], opts));
-  const ours = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', '--refs', 'origin'], opts));
+  // Without --refs: annotated tags also list their peeled commit, which is what gets compared
+  const theirs = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', upstreamUrl], opts));
+  const ours = parseLsRemoteTags(await runRemoteGit(git, ['ls-remote', '--tags', 'origin'], opts));
   const missing = [...theirs.keys()].filter((t) => !ours.has(t)).sort();
   const conflicts = [...theirs.keys()].filter((t) => ours.has(t) && ours.get(t) !== theirs.get(t)).sort();
   if (missing.length > 0) {
@@ -347,7 +396,9 @@ export async function syncFork({
   }
   const origin = parseGitHubUrl(originUrl);
   if (!origin) {
-    throw new Error(`origin (${originUrl}) is not a GitHub repository URL; sync-fork.js only syncs GitHub forks.`);
+    throw new Error(
+      `origin (${redact(originUrl)}) is not a GitHub repository URL; sync-fork.js only syncs GitHub forks.`,
+    );
   }
   const remote = await syncForkRemote({ origin, branch, exec, retry });
   if (remote.status === 'not-fork') {
@@ -360,7 +411,11 @@ export async function syncFork({
         `${remote.upstream.owner}/${remote.upstream.repo}, so there is nothing to sync.`,
     );
   }
-  await runRemoteGit(git, ['fetch', 'origin', target], { timeoutMs, retry });
+  // An explicit refspec: with a narrow remote.origin.fetch, 'fetch origin <branch>' leaves origin/<branch> stale
+  await runRemoteGit(git, ['fetch', 'origin', `+refs/heads/${target}:refs/remotes/origin/${target}`], {
+    timeoutMs,
+    retry,
+  });
   const result = { ...remote, local: await fastForwardLocal(git, target) };
   if (tags) {
     result.tags = await syncTags({ git, originUrl, origin, upstream: remote.upstream, timeoutMs, retry });
