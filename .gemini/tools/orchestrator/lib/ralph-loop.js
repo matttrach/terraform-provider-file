@@ -163,13 +163,15 @@ async function runGitDiffWithUnbornFallback(
 export async function nestedRepoHead(runner, dir) {
   try {
     await fs.lstat(path.join(dir, '.git'));
-  } catch {
+  } catch (_err) {
+    // No .git of its own, so it is not a nested repository
     return null;
   }
   try {
     const { stdout } = await runner('git', ['-C', dir, 'rev-parse', '--verify', '-q', 'HEAD^{commit}'], {});
     return String(stdout || '').trim();
-  } catch {
+  } catch (_err) {
+    // rev-parse fails when the nested repository has no commit yet
     return '';
   }
 }

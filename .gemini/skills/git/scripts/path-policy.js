@@ -54,7 +54,8 @@ async function canonicalRelative(repoRoot, abs) {
   let realRoot;
   try {
     realRoot = await fs.realpath(repoRoot);
-  } catch {
+  } catch (_err) {
+    // Without a resolvable root no path can be shown to be inside it
     return null;
   }
   const trailing = [path.basename(abs)];

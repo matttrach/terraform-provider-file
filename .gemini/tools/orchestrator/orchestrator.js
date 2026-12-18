@@ -408,7 +408,8 @@ async function gitOutput(root, args, env = process.env) {
 async function resolveHeadCommit(root) {
   try {
     return await gitOutput(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
-  } catch {
+  } catch (_err) {
+    // rev-parse fails when the branch has no commits yet
     return null;
   }
 }
