@@ -24,7 +24,7 @@ The `git` skill provides a safe, curated, and standardized set of Git utilities 
 | `git checkout <b>` / `git switch <b>`      | `node ./scripts/switch-branch.js <b>`                                       |
 | `git checkout -b <b>`                      | `node ./scripts/create-branch.js <b>`                                       |
 | `git switch -c <b> main`                   | `node ./scripts/create-branch.js <b> main`                                  |
-| `gh repo sync` / pull upstream + push -f   | `node ./scripts/sync-fork.js [--rebase]`                                    |
+| `gh repo sync` / pull upstream + push -f   | `node ./scripts/sync-fork.js [--tags] [--rebase]`                           |
 | `git diff` / `git diff --staged`           | `node ./scripts/get_diff_to_review.js [--staged]`                           |
 | `git diff main...HEAD`                     | `node ./scripts/get_branch_changes.js`                                      |
 | `git add <f>` / `git restore --staged <f>` | `node ./scripts/stage-files.js <f>` / `node ./scripts/unstage-files.js <f>` |
@@ -111,10 +111,10 @@ node ./scripts/read-ignored-file.js <file_path> [start_line] [end_line]
   Pass the new branch name first, without `-b`: in this script `-b` is short for `--base`.
 
 - **Sync a Fork with Its Parent (replaces `gh repo sync` and "pull upstream, force-push main" scripts)**:
-  Asks GitHub (through `gh`) for `origin`'s parent repository, so no `upstream` remote is needed. It fast-forwards the fork's branch on GitHub (default: the parent's default branch), fetches `origin`, and fast-forwards your local copy of the branch. It never merges, resets, or force-pushes: when the fork's branch has commits the parent does not, it stops with an error and changes nothing. It also refuses to run when `url.*.insteadOf` rewrites `origin` to another repository. `--rebase` then rebases the current branch onto `origin/<branch>` like `rebase.js` (signed by default; `--no-gpg-sign` opts out). Remote calls retry transient errors with backoff:
+  Asks GitHub (through `gh`) for `origin`'s parent repository, so no `upstream` remote is needed. It fast-forwards the fork's branch on GitHub (default: the parent's default branch), fetches `origin`, and fast-forwards your local copy of the branch. It never merges, resets, or force-pushes: when the fork's branch has commits the parent does not, it stops with an error and changes nothing. It also refuses to run when `url.*.insteadOf` rewrites `origin` to another repository. `--tags` also copies the parent's tags that the fork lacks and reports tags that differ, without overwriting them or changing your local tags; before any change, it refuses to run when `origin` would push elsewhere or the parent's URL is rewritten. `--rebase` then rebases the current branch onto `origin/<branch>` like `rebase.js` (signed by default; `--no-gpg-sign` opts out). Remote calls retry transient errors with backoff:
 
   ```bash
-  node ./scripts/sync-fork.js [branch] [--rebase] [--no-gpg-sign] [--json]
+  node ./scripts/sync-fork.js [branch] [--tags] [--rebase] [--no-gpg-sign] [--json]
   ```
 
 - **Switch Branch**:
