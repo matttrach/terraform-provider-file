@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { isRetryableError, withRetry } from './lib/with-retry.js';
 import { assertPlainBranchName } from './push.js';
 
 const execFileAsync = promisify(execFile);
@@ -117,6 +118,17 @@ export async function nonInteractiveEnv(git) {
 }
 
 /**
+ * Retry predicate for a fetch: transient network and HTTP errors retry, but a fetch that was
+ * killed (timeout or output overflow) does not, so a stalled remote fails after one timeout
+ * instead of several.
+ * @param {any} err The execFile rejection.
+ * @returns {boolean}
+ */
+export function isRetryableFetchError(err) {
+  return !err?.killed && isRetryableError(err);
+}
+
+/**
  * Turns a failed git fetch into an error that says what went wrong and what to do next.
  * @param {any} err The execFile rejection.
  * @param {{source: string, target: string, timeoutMs: number}} context
@@ -164,6 +176,7 @@ export function explainFetchError(err, { source, target, timeoutMs }) {
  * @param {boolean} [params.prune] Delete remote-tracking branches that no longer exist on the remote.
  *   With branches listed, git only prunes within those branches.
  * @param {number} [params.timeoutMs] Give up on a fetch that runs longer than this (default 2 minutes).
+ * @param {object} [params.retry] withRetry options (test seam). Transient failures retry with backoff.
  * @returns {Promise<{remotes: Array<string>, changes: Array<RefChange>, missing: Array<string>}>}
  *   `missing` lists requested refs that git fetched without creating a remote-tracking branch.
  */
@@ -174,6 +187,7 @@ export async function fetchRemote({
   all = false,
   prune = false,
   timeoutMs = FETCH_TIMEOUT_MS,
+  retry = {},
 } = {}) {
   validateFetchOptions({ remote, branches, all });
   const configured = (await git.getRemotes()).map((r) => r.name);
@@ -200,14 +214,20 @@ export async function fetchRemote({
     // A credential prompt on the terminal would hang an agent, so fail instead. simple-git's
     // environment guard rejects GIT_* variables, so this one call goes through execFile.
     const cwd = (await git.revparse(['--show-toplevel'])).trim();
-    await execFileAsync('git', args, {
-      cwd,
-      env: await nonInteractiveEnv(git),
-      maxBuffer: 16 * 1024 * 1024,
-      // A stalled network or an SSH prompt git cannot disable must not block forever
-      timeout: timeoutMs,
-      killSignal: 'SIGTERM',
-    });
+    const env = await nonInteractiveEnv(git);
+    // A fetch only updates remote-tracking refs, so running it again is safe
+    await withRetry(
+      () =>
+        execFileAsync('git', args, {
+          cwd,
+          env,
+          maxBuffer: 16 * 1024 * 1024,
+          // A stalled network or an SSH prompt git cannot disable must not block forever
+          timeout: timeoutMs,
+          killSignal: 'SIGTERM',
+        }),
+      { isRetryable: isRetryableFetchError, ...retry },
+    );
   } catch (err) {
     // With --all the failing remote is not known, so name every remote rather than the default one
     const named = all ? remotes.join(', ') : target;

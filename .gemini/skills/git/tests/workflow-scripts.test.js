@@ -12,6 +12,7 @@ import {
   explainFetchError,
   fetchRemote,
   formatFetchResult,
+  isRetryableFetchError,
   nonInteractiveEnv,
   parseFetchArgs,
 } from '../scripts/fetch.js';
@@ -432,6 +433,39 @@ test('git skill - fetch.js', async (t) => {
       server.close();
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  await t.test('retries a fetch that fails with a transient HTTP error', async () => {
+    const http = await import('node:http');
+    let requests = 0;
+    const server = http.createServer((req, res) => {
+      requests++;
+      res.writeHead(503);
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const dir = await makeRepo();
+    const sleeps = [];
+    try {
+      runGit(dir, 'remote', 'add', 'origin', `http://127.0.0.1:${server.address().port}/repo.git`);
+      await assert.rejects(
+        fetchRemote({ git: simpleGit(dir), retry: { maxAttempts: 2, sleep: async (ms) => sleeps.push(ms) } }),
+        /returned error: 503/,
+      );
+      assert.strictEqual(sleeps.length, 1);
+      assert.strictEqual(requests, 2);
+    } finally {
+      server.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('isRetryableFetchError retries transient errors but not a killed fetch', () => {
+    assert.strictEqual(isRetryableFetchError({ stderr: 'fatal: The requested URL returned error: 503' }), true);
+    assert.strictEqual(isRetryableFetchError({ stderr: 'fatal: Could not resolve host: github.com' }), true);
+    // A timeout already waited the full limit, and an output overflow would happen again
+    assert.strictEqual(isRetryableFetchError({ killed: true, signal: 'SIGTERM', message: 'timed out' }), false);
+    assert.strictEqual(isRetryableFetchError({ stderr: 'fatal: terminal prompts disabled' }), false);
   });
 
   await t.test('explainFetchError tells an output overflow apart from a timeout', () => {

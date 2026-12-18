@@ -2834,8 +2834,11 @@ test('git skill - checkBranchAncestry unit tests', async (t) => {
   });
 
   await t.test('throws and fails closed when fetch fails due to network or auth error', async () => {
+    let fetches = 0;
+    const sleeps = [];
     const mockGit = {
       fetch: async () => {
+        fetches++;
         throw new Error('fatal: Could not resolve host: github.com');
       },
     };
@@ -2845,8 +2848,45 @@ test('git skill - checkBranchAncestry unit tests', async (t) => {
         git: mockGit,
         remote: 'origin',
         branch: 'feature/network-fail',
+        retry: { maxAttempts: 3, sleep: async (ms) => sleeps.push(ms) },
       });
     }, /Failed to verify branch ancestry against remote 'origin\/feature\/network-fail'/);
+    // A network error is transient, so it is retried before failing closed
+    assert.strictEqual(fetches, 3);
+    assert.strictEqual(sleeps.length, 2);
+  });
+
+  await t.test('retries a transient fetch failure and then compares ancestry', async () => {
+    let fetches = 0;
+    const mockGit = {
+      fetch: async () => {
+        fetches++;
+        if (fetches === 1) {
+          throw new Error('fatal: unable to access: Connection reset by peer');
+        }
+      },
+      raw: async () => '0\n',
+    };
+    const res = await checkBranchAncestry({
+      git: mockGit,
+      remote: 'origin',
+      branch: 'feature/flaky',
+      retry: { sleep: async () => {} },
+    });
+    assert.deepStrictEqual(res, { isBehind: false, behindCount: 0 });
+    assert.strictEqual(fetches, 2);
+  });
+
+  await t.test('does not retry a missing remote branch', async () => {
+    let fetches = 0;
+    const mockGit = {
+      fetch: async () => {
+        fetches++;
+        throw new Error("fatal: couldn't find remote ref feature/new-branch");
+      },
+    };
+    await checkBranchAncestry({ git: mockGit, remote: 'origin', branch: 'feature/new-branch' });
+    assert.strictEqual(fetches, 1);
   });
 
   await t.test('returns isBehind true when rev-list returns positive commit count', async () => {
@@ -2966,6 +3006,34 @@ test('git skill - pushBranch unit tests', async (t) => {
     };
     await assert.rejects(pushBranch({ git, branch: 'feature/x' }), /Invalid branch name 'feature\/x'/);
     assert.deepStrictEqual(calls.push, []);
+  });
+
+  await t.test('retries a push that fails with a transient error', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/flaky' });
+    const push = git.push;
+    git.push = async (...args) => {
+      await push(...args);
+      if (calls.push.length === 1) {
+        throw new Error('fatal: unable to access: The requested URL returned error: 503');
+      }
+      return { pushed: [] };
+    };
+    const sleeps = [];
+    const res = await pushBranch({ git, force: true, retry: { sleep: async (ms) => sleeps.push(ms) } });
+    assert.strictEqual(res.pushed, true);
+    assert.strictEqual(calls.push.length, 2);
+    assert.strictEqual(sleeps.length, 1);
+    assert.ok(sleeps[0] >= 3000);
+  });
+
+  await t.test('does not retry a rejected push', async () => {
+    const { git, calls } = makeRepoMock({ branch: 'feature/stale' });
+    git.push = async (remote, ref, flags) => {
+      calls.push.push({ remote, ref, flags });
+      throw new Error('! [rejected] feature/stale -> feature/stale (stale info)');
+    };
+    await assert.rejects(pushBranch({ git, force: true }), /stale info/);
+    assert.strictEqual(calls.push.length, 1);
   });
 
   await t.test('throws when local branch is behind remote', async () => {

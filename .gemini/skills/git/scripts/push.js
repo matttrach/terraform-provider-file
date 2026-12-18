@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { simpleGit } from 'simple-git';
 import { isMainModule } from './is-main-module.js';
+import { withRetry } from './lib/with-retry.js';
 
 export const PROTECTED_BRANCHES = ['main', 'master'];
 export const CANONICAL_UPSTREAM_PATTERNS = [/[/:](rancher)\//i, /[/:](rancher-sandbox)\//i];
@@ -188,11 +189,13 @@ export function validatePushTarget({
  * @param {import('simple-git').SimpleGit} params.git
  * @param {string} params.remote
  * @param {string} params.branch
+ * @param {object} [params.retry] withRetry options for the fetch (test seam).
  * @returns {Promise<{isBehind: boolean, behindCount: number}>}
  */
-export async function checkBranchAncestry({ git, remote, branch }) {
+export async function checkBranchAncestry({ git, remote, branch, retry = {} }) {
   try {
-    await git.fetch(remote, branch);
+    // A missing branch or an auth failure is not transient, so only network errors retry
+    await withRetry(() => git.fetch(remote, branch), retry);
   } catch (err) {
     const errMsg = (err?.message || '').toLowerCase();
     const isMissingBranch =
@@ -238,6 +241,7 @@ export async function checkBranchAncestry({ git, remote, branch }) {
  * @param {boolean} [params.force=false]
  * @param {boolean} [params.setUpstream=false]
  * @param {boolean} [params.dryRun=false]
+ * @param {object} [params.retry] withRetry options for the remote calls (test seam).
  * @returns {Promise<{remote: string, branch: string, force: boolean, setUpstream: boolean, dryRun: boolean, pushed: boolean}>}
  */
 export async function pushBranch({
@@ -247,6 +251,7 @@ export async function pushBranch({
   force = false,
   setUpstream = false,
   dryRun = false,
+  retry = {},
 } = {}) {
   let targetBranch = branch;
   if (!targetBranch) {
@@ -283,7 +288,7 @@ export async function pushBranch({
   // has never seen. The lease is checked against the tracking ref as last fetched, and
   // `--force-if-includes` additionally requires that tip to be part of the local history.
   if (!dryRun && !force) {
-    const ancestry = await checkBranchAncestry({ git, remote, branch: targetBranch });
+    const ancestry = await checkBranchAncestry({ git, remote, branch: targetBranch, retry });
     if (ancestry.isBehind) {
       throw new Error(
         `Local branch '${targetBranch}' is behind '${remote}/${targetBranch}' by ${ancestry.behindCount} commit(s). Pull or rebase remote changes before pushing, or use --force to overwrite.`,
@@ -304,7 +309,10 @@ export async function pushBranch({
 
   // An explicit refspec keeps git from expanding the name against other refs (tags,
   // remote-tracking branches) and pins the destination to the same branch name.
-  await git.push(remote, `refs/heads/${targetBranch}:refs/heads/${targetBranch}`, flags);
+  // Retrying is safe: pushing the same commit again is a no-op, and if a lost response hid a
+  // force push that landed, the retry's lease no longer matches and git rejects it instead of
+  // overwriting anything.
+  await withRetry(() => git.push(remote, `refs/heads/${targetBranch}:refs/heads/${targetBranch}`, flags), retry);
 
   return {
     remote,
