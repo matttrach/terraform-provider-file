@@ -196,7 +196,7 @@ node ./scripts/resolve_comment.js <thread_id_or_comment_id> [pr_number] --unreso
 
 Unknown flags such as `--unresolved` or `-u` and extra arguments are rejected, so a typo never resolves a thread you meant to unresolve. For a numeric comment ID without a PR target, the script looks up the PR that owns the comment before falling back to the current branch PR. An explicit `-p` target that cannot be resolved is an error.
 
-### 8. Update PR Title, Description, and State
+### 8. Update PR Title, Description, State, and Draft Status
 
 To edit the title and/or description of a pull request:
 
@@ -215,6 +215,15 @@ To read a long description from a file, use `--body-file` / `-F`:
 ```bash
 node ./scripts/update_pr.js [pr_number_or_current] --body-file /tmp/pr-body.md
 ```
+
+To mark a draft pull request ready for review, or convert an open pull request back to a draft (instead of `gh pr ready` and `gh pr ready --undo`):
+
+```bash
+node ./scripts/update_pr.js [pr_number_or_current] --ready
+node ./scripts/update_pr.js [pr_number_or_current] --draft
+```
+
+`--ready` and `--draft` take no value and cannot be used together. They can be combined with the other flags; the title, body, and state are updated first. When the PR is already in the requested state, the script says so and changes nothing. In this repository, marking a PR ready for review starts the Copilot review, so check its threads afterwards with `remediate_pr.js`.
 
 Unknown flags are rejected instead of being written to the PR (e.g. `update_pr.js 42 --titel X` fails rather than setting the title to `--titel`). Flag values must not look like options; use the `=` form for a value that starts with `-` (e.g. `--title='-x: fix'`). `--state` accepts only `open` or `closed`.
 
