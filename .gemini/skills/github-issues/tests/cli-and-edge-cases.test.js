@@ -65,12 +65,19 @@ test('getSkillRepoRoot returns undefined when git fails or prints nothing', asyn
 
 test('readQueryFile checks a repository listed twice only once', async (t) => {
   const repo = tempDir(t);
-  execFileSync('git', ['init', '-q', repo]);
   fs.writeFileSync(path.join(repo, 'q.graphql'), '{ viewer { login } }');
+  fs.writeFileSync(path.join(repo, '.aiexclude'), 'secret.graphql\n');
+  // The same repository spelled through a symlink resolves to the same root
+  const link = path.join(tempDir(t), 'link');
+  fs.symlinkSync(repo, link);
+  const policyChecks = t.mock.method(sys, 'execFileAsync', async () => ({ stdout: '' }));
   assert.strictEqual(
-    await readQueryFile('q.graphql', { root: repo, cwd: repo, policyRoots: [repo] }),
+    await readQueryFile('q.graphql', { root: repo, cwd: repo, policyRoots: [repo, link] }),
     '{ viewer { login } }',
   );
+  const lsFilesCalls = policyChecks.mock.calls.filter((call) => call.arguments[1].includes('ls-files'));
+  assert.strictEqual(lsFilesCalls.length, 1);
+  assert.strictEqual(lsFilesCalls[0].arguments[2].cwd, repo);
 });
 
 test('readQueryFile reports an .aiexclude it cannot access', async (t) => {
