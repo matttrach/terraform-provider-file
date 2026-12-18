@@ -20,7 +20,8 @@ export async function getRepoRoot({ run = execFileAsync, cwd = () => process.cwd
     const { stdout } = await run('git', ['rev-parse', '--show-toplevel']);
     const root = stdout.trim();
     return root || cwd();
-  } catch {
+  } catch (_err) {
+    // Outside a repository (or without git) the current directory is the documented fallback
     return cwd();
   }
 }

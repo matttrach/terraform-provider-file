@@ -491,8 +491,9 @@ export async function syncFork({
         `${remote.upstream.owner}/${remote.upstream.repo}, so there is nothing to sync.`,
     );
   }
-  // An explicit refspec: with a narrow remote.origin.fetch, 'fetch origin <branch>' leaves origin/<branch> stale
-  await runRemoteGit(git, ['fetch', 'origin', `+refs/heads/${target}:refs/remotes/origin/${target}`], {
+  // An explicit refspec: with a narrow remote.origin.fetch, 'fetch origin <branch>' leaves origin/<branch> stale.
+  // --no-tags: auto-following would create the fork's tags locally; local tags are never changed
+  await runRemoteGit(git, ['fetch', '--no-tags', 'origin', `+refs/heads/${target}:refs/remotes/origin/${target}`], {
     timeoutMs,
     retry,
   });

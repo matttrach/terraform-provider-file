@@ -287,7 +287,8 @@ async function readGitConfig(key) {
   try {
     const { stdout } = await sys.execFileAsync('git', ['config', '--get', key]);
     return stdout.trim();
-  } catch {
+  } catch (_err) {
+    // git config exits non-zero when the key is unset; both cases read as ''
     return '';
   }
 }
@@ -329,7 +330,7 @@ async function remoteRepo(remote) {
       .replace(/\.git$/, '');
     const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
     return match ? { owner: match[1], repo: match[2] } : null;
-  } catch {
+  } catch (_err) {
     // Remote does not exist or git failed
     return null;
   }

@@ -54,6 +54,7 @@ import {
   parseUpdateArgs,
   printHelp as printUpdateHelp,
   runCli as runUpdateCli,
+  setDraftState,
   updatePR,
 } from '../scripts/update_pr.js';
 
@@ -1112,6 +1113,392 @@ test('github-pr skill - updatePR unit tests', async (t) => {
 
     assert.strictEqual(res.exitCode, 1);
     assert.ok(errorLogs.some((l) => l.includes("Option '--body-file' requires a value.")));
+  });
+
+  await t.test('updatePR sends the body and retries a transient failure', async () => {
+    const calls = [];
+    const delays = [];
+    const mockOctokit = {
+      rest: {
+        pulls: {
+          update: async (params) => {
+            calls.push(params);
+            if (calls.length === 1) {
+              throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+            }
+            return { data: { number: params.pull_number, body: params.body } };
+          },
+        },
+      },
+    };
+
+    const updated = await updatePR({
+      octokit: mockOctokit,
+      owner: 'o',
+      repo: 'r',
+      prNumber: 5,
+      body: 'New body',
+      retry: { sleep: async (ms) => delays.push(ms), jitter: false },
+    });
+
+    assert.deepStrictEqual(updated, { number: 5, body: 'New body' });
+    assert.strictEqual(calls.length, 2);
+    assert.strictEqual(calls[1].body, 'New body');
+    assert.deepStrictEqual(delays, [3000]);
+  });
+
+  await t.test('updatePR does not retry a non-transient failure', async () => {
+    let calls = 0;
+    const mockOctokit = {
+      rest: {
+        pulls: {
+          update: async () => {
+            calls++;
+            throw Object.assign(new Error('Validation Failed'), { status: 422 });
+          },
+        },
+      },
+    };
+    await assert.rejects(
+      updatePR({
+        octokit: mockOctokit,
+        owner: 'o',
+        repo: 'r',
+        prNumber: 5,
+        title: 'T',
+        retry: { sleep: async () => {} },
+      }),
+      /Validation Failed/,
+    );
+    assert.strictEqual(calls, 1);
+  });
+});
+
+test('github-pr skill - update_pr --ready / --draft', async (t) => {
+  const draftPR = { number: 7, node_id: 'PR_draft', draft: true, title: 'T', state: 'open' };
+  const openPR = { number: 8, node_id: 'PR_open', draft: false, title: 'T', state: 'open' };
+
+  // A fake GraphQL client that records each mutation and answers with the requested draft state.
+  // A draft-status read gets `node` back. It has no REST methods, so any pulls.update call would throw.
+  function fakeGraphql({ failures = [], node = null } = {}) {
+    const calls = [];
+    const octokit = {
+      graphql: async (query, variables) => {
+        calls.push({ query, variables });
+        if (failures.length > 0) {
+          throw failures.shift();
+        }
+        if (query.includes('node(id: $id)')) {
+          return { node };
+        }
+        const field = query.includes('convertPullRequestToDraft')
+          ? 'convertPullRequestToDraft'
+          : 'markPullRequestReadyForReview';
+        const number = variables.id === 'PR_draft' ? 7 : 8;
+        return { [field]: { pullRequest: { number, isDraft: field === 'convertPullRequestToDraft' } } };
+      },
+    };
+    return { octokit, calls };
+  }
+
+  function cliDeps(pr, octokit, extra = {}) {
+    const logs = [];
+    const errors = [];
+    const deps = {
+      getRepoDetails: async () => ({ owner: 'o', repo: 'r' }),
+      getOctokit: async () => octokit,
+      findPR: async () => pr,
+      log: (m) => logs.push(m),
+      error: (m) => errors.push(m),
+      ...extra,
+    };
+    return { deps, logs, errors };
+  }
+
+  await t.test('setDraftState marks a draft PR ready for review with its node ID', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const res = await setDraftState({ octokit, pr: draftPR, draft: false });
+    assert.deepStrictEqual(res, { number: 7, isDraft: false, changed: true });
+    assert.strictEqual(calls.length, 1);
+    assert.match(calls[0].query, /markPullRequestReadyForReview\(input: \{ pullRequestId: \$id \}\)/);
+    assert.deepStrictEqual(calls[0].variables, { id: 'PR_draft' });
+  });
+
+  await t.test('setDraftState converts an open PR to a draft', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const res = await setDraftState({ octokit, pr: openPR, draft: true });
+    assert.deepStrictEqual(res, { number: 8, isDraft: true, changed: true });
+    assert.match(calls[0].query, /convertPullRequestToDraft\(input: \{ pullRequestId: \$id \}\)/);
+    assert.deepStrictEqual(calls[0].variables, { id: 'PR_open' });
+  });
+
+  await t.test('setDraftState skips the mutation when the PR is already in the requested state', async () => {
+    const { octokit, calls } = fakeGraphql();
+    assert.deepStrictEqual(await setDraftState({ octokit, pr: draftPR, draft: true }), {
+      number: 7,
+      isDraft: true,
+      changed: false,
+    });
+    // A PR object without a draft field counts as ready for review
+    assert.deepStrictEqual(await setDraftState({ octokit, pr: { number: 9 }, draft: false }), {
+      number: 9,
+      isDraft: false,
+      changed: false,
+    });
+    assert.strictEqual(calls.length, 0);
+  });
+
+  await t.test('setDraftState fails clearly when the PR has no node ID', async () => {
+    const { octokit, calls } = fakeGraphql();
+    await assert.rejects(
+      setDraftState({ octokit, pr: { number: 7, draft: true }, draft: false }),
+      /PR #7 has no node ID, so its draft status cannot be changed\./,
+    );
+    assert.strictEqual(calls.length, 0);
+  });
+
+  await t.test('setDraftState retries a transient GraphQL failure inside withRetry', async () => {
+    const { octokit, calls } = fakeGraphql({ failures: [Object.assign(new Error('timeout'), { status: 504 })] });
+    const delays = [];
+    const res = await setDraftState({
+      octokit,
+      pr: draftPR,
+      draft: false,
+      retry: { sleep: async (ms) => delays.push(ms), jitter: false },
+    });
+    assert.strictEqual(res.changed, true);
+    assert.strictEqual(calls.length, 2);
+    assert.deepStrictEqual(delays, [3000]);
+  });
+
+  // Regression: a 502 can arrive after GitHub applied the change, and the retry against the new
+  // state may be rejected. The fresh read shows the requested state, so this is a success.
+  await t.test('setDraftState reports success when a failed mutation was applied before a lost response', async () => {
+    const { octokit, calls } = fakeGraphql({
+      failures: [
+        Object.assign(new Error('Bad Gateway'), { status: 502 }),
+        new Error('Pull request is not in the expected draft state'),
+      ],
+      node: { isDraft: false },
+    });
+    const res = await setDraftState({
+      octokit,
+      pr: draftPR,
+      draft: false,
+      retry: { sleep: async () => {}, jitter: false },
+    });
+    assert.deepStrictEqual(res, { number: 7, isDraft: false, changed: true });
+    assert.strictEqual(calls.length, 3);
+    assert.match(calls[2].query, /node\(id: \$id\) \{ \.\.\. on PullRequest \{ isDraft \} \}/);
+    assert.deepStrictEqual(calls[2].variables, { id: 'PR_draft' });
+  });
+
+  await t.test('setDraftState keeps the mutation error when the fresh read shows the old state', async () => {
+    const boom = Object.assign(new Error('Resource not accessible'), { status: 403 });
+    const unchanged = fakeGraphql({ failures: [boom], node: { isDraft: false } });
+    await assert.rejects(setDraftState({ octokit: unchanged.octokit, pr: openPR, draft: true }), boom);
+    assert.strictEqual(unchanged.calls.length, 2);
+
+    // An unknown node ID reads back as null, which does not confirm the change either
+    const missing = fakeGraphql({ failures: [boom], node: null });
+    await assert.rejects(setDraftState({ octokit: missing.octokit, pr: openPR, draft: true }), boom);
+  });
+
+  await t.test('setDraftState keeps the mutation error when the fresh read fails', async () => {
+    const errorLog = t.mock.method(console, 'error', () => {});
+    try {
+      const boom = Object.assign(new Error('Resource not accessible'), { status: 403 });
+      const { octokit, calls } = fakeGraphql({
+        failures: [boom, Object.assign(new Error('Not Found'), { status: 404 })],
+      });
+      await assert.rejects(setDraftState({ octokit, pr: draftPR, draft: false }), boom);
+      assert.strictEqual(calls.length, 2);
+      assert.deepStrictEqual(
+        errorLog.mock.calls.map((c) => c.arguments[0]),
+        ['⚠️ Could not re-read the draft status: Not Found'],
+      );
+    } finally {
+      errorLog.mock.restore();
+    }
+  });
+
+  await t.test('runCli --ready marks a draft PR ready without calling pulls.update', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const { deps, logs, errors } = cliDeps(draftPR, octokit);
+    const res = await runUpdateCli(['7', '--ready'], deps);
+    assert.strictEqual(res.exitCode, 0);
+    assert.strictEqual(res.updated, undefined);
+    assert.deepStrictEqual(res.draftState, { number: 7, isDraft: false, changed: true });
+    assert.strictEqual(calls.length, 1);
+    assert.deepStrictEqual(logs, ['✅ PR #7 marked ready for review']);
+    assert.deepStrictEqual(errors, []);
+  });
+
+  await t.test('runCli --draft converts an open PR to a draft', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const { deps, logs } = cliDeps(openPR, octokit);
+    const res = await runUpdateCli(['--draft'], deps);
+    assert.strictEqual(res.exitCode, 0);
+    assert.strictEqual(calls.length, 1);
+    assert.deepStrictEqual(logs, ['✅ PR #8 converted to draft']);
+  });
+
+  await t.test('runCli --ready on a PR that is already ready skips the mutation', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const { deps, logs } = cliDeps(openPR, octokit);
+    const res = await runUpdateCli(['8', '--ready'], deps);
+    assert.strictEqual(res.exitCode, 0);
+    assert.strictEqual(res.draftState.changed, false);
+    assert.strictEqual(calls.length, 0);
+    assert.deepStrictEqual(logs, ['ℹ️ PR #8 is already ready for review; nothing to change.']);
+  });
+
+  await t.test('runCli --draft on a PR that is already a draft skips the mutation', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const { deps, logs } = cliDeps(draftPR, octokit);
+    const res = await runUpdateCli(['7', '--draft'], deps);
+    assert.strictEqual(res.exitCode, 0);
+    assert.strictEqual(calls.length, 0);
+    assert.deepStrictEqual(logs, ['ℹ️ PR #7 is already a draft; nothing to change.']);
+  });
+
+  await t.test('runCli reports a failed mutation and exits 1', async () => {
+    const boom = () => Object.assign(new Error('Resource not accessible'), { status: 403 });
+    const ready = cliDeps(draftPR, fakeGraphql({ failures: [boom()] }).octokit);
+    const readyRes = await runUpdateCli(['7', '--ready'], ready.deps);
+    assert.strictEqual(readyRes.exitCode, 1);
+    assert.match(readyRes.error.message, /Resource not accessible/);
+    assert.deepStrictEqual(ready.errors, ['❌ Error marking PR ready for review: Resource not accessible']);
+    assert.deepStrictEqual(ready.logs, []);
+
+    const draft = cliDeps(openPR, fakeGraphql({ failures: [boom()] }).octokit);
+    const draftRes = await runUpdateCli(['8', '--draft'], draft.deps);
+    assert.strictEqual(draftRes.exitCode, 1);
+    assert.deepStrictEqual(draft.errors, ['❌ Error converting PR to draft: Resource not accessible']);
+  });
+
+  await t.test('runCli applies --title before --ready and passes retry options to both calls', async () => {
+    const order = [];
+    const retry = { sleep: async () => {}, jitter: false };
+    const { octokit, calls } = fakeGraphql({ failures: [Object.assign(new Error('Bad Gateway'), { status: 502 })] });
+    const graphql = octokit.graphql;
+    octokit.graphql = async (...a) => {
+      order.push('graphql');
+      return graphql(...a);
+    };
+    let updateParams;
+    const { deps, logs } = cliDeps(draftPR, octokit, {
+      retry,
+      updatePR: async (params) => {
+        order.push('update');
+        updateParams = params;
+        return { number: 7, title: params.title, state: 'open' };
+      },
+    });
+    const res = await runUpdateCli(['7', '--title', 'New title', '--ready'], deps);
+    assert.strictEqual(res.exitCode, 0);
+    assert.deepStrictEqual(order, ['update', 'graphql', 'graphql']);
+    assert.strictEqual(calls.length, 2, 'the transient failure was retried');
+    assert.strictEqual(updateParams.retry, retry);
+    assert.strictEqual(updateParams.prNumber, 7);
+    assert.strictEqual(res.updated.title, 'New title');
+    assert.deepStrictEqual(logs, [
+      '✅ Successfully updated PR #7: "New title" (State: open)',
+      '✅ PR #7 marked ready for review',
+    ]);
+  });
+
+  await t.test('runCli stops before the mutation when the REST update fails', async () => {
+    const { octokit, calls } = fakeGraphql();
+    const { deps, errors } = cliDeps(draftPR, octokit, {
+      updatePR: async () => {
+        throw new Error('Validation Failed');
+      },
+    });
+    const res = await runUpdateCli(['7', '-s', 'open', '--ready'], deps);
+    assert.strictEqual(res.exitCode, 1);
+    assert.deepStrictEqual(errors, ['❌ Error updating PR: Validation Failed']);
+    assert.strictEqual(calls.length, 0);
+  });
+
+  await t.test('runCli reports a PR lookup failure', async () => {
+    const { deps, errors } = cliDeps(
+      null,
+      {},
+      {
+        findPR: async () => {
+          throw new Error('No pull request found');
+        },
+      },
+    );
+    const res = await runUpdateCli(['--ready'], deps);
+    assert.strictEqual(res.exitCode, 1);
+    assert.deepStrictEqual(errors, ['❌ Error: No pull request found']);
+  });
+
+  await t.test('runCli prints usage, including the draft flags, when nothing is to be updated', async () => {
+    const { deps, errors } = cliDeps(
+      null,
+      {},
+      {
+        getRepoDetails: async () => {
+          throw new Error('should not resolve repo');
+        },
+      },
+    );
+    const res = await runUpdateCli([], deps);
+    assert.strictEqual(res.exitCode, 1);
+    assert.strictEqual(res.error.message, 'Missing update parameters');
+    assert.ok(errors.some((l) => l.includes('[--state open|closed] [--ready|--draft]')));
+  });
+
+  await t.test('runCli --help prints help and exits 0', async (st) => {
+    const out = [];
+    st.mock.method(console, 'log', (m) => out.push(m));
+    const res = await runUpdateCli(['--help']);
+    assert.strictEqual(res.exitCode, 0);
+    assert.match(out.join('\n'), /--ready {2,}Mark a draft pull request ready for review/);
+    // Marking ready starts the Copilot review here, so the help points to the follow-up step
+    assert.match(out.join('\n'), /starts the Copilot review; check its threads afterwards with remediate_pr\.js/);
+  });
+
+  await t.test('the script entry point sets the exit code from runCli', async () => {
+    const { execFile } = await import('node:child_process');
+    const script = new URL('../scripts/update_pr.js', import.meta.url).pathname;
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'update-pr-main-'));
+    const env = { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(tmpDir) };
+    delete env.GH_REPO;
+    delete env.GITHUB_REPOSITORY;
+    const run = (args, nodeArgs = []) =>
+      new Promise((resolve) => {
+        execFile(process.execPath, [...nodeArgs, script, ...args], { cwd: tmpDir, env }, (err, stdout, stderr) =>
+          resolve({ code: err ? err.code : 0, stdout, stderr }),
+        );
+      });
+    try {
+      const help = await run(['--help']);
+      assert.strictEqual(help.code, 0);
+      assert.match(help.stdout, /--draft {2,}Convert an open pull request to a draft/);
+
+      const bad = await run(['--ready', '--draft']);
+      assert.strictEqual(bad.code, 1);
+      assert.match(bad.stderr, /'--ready' and '--draft' cannot be used together/);
+
+      // Outside a git repository and without GH_REPO the repository lookup throws; main().catch reports it
+      const noRepo = await run(['--ready']);
+      assert.strictEqual(noRepo.code, 1);
+      assert.match(noRepo.stderr, /❌ Unable to determine GitHub repository/);
+
+      // A thrown value that is not an Error is printed as is. The preload keeps argv[1] (the
+      // entry-point check reads it) but makes main()'s argv.slice(2) throw a string.
+      const preload =
+        "data:text/javascript,process.argv=Object.assign([...process.argv],{slice(){throw 'plain failure'}})";
+      const nonError = await run(['--ready'], ['--import', preload]);
+      assert.strictEqual(nonError.code, 1);
+      assert.match(nonError.stderr, /❌ plain failure/);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -2826,6 +3213,9 @@ test('github-pr skill - parseUpdateArgs unit tests', async (t) => {
       printUpdateHelp();
       assert.ok(captured.includes('-F, --body-file <path>'));
       assert.ok(captured.includes('--body-file path'));
+      assert.ok(captured.includes('--ready  '));
+      assert.ok(captured.includes('--draft  '));
+      assert.ok(captured.includes('[--ready|--draft]'));
     } finally {
       console.log = origLog;
     }
@@ -3812,9 +4202,57 @@ test('github-pr skill - audit fixes (strict parsing, URL repo checks, GraphQL fa
 
   await t.test('parseUpdateArgs rejects mistyped flags instead of writing them into the PR', () => {
     assert.deepStrictEqual(parseUpdateArgs(['42', '--titel', 'X']), { error: 'Unknown option: --titel' });
-    assert.deepStrictEqual(parseUpdateArgs(['42', '--draft']), { error: 'Unknown option: --draft' });
-    assert.deepStrictEqual(parseUpdateArgs(['--title', 'T', '--draft']), { error: 'Unknown option: --draft' });
+    assert.deepStrictEqual(parseUpdateArgs(['42', '--drafts']), { error: 'Unknown option: --drafts' });
+    assert.deepStrictEqual(parseUpdateArgs(['--title', 'T', '--wip']), { error: 'Unknown option: --wip' });
     assert.deepStrictEqual(parseUpdateArgs(['--titel=X']), { error: 'Unknown option: --titel' });
+  });
+
+  await t.test('parseUpdateArgs accepts --ready and --draft as flags without a value', () => {
+    assert.deepStrictEqual(parseUpdateArgs(['42', '--ready']), {
+      prTarget: '42',
+      title: undefined,
+      body: undefined,
+      ready: true,
+    });
+    assert.deepStrictEqual(parseUpdateArgs(['--draft']), {
+      prTarget: 'current',
+      title: undefined,
+      body: undefined,
+      draft: true,
+    });
+    // A flag followed by a positional does not consume it as a value
+    assert.deepStrictEqual(parseUpdateArgs(['--draft', '42']), {
+      prTarget: '42',
+      title: undefined,
+      body: undefined,
+      draft: true,
+    });
+  });
+
+  await t.test('parseUpdateArgs combines --ready / --draft with other options', () => {
+    assert.deepStrictEqual(parseUpdateArgs(['42', '--title', 'New title', '--ready']), {
+      prTarget: '42',
+      title: 'New title',
+      body: undefined,
+      ready: true,
+    });
+    assert.deepStrictEqual(parseUpdateArgs(['--draft', '-F', 'body.md', '--state', 'open']), {
+      prTarget: 'current',
+      title: undefined,
+      body: undefined,
+      bodyFile: 'body.md',
+      state: 'open',
+      draft: true,
+    });
+  });
+
+  await t.test('parseUpdateArgs rejects --ready with --draft, values on flags, and flags as option values', () => {
+    const conflict = { error: "Options '--ready' and '--draft' cannot be used together." };
+    assert.deepStrictEqual(parseUpdateArgs(['42', '--ready', '--draft']), conflict);
+    assert.deepStrictEqual(parseUpdateArgs(['--draft', '-t', 'T', '--ready']), conflict);
+    assert.deepStrictEqual(parseUpdateArgs(['--ready=true']), { error: "Option '--ready' does not take a value." });
+    assert.deepStrictEqual(parseUpdateArgs(['42', '--draft=']), { error: "Option '--draft' does not take a value." });
+    assert.deepStrictEqual(parseUpdateArgs(['--title', '--ready']), { error: "Option '--title' requires a value." });
   });
 
   await t.test('parseUpdateArgs rejects option-like flag values, bad state, and extra positionals', () => {
@@ -3836,6 +4274,9 @@ test('github-pr skill - audit fixes (strict parsing, URL repo checks, GraphQL fa
     assert.match(parseUpdateArgs(['#0', '-t', 'T']).error, /Invalid PR target '#0'/);
     assert.match(parseUpdateArgs(['https://example.com/x', '-t', 'T']).error, /Invalid PR target/);
     assert.match(parseUpdateArgs(['007', 'Title', 'Body']).error, /Invalid PR target '007'/);
+    assert.match(parseUpdateArgs(['#0', 'Title']).error, /Invalid PR target '#0'/);
+    // An empty first positional is a title, not a PR target
+    assert.deepStrictEqual(parseUpdateArgs(['', 'Body']), { prTarget: 'current', title: '', body: 'Body' });
     assert.deepStrictEqual(parseUpdateArgs(['my-branch', '-t', 'T']), {
       prTarget: 'my-branch',
       title: 'T',

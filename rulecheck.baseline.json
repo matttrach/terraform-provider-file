@@ -16,19 +16,7 @@
     {
       "rule": "catch-binding",
       "file": ".gemini/tools/sync/gemini-dir-update.js",
-      "symbol": "copyGeminiDir",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "ensureRootWrapper",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/sync/gemini-dir-update.js",
-      "symbol": "isMainModule",
       "detail": "catch#1"
     },
     {
@@ -114,36 +102,6 @@
       "file": ".gemini/tools/orchestrator/lib/package-skill.js",
       "symbol": "packageSkill",
       "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
-      "symbol": "captureGitState",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
-      "symbol": "captureGitState",
-      "detail": "catch#2"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
-      "symbol": "captureGitState",
-      "detail": "catch#3"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
-      "symbol": "captureGitState",
-      "detail": "catch#4"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/tools/orchestrator/lib/ralph-loop.js",
-      "symbol": "captureGitState",
-      "detail": "catch#5"
     },
     {
       "rule": "catch-binding",
@@ -399,12 +357,6 @@
     },
     {
       "rule": "catch-binding",
-      "file": ".gemini/skills/git/scripts/get_staged_files.js",
-      "symbol": "getStagedFiles",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
       "file": ".gemini/skills/git/scripts/is-main-module.js",
       "symbol": "isMainModule",
       "detail": "catch#1"
@@ -450,18 +402,6 @@
       "file": ".gemini/skills/git/scripts/unstage-files.js",
       "symbol": "unstageFiles",
       "detail": "catch#2"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/skills/git/scripts/unstage-files.js",
-      "symbol": "unstageFiles",
-      "detail": "catch#3"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/skills/git/scripts/unstage-files.js",
-      "symbol": "unstageFiles",
-      "detail": "catch#4"
     },
     {
       "rule": "catch-binding",
@@ -532,12 +472,6 @@
     {
       "rule": "catch-binding",
       "file": ".gemini/skills/github-issues/scripts/auth.js",
-      "symbol": "getGhCliToken",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/skills/github-issues/scripts/auth.js",
       "symbol": "getRepoFromDirectory",
       "detail": "catch#1"
     },
@@ -568,25 +502,7 @@
     {
       "rule": "catch-binding",
       "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getCurrentPRNumber",
-      "detail": "catch#2"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getCurrentPRNumber",
-      "detail": "catch#3"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
       "symbol": "getGhCliToken",
-      "detail": "catch#1"
-    },
-    {
-      "rule": "catch-binding",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getHeadOwner",
       "detail": "catch#1"
     },
     {
@@ -2667,30 +2583,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "runCli",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "updatePR",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".github/workflows/scripts/create-push-tag.js",
       "symbol": "default",
       "detail": ""
@@ -3402,12 +3294,6 @@
       "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
       "symbol": "respondComment",
       "detail": "octokit.rest.issues.createComment#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "updatePR",
-      "detail": "octokit.rest.pulls.update#1"
     }
   ]
 }
