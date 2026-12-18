@@ -317,11 +317,22 @@ describe('remote-call-timeout', () => {
   });
 
   test('reports a timeout value that turns the timeout off', () => {
-    for (const value of ['0', 'null', 'undefined', 'Infinity']) {
+    const disabled = ['0', '-0', '+0', '0x0', 'null', 'undefined', 'void 0', 'Infinity', '-Infinity', '1e309', 'NaN'];
+    for (const value of disabled) {
       assert.equal(status(`f('git', ['push'], { timeout: ${value} })`), 'disabled', value);
+    }
+    for (const value of ['1000', '+1000', '-(-1000)', '-ms', "'1000'", 'ms || 0']) {
+      assert.equal(status(`f('git', ['push'], { timeout: ${value} })`), 'ok', value);
     }
     assert.equal(status("f('git', ['push'], { timeout: 1000, timeout: 0 })"), 'disabled');
     assert.equal(status("f('git', ['push'], { timeout: 0, ...base, timeout: 1000 })"), 'ok');
+  });
+
+  test('reports a spread after the timeout, which may override it', () => {
+    assert.equal(status("f('git', ['push'], { timeout: 1000, ...base })"), 'overridden');
+    assert.equal(status("f('git', ['push'], { timeout: 0, ...base })"), 'overridden');
+    assert.equal(status("f('git', ['push'], { ...a, timeout: 1000, ...b, timeout: 2000 })"), 'ok');
+    assert.equal(status("f('git', ['push'], { ...a, ...b })"), 'missing');
   });
 
   test('skips configured timeout wrappers and reports the rest', async () => {
@@ -333,6 +344,7 @@ describe('remote-call-timeout', () => {
           "export const b = (sys, args) => sys.execFile('gh', args);",
           "export const c = () => execFileSync('git', ['fetch'], { timeout: 0 });",
           "export const d = () => execFileSync('git', ['fetch'], { timeout: 1 });",
+          "export const e = (base) => execFileSync('git', ['fetch'], { timeout: 1, ...base });",
           '',
         ].join('\n'),
       },
@@ -343,8 +355,14 @@ describe('remote-call-timeout', () => {
       [
         '2:b:child process `execFile: gh` has no `timeout`; pass one in an options object literal at the call',
         '3:c:child process `execFileSync: git fetch` turns its timeout off; pass a finite `timeout` in milliseconds',
+        '5:e:child process `execFileSync: git fetch` has a spread after its `timeout` that may override it; put `timeout` after the spread',
       ],
     );
+  });
+
+  test('does not see the subcommand of a git call whose arguments are not an array literal', () => {
+    assert.equal(network("execFileAsync('git', args)"), null);
+    assert.equal(network("execFileAsync('git', ['fetch', ...rest])").label, 'execFileAsync: git fetch');
   });
 });
 

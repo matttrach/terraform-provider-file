@@ -60,26 +60,52 @@ export function networkProcessCall(call, options) {
 }
 
 /**
- * Reports whether a `timeout` value turns the timeout off: Node treats 0 as "no timeout", and
- * `null`, `undefined` and `Infinity` never fire.
+ * Evaluates a number known from the source alone: a number literal (`1e309` is `Infinity`),
+ * `Infinity` or `NaN`, optionally under unary `+` or `-`. Anything else is `null`.
+ * @param {import('acorn').Node} node
+ * @returns {number|null}
+ */
+function staticNumber(node) {
+  if (node.type === 'Literal' && typeof node.value === 'number') {
+    return node.value;
+  }
+  if (node.type === 'Identifier' && (node.name === 'Infinity' || node.name === 'NaN')) {
+    return Number(node.name);
+  }
+  if (node.type === 'UnaryExpression' && (node.operator === '-' || node.operator === '+')) {
+    const inner = staticNumber(node.argument);
+    return inner !== null && node.operator === '-' ? -inner : inner;
+  }
+  return null;
+}
+
+/**
+ * Reports whether a `timeout` value gives no finite timeout: Node treats 0 (and `-0`) as "no
+ * timeout", `null`, `undefined` and `void 0` set none, and a non-finite number never fires.
  * @param {import('acorn').Node} value
  * @returns {boolean}
  */
 function disablesTimeout(value) {
-  if (value.type === 'Literal') {
-    return value.value === 0 || value.value === null;
+  if (
+    (value.type === 'Literal' && value.value === null) ||
+    (value.type === 'Identifier' && value.name === 'undefined') ||
+    (value.type === 'UnaryExpression' && value.operator === 'void')
+  ) {
+    return true;
   }
-  return value.type === 'Identifier' && (value.name === 'undefined' || value.name === 'Infinity');
+  const number = staticNumber(value);
+  return number !== null && (number === 0 || !Number.isFinite(number));
 }
 
 /**
  * Decides whether the arguments of a child-process call pass a finite timeout. Only an object
  * literal argument is read: a `timeout` key in it passes, whatever its value (a constant, a
  * variable or an expression) unless the value turns the timeout off. Options passed as a variable,
- * a call result or a spread argument cannot be read, so they do not pass; spreads inside the
- * object literal are allowed next to a visible `timeout` key.
+ * a call result or a spread argument cannot be read, so they do not pass. A spread inside the
+ * object literal is allowed before the `timeout` key; after it, the spread may override the
+ * timeout, so the call does not pass until a later `timeout` key.
  * @param {import('acorn').Node[]} args
- * @returns {'ok'|'missing'|'disabled'}
+ * @returns {'ok'|'missing'|'disabled'|'overridden'}
  */
 export function timeoutStatus(args) {
   let status = 'missing';
@@ -88,13 +114,24 @@ export function timeoutStatus(args) {
       continue;
     }
     for (const prop of arg.properties) {
-      if (prop.type === 'Property' && keyName(prop.key, prop.computed) === 'timeout') {
+      if (prop.type === 'SpreadElement') {
+        status = status === 'missing' ? status : 'overridden';
+      } else if (keyName(prop.key, prop.computed) === 'timeout') {
         status = disablesTimeout(prop.value) ? 'disabled' : 'ok';
       }
     }
   }
   return status;
 }
+
+/** The finding message for each status other than `ok`. */
+const MESSAGES = {
+  missing: (label) =>
+    `child process \`${label}\` has no \`timeout\`; pass one in an options object literal at the call`,
+  disabled: (label) => `child process \`${label}\` turns its timeout off; pass a finite \`timeout\` in milliseconds`,
+  overridden: (label) =>
+    `child process \`${label}\` has a spread after its \`timeout\` that may override it; put \`timeout\` after the spread`,
+};
 
 /**
  * @param {import('../lib/runner.js').RuleContext} ctx
@@ -127,10 +164,7 @@ function checkJsFile(ctx, file, options) {
         col: node.loc.start.column + 1,
         symbol: unit.symbol,
         detail: ordinal(unit.symbol, call.label),
-        message:
-          status === 'disabled'
-            ? `child process \`${call.label}\` turns its timeout off; pass a finite \`timeout\` in milliseconds`
-            : `child process \`${call.label}\` has no \`timeout\`; pass one in an options object literal at the call`,
+        message: MESSAGES[status](call.label),
       }),
     );
   }

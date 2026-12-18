@@ -115,13 +115,17 @@ produces a byte-identical report.
   `gh` exemptions (`auth token`, `help`, `version` only read local state). A call passes when one of its options
   arguments is an object literal with a `timeout` key, whatever its value (a number, a constant, a variable). Options
   the rule cannot see (a variable, a call result, a spread argument such as `exec('gh', args, ...rest)`) are reported,
-  so pass them as a literal: `{ ...base, timeout: GH_TIMEOUT_MS }` is fine, because the spread sits next to a visible
-  `timeout` key. When a key repeats, the last one counts. A `timeout` of `0`, `null`, `undefined` or `Infinity` never
-  fires, so it is reported too. List a wrapper that applies its own default timeout in
-  `rules.remote-call-timeout.js.timeoutWrappers` by its dotted callee name (for example `sys.execFileAsync`), and its
-  calls are not checked. Limits: simple-git calls are not checked, because simple-git sets its timeout per instance
-  (`simpleGit({ timeout: { block } })`), not at the call. Two-word git subcommands such as `remote update` and
-  `submodule update` are not detected, as in `remote-call-retry`. Octokit and `fetch` are out of scope: Octokit has
+  so pass them as a literal: `{ ...base, timeout: GH_TIMEOUT_MS }` is fine, because the spread comes before the visible
+  `timeout` key. A spread after the `timeout` key may override it, so `{ timeout: GH_TIMEOUT_MS, ...base }` is
+  reported. When a key repeats, the last one counts. A `timeout` that sets no finite timeout is reported too: `0`
+  (also `-0`), `null`, `undefined`, `void 0`, and non-finite numbers such as `Infinity` or `1e309`. List a wrapper that
+  applies its own default timeout in `rules.remote-call-timeout.js.timeoutWrappers` by its dotted callee name (for
+  example `sys.execFileAsync`), and its calls are not checked. Limits: simple-git calls are not checked, because
+  simple-git sets its timeout per instance (`simpleGit({ timeout: { block } })`), not at the call. A git call whose
+  argument list is not an array literal (`execFileAsync('git', args)`) is not checked either, because the subcommand
+  cannot be seen and reporting every such call would also report local commands. Two-word git subcommands such as
+  `remote update` and `submodule update` are not detected. Both limits match `remote-call-retry`. Octokit and `fetch`
+  are out of scope: Octokit has
   its own request timeout handling (its `request.signal` option takes an `AbortSignal`, such as
   `AbortSignal.timeout(ms)`), and `fetch` takes a `signal` the same way.
 - **`no-untested-code` coverage sources.**

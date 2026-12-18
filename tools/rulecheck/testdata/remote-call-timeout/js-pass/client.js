@@ -43,6 +43,12 @@ export function throughWrapper(sys, ghArgs) {
   return sys.execFileAsync('gh', ghArgs);
 }
 
+// Known limit: a git argument list that is not an array literal hides the subcommand, so the call
+// is not checked (reporting it would also report every local git command run this way).
+export function gitArgumentsVariable(args) {
+  return execFileSync('git', args);
+}
+
 // Octokit and fetch are out of scope: they have their own request timeout handling.
 export async function apiCalls(octokit, url) {
   await fetch(url);

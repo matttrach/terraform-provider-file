@@ -24,11 +24,17 @@ export function disabledTimeouts() {
   execFileSync('git', ['pull'], { timeout: 0 }); // want: remote-call-timeout
   execFileSync('git', ['pull'], { timeout: null }); // want: remote-call-timeout
   execFileSync('git', ['pull'], { timeout: undefined }); // want: remote-call-timeout
+  execFileSync('git', ['pull'], { timeout: -0 }); // want: remote-call-timeout
+  execFileSync('git', ['pull'], { timeout: 1e309 }); // want: remote-call-timeout
   return execFileSync('git', ['pull'], { timeout: Infinity }); // want: remote-call-timeout
 }
 
 export function laterKeyTurnsTimeoutOff() {
   return execFileSync('gh', ['api', 'user'], { timeout: 60_000, timeout: 0 }); // want: remote-call-timeout
+}
+
+export function spreadAfterTimeout(base) {
+  return execFileSync('git', ['fetch'], { timeout: 60_000, ...base }); // want: remote-call-timeout
 }
 
 export function shellCommands(done) {
