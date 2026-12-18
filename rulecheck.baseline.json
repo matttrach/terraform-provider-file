@@ -2655,30 +2655,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "runCli",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "updatePR",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".github/workflows/scripts/create-push-tag.js",
       "symbol": "default",
       "detail": ""
@@ -3390,12 +3366,6 @@
       "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
       "symbol": "respondComment",
       "detail": "octokit.rest.issues.createComment#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/github-pr/scripts/update_pr.js",
-      "symbol": "updatePR",
-      "detail": "octokit.rest.pulls.update#1"
     }
   ]
 }
