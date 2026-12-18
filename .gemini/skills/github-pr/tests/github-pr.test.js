@@ -67,6 +67,9 @@ function mockMethod(t, obj, name, ...rest) {
   return t.mock.method(obj, name, ...rest);
 }
 
+// Retry options that skip the backoff waits so retried calls stay fast
+const NO_WAIT = { sleep: async () => {} };
+
 test('github-pr skill - getRepoDetails unit tests', async (t) => {
   await t.test('resolves owner and repo from GH_REPO env variable', async () => {
     const originalGhRepo = process.env.GH_REPO;
@@ -409,13 +412,154 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
     const named = [{ number: 78, head: { ref: 'pr-branch' } }];
     assert.strictEqual(await getCurrentPRNumber(withGet(notFound, named), { owner: 'org', repo: 'repo' }), 78);
     // Any other failure is still reported, not hidden behind the name lookup
+    let serverCalls = 0;
     const serverError = async () => {
+      serverCalls++;
       throw Object.assign(new Error('Server Error'), { status: 502 });
     };
     await assert.rejects(
-      getCurrentPRNumber(withGet(serverError, named), { owner: 'org', repo: 'repo' }),
+      getCurrentPRNumber(withGet(serverError, named), { owner: 'org', repo: 'repo' }, { retry: NO_WAIT }),
       /Server Error/,
     );
+    // A 502 is transient, so it is retried before it is reported
+    assert.strictEqual(serverCalls, 4);
+  });
+
+  await t.test('getCurrentPRNumber retries transient PR lookup and gh fallback failures', async () => {
+    const config = { 'branch.pr-branch.remote': 'upstream', 'branch.pr-branch.merge': 'refs/pull/77/head' };
+    const urls = { origin: 'git@github.com:org/repo.git', upstream: 'https://github.com/org/repo.git' };
+    const ghCalls = [];
+    let ghFailures = 0;
+    let ghResult = null;
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'pr-branch\n' };
+      }
+      if (cmd === 'gh') {
+        ghCalls.push(args);
+        if (ghFailures > 0) {
+          ghFailures--;
+          throw Object.assign(new Error('Command failed: gh pr view'), { stderr: 'HTTP 502: Bad Gateway' });
+        }
+        if (ghResult instanceof Error) {
+          throw ghResult;
+        }
+        return { stdout: JSON.stringify(ghResult) };
+      }
+      return mockRemotes(config, urls)(cmd, args);
+    });
+    const repoDetails = { owner: 'org', repo: 'repo' };
+
+    // The tracked PR lookup retries a transient failure
+    let getCalls = 0;
+    const flaky = {
+      paginate: async () => [],
+      rest: {
+        pulls: {
+          list: async () => ({ data: [] }),
+          get: async (params) => {
+            getCalls++;
+            if (getCalls === 1) {
+              throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+            }
+            return { data: { number: params.pull_number, state: 'open' } };
+          },
+        },
+      },
+    };
+    assert.strictEqual(await getCurrentPRNumber(flaky, repoDetails, { retry: NO_WAIT }), 77);
+    assert.strictEqual(getCalls, 2);
+    assert.strictEqual(ghCalls.length, 0);
+
+    // With no API match, the gh fallback retries a transient failure
+    const empty = {
+      paginate: async () => [],
+      rest: {
+        pulls: {
+          list: async () => ({ data: [] }),
+          get: async () => ({ data: { number: 77, state: 'closed' } }),
+        },
+      },
+    };
+    ghFailures = 1;
+    ghResult = { number: 5, state: 'OPEN', headRepositoryOwner: { login: 'org' } };
+    assert.strictEqual(await getCurrentPRNumber(empty, repoDetails, { retry: NO_WAIT }), 5);
+    assert.strictEqual(ghCalls.length, 2);
+
+    // A gh failure that is not transient is tried once
+    ghCalls.length = 0;
+    ghResult = Object.assign(new Error('Command failed: gh pr view'), {
+      stderr: 'no pull requests found for branch "pr-branch"',
+    });
+    assert.strictEqual(await getCurrentPRNumber(empty, repoDetails, { retry: NO_WAIT }), null);
+    assert.strictEqual(ghCalls.length, 1);
+  });
+
+  await t.test('getCurrentPRNumber reads other head owner fields and works without a client', async () => {
+    let ghStdout = '';
+    let remotes = { origin: 'git@github.com:me/repo.git' };
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feat\n' };
+      }
+      if (cmd === 'git' && args.includes('--show-toplevel')) {
+        return { stdout: '/tmp/not-a-checkout\n' };
+      }
+      if (cmd === 'gh') {
+        return { stdout: args[0] === 'auth' ? '' : ghStdout };
+      }
+      return mockRemotes({}, remotes)(cmd, args);
+    });
+    const repoDetails = { owner: 'org', repo: 'repo', headOwner: 'me' };
+    const listing = (pull) => ({ rest: { pulls: { list: async () => ({ data: [pull] }) } } });
+
+    // The head owner comes from the head user, then from an owner:branch label
+    assert.strictEqual(
+      await getCurrentPRNumber(listing({ number: 1, head: { ref: 'feat', user: { login: 'me' } } }), repoDetails),
+      1,
+    );
+    assert.strictEqual(
+      await getCurrentPRNumber(listing({ number: 2, head: { ref: 'feat', label: 'ME:feat' } }), repoDetails),
+      2,
+    );
+    // A head without a known owner still matches; one with another owner does not
+    assert.strictEqual(
+      await getCurrentPRNumber(listing({ number: 3, head: { ref: 'feat', label: 'feat' } }), repoDetails),
+      3,
+    );
+    assert.strictEqual(await getCurrentPRNumber(listing({ number: 4, head: { ref: 'feat' } }), repoDetails), 4);
+    assert.strictEqual(
+      await getCurrentPRNumber(listing({ number: 5, head: { ref: 'feat', user: { login: 'other' } } }), repoDetails),
+      null,
+    );
+
+    // A page without data ends the listing
+    const noData = { rest: { pulls: { list: async () => ({}) } } };
+    assert.strictEqual(await getCurrentPRNumber(noData, repoDetails), null);
+
+    // Without a client or a token, the gh fallback still finds the PR
+    const names = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_REPO', 'GITHUB_REPOSITORY'];
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    try {
+      for (const name of names) {
+        delete process.env[name];
+      }
+      ghStdout = JSON.stringify({ number: 9, state: 'OPEN', headRepositoryOwner: { login: 'me' } });
+      assert.strictEqual(await getCurrentPRNumber(null, { owner: 'org', repo: 'repo' }), 9);
+
+      // A client is created from the token; an unknown repository leaves the lookup to gh
+      process.env.GITHUB_TOKEN = 'test-token';
+      remotes = {};
+      assert.strictEqual(await getCurrentPRNumber(null, null), 9);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
   });
 
   await t.test('getCurrentPRNumber filters by the owner of the branch push remote', async () => {
@@ -3969,6 +4113,49 @@ test('github-pr skill - find_pr / view_pr display', async (t) => {
 
     const plain = { rest: { pulls: { listFiles: async () => ({ data: raw }) } } };
     assert.deepStrictEqual(await listPRFiles({ octokit: plain, owner: 'o', repo: 'r', pullNumber: 42 }), expected);
+  });
+
+  await t.test('listPRFiles retries transient failures but not a 404', async () => {
+    const raw = [{ filename: 'a.js', status: 'added', additions: 1, deletions: 0 }];
+    const flaky = (status, failures) => {
+      let calls = 0;
+      const fail = () => {
+        calls++;
+        if (calls <= failures) {
+          throw Object.assign(new Error(`HTTP ${status}`), { status });
+        }
+      };
+      return {
+        calls: () => calls,
+        paginating: {
+          rest: { pulls: { listFiles: () => {} } },
+          paginate: async () => {
+            fail();
+            return raw;
+          },
+        },
+        plain: {
+          rest: {
+            pulls: {
+              listFiles: async () => {
+                fail();
+                return { data: raw };
+              },
+            },
+          },
+        },
+      };
+    };
+    const args = { owner: 'o', repo: 'r', pullNumber: 42, retry: NO_WAIT };
+    for (const kind of ['paginating', 'plain']) {
+      const transient = flaky(502, 1);
+      assert.deepStrictEqual(await listPRFiles({ octokit: transient[kind], ...args }), raw, kind);
+      assert.strictEqual(transient.calls(), 2, kind);
+
+      const missing = flaky(404, 1);
+      await assert.rejects(listPRFiles({ octokit: missing[kind], ...args }), /HTTP 404/, kind);
+      assert.strictEqual(missing.calls(), 1, kind);
+    }
   });
 
   await t.test('runCli prints JSON with files and returns exit code 0', async () => {

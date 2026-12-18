@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getGhCliOctokit, getRepoDetails, isMainModule, parseRepoSpec, parseScopeMessage, sys } from './auth.js';
+import { withRetry } from './lib/with-retry.js';
 
 const READ_ONLY_ERROR =
   'Only read-only queries are allowed; mutations and subscriptions are rejected. ' +
@@ -449,21 +450,23 @@ export function describeGraphqlErrors(errors) {
 /**
  * Runs a read-only GraphQL query. The document is checked with assertReadOnly
  * before anything is sent. Variables travel in the request body, so any
- * variable name (including `query`, `url`, or `method`) is allowed.
+ * variable name (including `query`, `url`, or `method`) is allowed. Transient
+ * failures are retried with backoff; the query is read-only, so a retry is safe.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.query
  * @param {object} [params.variables]
  * @param {string} [params.operationName]
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<{data: unknown, errors?: object[]}>} The GraphQL response body
  */
-export async function runQuery({ octokit, query, variables = {}, operationName }) {
+export async function runQuery({ octokit, query, variables = {}, operationName, retry }) {
   assertReadOnly(query);
   const body = { query, variables };
   if (operationName) {
     body.operationName = operationName;
   }
-  const { data } = await octokit.request('POST /graphql', body);
+  const { data } = await withRetry(() => octokit.request('POST /graphql', body), retry);
   return data;
 }
 
