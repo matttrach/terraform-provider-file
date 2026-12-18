@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { URL, fileURLToPath } from 'node:url';
+import { URL, fileURLToPath, pathToFileURL } from 'node:url';
 import globToRegExp from 'glob-to-regexp';
 import { extractText, parseExtractArgs } from '../scripts/extract-text.js';
 import {
@@ -197,6 +197,22 @@ test('codebase-search skill - utils.js', async (t) => {
     try {
       const res = await isExcludedByAIExclude(path.join(tmpDir, 'package.json'), tmpDir);
       assert.strictEqual(res, false);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('isExcludedByAIExclude fails closed when git cannot evaluate .aiexclude', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'broken-git-aiexclude-'));
+    try {
+      await fs.writeFile(path.join(tmpDir, '.aiexclude'), 'secret/\n', 'utf8');
+      // A .git file that is not a valid gitfile makes every git command here fail, whatever the
+      // directories above the temporary directory contain.
+      await fs.writeFile(path.join(tmpDir, '.git'), 'not a gitdir\n', 'utf8');
+      await assert.rejects(
+        isExcludedByAIExclude(path.join(tmpDir, 'secret', 'a.txt'), tmpDir),
+        /Failed to evaluate \.aiexclude policy via git ls-files: .*gitfile/,
+      );
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
@@ -1908,6 +1924,14 @@ test('codebase-search skill - read-lines.js', async (t) => {
     assert.match(parseReadLinesArgs(['f', '--around', '3', '-C', '-1']).error, /non-negative integer/);
   });
 
+  await t.test('parseReadLinesArgs reports an invalid --lines value', () => {
+    assert.match(
+      parseReadLinesArgs(['f', '--lines', '0:5']).error,
+      /Invalid --lines value '0:5'\. Line numbers are 1-based/,
+    );
+    assert.match(parseReadLinesArgs(['f', '--lines=abc']).error, /Invalid --lines value 'abc'\. Use a:b/);
+  });
+
   await t.test('parseReadLinesArgs honors -- for dash-prefixed paths', () => {
     const opts = parseReadLinesArgs(['-n', '2', '--', '-notes.txt']);
     assert.strictEqual(opts.error, undefined);
@@ -2145,6 +2169,65 @@ test('codebase-search skill - read-lines.js', async (t) => {
     assert.match(res.error, /extract-text\.js/);
   });
 
+  await t.test('readLines reports read failures instead of throwing', async () => {
+    const failRead = (err) => async () => {
+      throw err;
+    };
+    const eisdir = Object.assign(new Error('EISDIR: illegal operation on a directory'), { code: 'EISDIR' });
+    assert.match(
+      (await readLines('.gemini/system.md', {}, { fsRead: failRead(eisdir) })).error,
+      /'\.gemini\/system\.md' is a directory\. Use find-files\.js/,
+    );
+    assert.strictEqual(
+      (await readLines('.gemini/system.md', {}, { fsRead: failRead(new Error('disk on fire')) })).error,
+      'Failed to read file .gemini/system.md: disk on fire',
+    );
+    // Values thrown without a message (or that are not errors at all) are still reported
+    assert.strictEqual(
+      (await readLines('.gemini/system.md', {}, { fsRead: failRead('plain string') })).error,
+      'Failed to read file .gemini/system.md: plain string',
+    );
+    assert.strictEqual(
+      (await readLines('.gemini/system.md', {}, { fsRead: failRead(null) })).error,
+      'Failed to read file .gemini/system.md: null',
+    );
+  });
+
+  await t.test('readLines still reads the file when stat fails after the existence check', async (st) => {
+    st.mock.method(fs, 'stat', async () => {
+      throw new Error('stat failed');
+    });
+    const res = await readLines('.gemini/system.md', {}, { fsRead: fakeRead('a\nb\n') });
+    assert.strictEqual(res.error, undefined);
+    assert.deepStrictEqual(res.lines, ['a', 'b']);
+  });
+
+  await t.test('readLines reports a failed .aiexclude check without reading the file', async (st) => {
+    const access = fs.access;
+    st.mock.method(fs, 'access', async (target, ...rest) => {
+      if (String(target).endsWith('.aiexclude')) {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      }
+      return access.call(fs, target, ...rest);
+    });
+    let readCalled = false;
+    const res = await readLines(
+      '.gemini/system.md',
+      {},
+      {
+        fsRead: async () => {
+          readCalled = true;
+          return 'a\n';
+        },
+      },
+    );
+    assert.match(
+      res.error,
+      /^Security policy check failed for '\.gemini\/system\.md': Failed to access \.aiexclude policy: EACCES/,
+    );
+    assert.strictEqual(readCalled, false);
+  });
+
   await t.test('readLines rejects missing paths, directories, and paths outside the repository', async () => {
     assert.match((await readLines('', {})).error, /File path is required/);
     assert.match((await readLines('no/such/file.txt', {})).error, /File not found/);
@@ -2241,5 +2324,59 @@ test('codebase-search skill - read-lines.js', async (t) => {
     const conflict = await runCommand(process.execPath, [script, '.gemini/system.md', '-n', '1', '-t', '1', '--json']);
     assert.strictEqual(conflict.code, 1);
     assert.match(JSON.parse(conflict.stdout).error, /cannot be combined/);
+  });
+
+  await t.test('CLI prints notes, the continuation footer, and plain-text errors', async () => {
+    const script = fileURLToPath(new URL('../scripts/read-lines.js', import.meta.url));
+    const repoRoot = await getRepoRoot();
+    const baseTmpDir = path.join(repoRoot, '.gemini', 'tmp');
+    await fs.mkdir(baseTmpDir, { recursive: true });
+    const testTmpDir = await fs.mkdtemp(path.join(baseTmpDir, 'read-lines-cli-'));
+    try {
+      const abc = path.relative(repoRoot, path.join(testTmpDir, 'abc.txt'));
+      const empty = path.relative(repoRoot, path.join(testTmpDir, 'empty.txt'));
+      await fs.writeFile(path.join(repoRoot, abc), 'a\nb\nc\n', 'utf8');
+      await fs.writeFile(path.join(repoRoot, empty), '', 'utf8');
+
+      const noPath = await runCommand(process.execPath, [script]);
+      assert.strictEqual(noPath.code, 1);
+      assert.match(noPath.stderr, /^Error: File path is required\.\n\nUsage: node read-lines\.js/);
+
+      const missing = await runCommand(process.execPath, [script, 'no/such/file.txt']);
+      assert.strictEqual(missing.code, 1);
+      assert.strictEqual(missing.stderr.trim(), 'Error: File not found: no/such/file.txt');
+
+      const noMatch = await runCommand(process.execPath, [script, abc, '--from', 'zzz']);
+      assert.strictEqual(noMatch.code, 0, noMatch.stderr);
+      assert.strictEqual(noMatch.stderr.trim(), "Note: No line matches --from 'zzz'.");
+
+      const emptyFile = await runCommand(process.execPath, [script, empty]);
+      assert.strictEqual(emptyFile.code, 0, emptyFile.stderr);
+      assert.strictEqual(emptyFile.stderr.trim(), `Note: ${empty} is empty.`);
+
+      const openBlock = await runCommand(process.execPath, [script, abc, '--from', 'b', '--to', 'zzz']);
+      assert.strictEqual(openBlock.code, 0, openBlock.stderr);
+      assert.match(openBlock.stdout, /^2: b\n3: c\n\nNote: No line after line 2 matches --to 'zzz'/);
+
+      const limited = await runCommand(process.execPath, [script, abc, '-l', '1']);
+      assert.strictEqual(limited.code, 0, limited.stderr);
+      assert.strictEqual(
+        limited.stdout.trim(),
+        '1: a\n\n... [2 more lines in the selection. Continue with: --lines 2:3]',
+      );
+
+      // An unexpected failure inside main is reported, not left as an unhandled rejection
+      const preload = path.join(testTmpDir, 'fail-realpath.mjs');
+      await fs.writeFile(
+        preload,
+        "import fs from 'node:fs/promises';\nfs.realpath = async () => {\n  throw new Error('realpath failed');\n};\n",
+        'utf8',
+      );
+      const crashed = await runCommand(process.execPath, ['--import', pathToFileURL(preload).href, script, abc]);
+      assert.strictEqual(crashed.code, 1);
+      assert.strictEqual(crashed.stderr.trim(), 'Error: realpath failed');
+    } finally {
+      await fs.rm(testTmpDir, { recursive: true, force: true });
+    }
   });
 });
