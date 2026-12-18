@@ -125,3 +125,10 @@ make target (`make lint`, `make test-small`, ...) inside the nix CI image, so th
 locally and in CI. Repository-only checks run from `.github/workflows/local-*.yml`, such as the
 Static Rule Checks job (`local-rule-check.yml`, `make rule-checks`). Release pull requests also run
 the large tests (`release-pr-ci.yml`). Actions are pinned to full commit SHAs.
+
+## Repository settings
+
+The GitHub settings of the repository are Terraform in `infra/` ([infra/README.md](../infra/README.md)):
+repository options, labels, team access, Actions permissions, the `protect-main` ruleset and
+environments. A maintainer with admin access applies them locally. CI never does
+([ADR 0011](adr/0011-repository-settings-as-terraform.md)).
