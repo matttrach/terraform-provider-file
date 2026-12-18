@@ -381,7 +381,12 @@ test('git skill - searchCommits against a real repository', async (t) => {
     });
 
     await t.test('reports unknown refs and invalid regexes instead of returning nothing', async () => {
-      await assert.rejects(searchCommits({ git, grep: ['x'], branch: 'nope' }), /Unknown branch or ref 'nope'/);
+      await assert.rejects(searchCommits({ git, grep: ['x'], branch: 'nope' }), (err) => {
+        assert.match(err.message, /Unknown branch or ref 'nope'/);
+        // The git failure is kept as the cause
+        assert.ok(err.cause instanceof Error);
+        return true;
+      });
       await assert.rejects(searchCommits({ git, diffRegex: '(' }), /regex|parenthes/i);
     });
 

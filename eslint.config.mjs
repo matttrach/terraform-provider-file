@@ -21,7 +21,8 @@ export default [
     },
     rules: {
       'no-empty': ['error', { allowEmptyCatch: false }],
-      'no-unused-vars': 'error',
+      // A catch binding named with a leading underscore marks an error that is ignored on purpose
+      'no-unused-vars': ['error', { caughtErrorsIgnorePattern: '^_' }],
       eqeqeq: 'error',
       curly: 'error',
       'no-var': 'error',

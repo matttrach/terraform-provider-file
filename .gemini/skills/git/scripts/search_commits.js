@@ -269,7 +269,7 @@ export function buildLineMatcher(options) {
     try {
       const regex = new RegExp(posixClassesToJs(options.diffRegex), options.ignoreCase ? 'i' : '');
       return (text) => regex.test(text);
-    } catch {
+    } catch (_err) {
       // fall through to a literal match
     }
   }
@@ -486,8 +486,8 @@ export async function searchCommitsWithMeta({ git = simpleGit(), ...options } = 
     // No --quiet: simple-git only rejects a failed command when it writes to stderr.
     try {
       await git.raw(['rev-parse', '--verify', `${options.branch}^{commit}`]);
-    } catch {
-      throw new Error(`Unknown branch or ref '${options.branch}'.`);
+    } catch (err) {
+      throw new Error(`Unknown branch or ref '${options.branch}'.`, { cause: err });
     }
   }
 
