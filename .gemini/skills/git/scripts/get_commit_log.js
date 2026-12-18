@@ -14,7 +14,8 @@ async function pathExists(target) {
   try {
     await fs.lstat(target);
     return true;
-  } catch {
+  } catch (_err) {
+    // Any lstat failure means the path cannot be used as a file argument
     return false;
   }
 }
@@ -199,7 +200,7 @@ export async function resolveRefOrPath({ git = simpleGit(), value }) {
       // No --quiet: simple-git only rejects a failed command when it writes to stderr.
       await git.raw(['rev-parse', '--verify', `${value}^{commit}`]);
       isCommit = true;
-    } catch {
+    } catch (_err) {
       // Not a commit-ish, so treat it as a path.
     }
     if (isCommit) {
