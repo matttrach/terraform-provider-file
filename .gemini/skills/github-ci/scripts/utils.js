@@ -287,7 +287,8 @@ export async function listRunsPage({ octokit, workflowId, ...params }) {
     let workflows;
     try {
       workflows = await listWorkflows({ octokit, owner: params.owner, repo: params.repo });
-    } catch {
+    } catch (_listErr) {
+      // The original 404 is the error worth reporting, as explained above
       throw err;
     }
     throw workflowNotFoundError({ ref: workflowId, owner: params.owner, repo: params.repo, workflows, cause: err });

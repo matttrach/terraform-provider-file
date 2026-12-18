@@ -61,7 +61,8 @@ export async function renameBranch({ git = simpleGit(), oldName, newName } = {})
   let upstream;
   try {
     upstream = (await git.raw(['rev-parse', '--abbrev-ref', `${newName}@{upstream}`])).trim() || null;
-  } catch {
+  } catch (_err) {
+    // git fails when the branch has no upstream configured
     upstream = null;
   }
   return { oldName: source, newName, upstream, current: source === current };

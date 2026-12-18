@@ -1,6 +1,8 @@
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -1842,6 +1844,48 @@ test('readQueryFile also applies the .aiexclude of an enclosing skill repository
   const testsDir = path.dirname(fileURLToPath(import.meta.url));
   const skillRepo = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: testsDir, encoding: 'utf8' }).trim();
   assert.strictEqual(await getSkillRepoRoot(), skillRepo);
+});
+
+test('getSkillRepoRoot returns undefined when git cannot find a repository', async () => {
+  const originalExec = sys.execFileAsync;
+  sys.execFileAsync = async () => {
+    throw new Error('fatal: not a git repository');
+  };
+  try {
+    assert.strictEqual(await getSkillRepoRoot(), undefined);
+  } finally {
+    sys.execFileAsync = originalExec;
+  }
+});
+
+test('readQueryFile still checks the resolved file when its directory cannot be resolved again', async (t) => {
+  const os = await import('node:os');
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gql-dir-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'repo');
+  fs.mkdirSync(path.join(repo, 'dir'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'secret'), { recursive: true });
+  execFileSync('git', ['init', '-q', repo]);
+  fs.writeFileSync(path.join(repo, '.aiexclude'), 'secret/\n');
+  fs.writeFileSync(path.join(repo, 'dir', 'q.graphql'), '{ viewer { login } }');
+  fs.writeFileSync(path.join(repo, 'secret', 'q.graphql'), 'hidden');
+  // The directory resolves once for the file, then fails, as if it was removed in between
+  const failing = new Set([path.join(repo, 'dir'), path.join(repo, 'secret')]);
+  const originalRealpath = fsp.realpath;
+  fsp.realpath = async (p, ...rest) => {
+    if (failing.has(p)) {
+      throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${p}'`), { code: 'ENOENT' });
+    }
+    return originalRealpath(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.strictEqual(await readQueryFile('dir/q.graphql', { root: repo, cwd: repo }), '{ viewer { login } }');
+    await assert.rejects(readQueryFile('secret/q.graphql', { root: repo, cwd: repo }), /blocked by \.aiexclude/);
+  } finally {
+    fsp.realpath = originalRealpath;
+    syncBuiltinESMExports();
+  }
 });
 
 test('assertReadOnly can keep query file tokens out of its errors', () => {

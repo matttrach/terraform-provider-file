@@ -269,7 +269,7 @@ export function coerceFieldValue(value, key = 'field', placeholders = {}) {
   if (/^[[{]/.test(value)) {
     try {
       return JSON.parse(value);
-    } catch {
+    } catch (_err) {
       // Not JSON, so it is a plain string, as gh sends it
     }
   }
@@ -540,7 +540,8 @@ export async function getSkillRepoRoot() {
   try {
     const { stdout } = await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd: SCRIPT_DIR });
     return stdout.trim() || undefined;
-  } catch {
+  } catch (_err) {
+    // Outside a git repository (or without git) there is no skill repository to check
     return undefined;
   }
 }
@@ -624,7 +625,7 @@ async function assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, fi
   try {
     const realDir = await realpath(path.dirname(givenPath));
     givenRels.push(path.relative(realRoot, path.join(realDir, path.basename(givenPath))));
-  } catch {
+  } catch (_err) {
     // The file itself resolved, so its directory does too; nothing more to try otherwise
   }
   for (const givenRel of givenRels) {
