@@ -264,8 +264,9 @@ describe('want', () => {
       'a.js': 'x(); // want: r1, r2\ny();\n// want-above: r3\n',
       'b.go': 'package b // want: r1\n',
       'c.txt': '// want: ignored\n',
+      'd.md': 'Uses `scripts/x.js`. <!-- // want: r4 -->\n',
     });
-    assert.deepEqual(collectWants(dir), ['a.js:1:r1', 'a.js:1:r2', 'a.js:2:r3', 'b.go:1:r1']);
+    assert.deepEqual(collectWants(dir), ['a.js:1:r1', 'a.js:1:r2', 'a.js:2:r3', 'b.go:1:r1', 'd.md:1:r4']);
     assert.deepEqual(findingKeys([finding({ line: 2 }), finding({ file: '0.js' })]), ['0.js:1:r', 'a.js:2:r']);
   });
 });

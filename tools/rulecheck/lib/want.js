@@ -7,7 +7,8 @@ import { listFiles } from './files.js';
  * `// want: <rule-id>` (several IDs may be comma-separated). Where a formatter would move a
  * trailing comment, `// want-above: <rule-id>` on the following line targets the line above it.
  * The self-test requires the set of findings to equal the set of expectations exactly: no misses
- * and no extras.
+ * and no extras. Markdown files carry the annotation inside an HTML comment
+ * (`<!-- // want: <rule-id> -->`).
  */
 
 const WANT_PATTERN = /\/\/\s*want(-above)?:\s*([a-z0-9-]+(?:\s*,\s*[a-z0-9-]+)*)/;
@@ -19,7 +20,7 @@ const WANT_PATTERN = /\/\/\s*want(-above)?:\s*([a-z0-9-]+(?:\s*,\s*[a-z0-9-]+)*)
  */
 export function collectWants(root) {
   const keys = [];
-  for (const file of listFiles(root, { include: ['**/*.{js,mjs,go}', '**/go.mod'] })) {
+  for (const file of listFiles(root, { include: ['**/*.{js,mjs,go,md}', '**/go.mod'] })) {
     const lines = fs.readFileSync(path.join(root, file), 'utf8').split('\n');
     lines.forEach((text, index) => {
       const match = WANT_PATTERN.exec(text);

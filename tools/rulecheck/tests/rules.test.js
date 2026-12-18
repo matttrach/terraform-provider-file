@@ -21,6 +21,7 @@ import {
   resolveImport,
   staticString,
 } from '../rules/remote-call-retry.js';
+import { cliEntryPoint, isEntryCheck, mentionsScript, readSkillDocs, scriptReferences } from '../rules/skill-docs.js';
 
 const tempDirs = [];
 
@@ -383,5 +384,110 @@ describe('architecture-docs', () => {
       { rules: { 'architecture-docs': { docs: ['docs/*.md'], ignorePackages: ['cmd/b'] } } },
     );
     assert.equal(result.status, 'clean');
+  });
+});
+
+describe('skill-docs', () => {
+  const expr = (code) => parseJs(code, 'a.mjs').body[0].expression;
+  const program = (code) => parseJs(code, 'a.mjs');
+
+  test('mentionsScript matches whole file names only', () => {
+    assert.ok(mentionsScript('run `node ./scripts/fetch.js`', 'fetch.js'));
+    assert.ok(mentionsScript('fetch.js', 'fetch.js'));
+    assert.ok(mentionsScript('See fetch.js.', 'fetch.js'));
+    assert.ok(!mentionsScript('prefetch.js and my-fetch.js and x.fetch.js', 'fetch.js'));
+    assert.ok(!mentionsScript('fetch.jsx and fetch.js-old', 'fetch.js'));
+    assert.ok(!mentionsScript('fetchXjs', 'fetch.js'));
+  });
+
+  test('scriptReferences finds local and skill-qualified script paths, first mention only', () => {
+    const docs = [
+      'node ./scripts/a.js and scripts/b.js',
+      'again ./scripts/a.js; `node .gemini/skills/git/scripts/push.js`',
+      'mirror: .agents/skills/git/scripts/push.js, other: skills/ci/scripts/a.js',
+      'not skill scripts: .github/workflows/scripts/c.js, x/scripts/d.js, ../scripts/e.js, scripts/lib/f.js',
+      'not js: scripts/g.json, scripts/<name>.js',
+    ].join('\n');
+    assert.deepEqual(scriptReferences(docs), [
+      { skill: null, name: 'a.js', line: 1 },
+      { skill: null, name: 'b.js', line: 1 },
+      { skill: 'git', name: 'push.js', line: 2 },
+      { skill: 'ci', name: 'a.js', line: 3 },
+    ]);
+  });
+
+  test('isEntryCheck recognizes main-module checks', () => {
+    assert.ok(isEntryCheck(expr('isMainModule(import.meta.url)')));
+    assert.ok(isEntryCheck(expr('utils.isMainModule(import.meta.url)')));
+    assert.ok(isEntryCheck(expr('import.meta.main')));
+    assert.ok(isEntryCheck(expr('import.meta.url === pathToFileURL(process.argv[1]).href')));
+    assert.ok(!isEntryCheck(expr('import.meta.url')));
+    assert.ok(!isEntryCheck(expr('process.argv.includes("--x")')));
+    assert.ok(!isEntryCheck(expr('getCheck()(import.meta.dirname)')));
+    assert.ok(!isEntryCheck(expr('notMainModule(import.meta.url)')));
+  });
+
+  test('cliEntryPoint skips imported modules and entry blocks that only print help', () => {
+    assert.equal(cliEntryPoint(program('export const x = 1;')), null);
+    assert.equal(cliEntryPoint(program('if (ready) { main(); }')), null);
+    assert.equal(cliEntryPoint(program('if (isMainModule(import.meta.url)) { printHelp(); }')), null);
+    assert.equal(cliEntryPoint(program('if (isMainModule(import.meta.url)) printHelp();')), null);
+    assert.equal(cliEntryPoint(program('if (import.meta.main) {}')), null);
+    for (const body of ['main();', '{ main(); }', '{ printHelp(); main(); }', '{ const x = 1; }', '{ x; }']) {
+      const entry = cliEntryPoint(program(`const a = 1;\nif (isMainModule(import.meta.url)) ${body}`));
+      assert.equal(entry?.loc.start.line, 2, body);
+    }
+  });
+
+  test('readSkillDocs reads SKILL.md and the references files it links to', () => {
+    const root = tempDir({
+      's/SKILL.md': [
+        '[a](references/a.md) [again](./references/a.md) [gone](references/gone.md)',
+        '[escape](references/../SKILL.md) [other skill](t/references/b.md) [b](references/sub/b.md)',
+      ].join('\n'),
+      's/references/a.md': 'A',
+      's/references/sub/b.md': 'B',
+      't/references/b.md': 'other',
+    });
+    assert.deepEqual(
+      readSkillDocs(root, 's').map((d) => [d.file, d.text]),
+      [
+        ['s/SKILL.md', fs.readFileSync(path.join(root, 's/SKILL.md'), 'utf8')],
+        ['s/references/a.md', 'A'],
+        ['s/references/sub/b.md', 'B'],
+      ],
+    );
+    assert.deepEqual(readSkillDocs(root, 'missing'), []);
+  });
+
+  test('uses .gemini/skills by default and reports undocumented scripts and missing ones', async () => {
+    const result = await runOne('skill-docs', {
+      '.gemini/skills/a/SKILL.md': 'Use `scripts/gone.js`.\n',
+      '.gemini/skills/a/scripts/tool.js': 'if (import.meta.main) main();\n',
+      '.gemini/skills/a/scripts/tool.test.js': 'if (import.meta.main) main();\n',
+      'skills/b/scripts/tool.js': 'if (import.meta.main) main();\n',
+    });
+    assert.deepEqual(
+      result.findings.map((f) => [f.file, f.line, f.symbol, f.detail]),
+      [
+        ['.gemini/skills/a/SKILL.md', 1, '.gemini/skills/a/scripts/gone.js', 'missing-script'],
+        ['.gemini/skills/a/scripts/tool.js', 1, '.gemini/skills/a/scripts/tool.js', 'undocumented'],
+      ],
+    );
+    assert.match(result.findings[1].message, /tool\.js is not named in \.gemini\/skills\/a\/SKILL\.md/);
+  });
+
+  test('accepts a skills root with a trailing slash and a missing skills root', async () => {
+    const files = {
+      'skills/a/SKILL.md': 'No scripts yet.\n',
+      'skills/a/scripts/tool.js': 'if (import.meta.main) main();\n',
+    };
+    const trailing = await runOne('skill-docs', files, { rules: { 'skill-docs': { skillsRoot: './skills/' } } });
+    assert.deepEqual(
+      trailing.findings.map((f) => f.symbol),
+      ['skills/a/scripts/tool.js'],
+    );
+    const missing = await runOne('skill-docs', files, { rules: { 'skill-docs': { skillsRoot: 'nope' } } });
+    assert.equal(missing.status, 'clean');
   });
 });

@@ -1,0 +1,217 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import * as walk from 'acorn-walk';
+import { deepMerge } from '../lib/config.js';
+import { listFiles } from '../lib/files.js';
+import { makeFinding } from '../lib/findings.js';
+import { createMatcher } from '../lib/glob.js';
+import { dottedName, keyName } from '../lib/js-ast.js';
+
+export const id = 'skill-docs';
+
+export const description =
+  "Every CLI script directly under a skill's scripts/ directory is named in that skill's SKILL.md, and every scripts/<name>.js the docs name exists, so agents can discover the scripts.";
+
+export const languages = ['js'];
+
+/** Default options. Repositories override them under `rules["skill-docs"]` in the config. */
+export const DEFAULT_OPTIONS = Object.freeze({
+  // Directory holding one subdirectory per skill (relative to the scan root).
+  skillsRoot: '.gemini/skills',
+});
+
+/**
+ * Escapes a string for use inside a regular expression.
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+}
+
+/**
+ * Reports whether `docs` names the script file `name` as a whole file name: `fetch.js` counts in
+ * `./scripts/fetch.js` but not in `prefetch.js` or `fetch.jsx`.
+ * @param {string} docs
+ * @param {string} name - A file name such as `fetch.js`
+ * @returns {boolean}
+ */
+export function mentionsScript(docs, name) {
+  return new RegExp(String.raw`(?<![\w.-])${escapeRegExp(name)}(?![\w-])`).test(docs);
+}
+
+// `scripts/<name>.js` or `./scripts/<name>.js` (this skill), or `<dirs>/skills/<skill>/scripts/<name>.js`
+// (the named skill, e.g. `.gemini/skills/git/scripts/fetch.js` or the `.agents/skills` mirror). Other
+// `<dir>/scripts/<name>.js` paths, such as `.github/workflows/scripts/...`, are not skill scripts.
+const SCRIPT_REF = /(?<![\w./-])(?:(?:[\w.-]+\/)*skills\/([\w.-]+)\/|\.\/)?scripts\/([\w.-]+\.js)(?![\w-])/g;
+
+/**
+ * Lists the skill scripts a document names, with their 1-based lines, first mention only. `skill`
+ * is null for a path relative to the document's own skill.
+ * @param {string} docs
+ * @returns {{ skill: string|null, name: string, line: number }[]}
+ */
+export function scriptReferences(docs) {
+  const seen = new Map();
+  for (const match of docs.matchAll(SCRIPT_REF)) {
+    const skill = match[1] ?? null;
+    const key = `${skill}/${match[2]}`;
+    if (!seen.has(key)) {
+      seen.set(key, { skill, name: match[2], line: docs.slice(0, match.index).split('\n').length });
+    }
+  }
+  return [...seen.values()];
+}
+
+/**
+ * @param {import('acorn').Node} node
+ * @param {string} property
+ * @returns {boolean} Whether `node` is `import.meta.<property>`
+ */
+function isImportMeta(node, property) {
+  return node.object.type === 'MetaProperty' && keyName(node.property, node.computed) === property;
+}
+
+/**
+ * Reports whether an `if` test checks that the module is the process entry point:
+ * `isMainModule(import.meta.url)` (any receiver), `import.meta.main`, or a comparison of
+ * `import.meta.url` with `process.argv`.
+ * @param {import('acorn').Node} test
+ * @returns {boolean}
+ */
+export function isEntryCheck(test) {
+  let helper = false;
+  let main = false;
+  let url = false;
+  let argv = false;
+  walk.simple(test, {
+    CallExpression(node) {
+      helper ||= /(?:^|\.)isMainModule$/.test(dottedName(node.callee) ?? '');
+    },
+    MemberExpression(node) {
+      main ||= isImportMeta(node, 'main');
+      url ||= isImportMeta(node, 'url');
+      argv ||= dottedName(node) === 'process.argv';
+    },
+  });
+  return helper || main || (url && argv);
+}
+
+/**
+ * Reports whether an entry block does nothing but call `printHelp()`. Shared helper modules use
+ * such a block to explain that they perform no action themselves; they are not CLI scripts.
+ * @param {import('acorn').Node} consequent
+ * @returns {boolean}
+ */
+function onlyPrintsHelp(consequent) {
+  const body = consequent.type === 'BlockStatement' ? consequent.body : [consequent];
+  return body.every(
+    (stmt) =>
+      stmt.type === 'ExpressionStatement' &&
+      stmt.expression.type === 'CallExpression' &&
+      dottedName(stmt.expression.callee) === 'printHelp',
+  );
+}
+
+/**
+ * Returns the top-level `if` statement that runs the module as a CLI, or null for a module that is
+ * only imported (or whose entry block only prints help).
+ * @param {import('acorn').Program} ast
+ * @returns {import('acorn').Node|null}
+ */
+export function cliEntryPoint(ast) {
+  return (
+    ast.body.find(
+      (node) => node.type === 'IfStatement' && isEntryCheck(node.test) && !onlyPrintsHelp(node.consequent),
+    ) ?? null
+  );
+}
+
+/**
+ * Reads a skill's documentation: its SKILL.md and every markdown file under its `references/`
+ * directory that SKILL.md links to. Missing files are skipped.
+ * @param {string} root - Absolute scan root
+ * @param {string} skillDir - Skill directory relative to the root
+ * @returns {{ file: string, text: string }[]}
+ */
+export function readSkillDocs(root, skillDir) {
+  const skillMd = `${skillDir}/SKILL.md`;
+  const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+  if (!fs.existsSync(path.join(root, skillMd))) {
+    return [];
+  }
+  const docs = [{ file: skillMd, text: read(skillMd) }];
+  const linked = new Set();
+  for (const match of docs[0].text.matchAll(/(?<![\w./-])(?:\.\/)?(references\/[\w./-]+?\.md)(?![\w-])/g)) {
+    const rel = path.posix.normalize(`${skillDir}/${match[1]}`);
+    if (rel.startsWith(`${skillDir}/references/`) && !linked.has(rel) && fs.existsSync(path.join(root, rel))) {
+      linked.add(rel);
+      docs.push({ file: rel, text: read(rel) });
+    }
+  }
+  return docs;
+}
+
+/**
+ * @param {import('../lib/runner.js').RuleContext} ctx
+ * @returns {Promise<import('../lib/findings.js').Finding[]>}
+ */
+export async function check(ctx) {
+  const options = deepMerge(DEFAULT_OPTIONS, ctx.options);
+  const skillsRoot = path.posix.normalize(options.skillsRoot).replace(/\/+$/, '');
+  const absSkillsRoot = path.join(ctx.root, skillsRoot);
+  const isScript = createMatcher([`${skillsRoot}/*/scripts/*.js`]);
+  const skillDirOf = (rel) => rel.split('/').slice(0, -2).join('/');
+  const findings = [];
+
+  const skills = new Map();
+  if (fs.existsSync(absSkillsRoot)) {
+    for (const rel of listFiles(absSkillsRoot, { include: ['*/SKILL.md'] })) {
+      skills.set(`${skillsRoot}/${path.posix.dirname(rel)}`, []);
+    }
+  }
+  const scripts = ctx.files('js').filter(isScript);
+  for (const file of scripts) {
+    const skillDir = skillDirOf(file);
+    skills.set(skillDir, [...(skills.get(skillDir) ?? []), file]);
+  }
+
+  for (const [skillDir, files] of skills) {
+    const docs = readSkillDocs(ctx.root, skillDir);
+    for (const file of files) {
+      const entry = cliEntryPoint(ctx.analyzeJs(file).ast);
+      const name = path.posix.basename(file);
+      if (entry && !docs.some((doc) => mentionsScript(doc.text, name))) {
+        findings.push(
+          makeFinding({
+            rule: id,
+            file,
+            line: entry.loc.start.line,
+            col: entry.loc.start.column + 1,
+            symbol: file,
+            detail: 'undocumented',
+            message: `CLI script ${name} is not named in ${skillDir}/SKILL.md, so agents cannot discover it.`,
+          }),
+        );
+      }
+    }
+    for (const doc of docs) {
+      for (const { skill, name, line } of scriptReferences(doc.text)) {
+        const script = `${skill ? `${skillsRoot}/${skill}` : skillDir}/scripts/${name}`;
+        if (!fs.existsSync(path.join(ctx.root, script))) {
+          findings.push(
+            makeFinding({
+              rule: id,
+              file: doc.file,
+              line,
+              symbol: script,
+              detail: 'missing-script',
+              message: `${doc.file} names ${script}, which does not exist.`,
+            }),
+          );
+        }
+      }
+    }
+  }
+  return findings;
+}
