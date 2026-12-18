@@ -433,6 +433,20 @@ describe('skill-docs', () => {
     assert.ok(!isEntryCheck(expr('notMainModule(import.meta.url)')));
   });
 
+  test('isEntryCheck requires positive polarity', () => {
+    assert.ok(isEntryCheck(expr('!!import.meta.main')));
+    assert.ok(isEntryCheck(expr('!(import.meta.url !== process.argv[1])')));
+    assert.ok(isEntryCheck(expr('!(ready || !isMainModule(import.meta.url))')));
+    assert.ok(isEntryCheck(expr('force ?? import.meta.main')));
+    assert.ok(!isEntryCheck(expr('!(import.meta.url === process.argv[1])')));
+    assert.ok(!isEntryCheck(expr('!isMainModule(import.meta.url)')));
+    assert.ok(!isEntryCheck(expr('!import.meta.main')));
+    assert.ok(!isEntryCheck(expr('ready && !import.meta.main')));
+    assert.ok(!isEntryCheck(expr('!(ready && import.meta.main)')));
+    assert.ok(!isEntryCheck(expr('typeof import.meta.main')));
+    assert.ok(!isEntryCheck(expr('Boolean(import.meta.main)')));
+  });
+
   test('cliEntryPoint skips imported modules and entry blocks that only print help', () => {
     assert.equal(cliEntryPoint(program('export const x = 1;')), null);
     assert.equal(cliEntryPoint(program('if (ready) { main(); }')), null);
@@ -450,9 +464,17 @@ describe('skill-docs', () => {
       's/SKILL.md': [
         '[a](references/a.md) [again](./references/a.md) [gone](references/gone.md)',
         '[escape](references/../SKILL.md) [other skill](t/references/b.md) [b](references/sub/b.md)',
+        'Prose: references/c.md, `./references/c.md` and [c] references/c.md are not links.',
+        '[d]( <references/d.md#usage> "Title") [x.md](references/x.md.md)',
+        '  [e]: ./references/e.md "E"',
+        '    [c]: references/c.md',
       ].join('\n'),
       's/references/a.md': 'A',
       's/references/sub/b.md': 'B',
+      's/references/c.md': 'unlinked',
+      's/references/d.md': 'D',
+      's/references/e.md': 'E',
+      's/references/x.md': 'not the link target',
       't/references/b.md': 'other',
     });
     assert.deepEqual(
@@ -461,6 +483,8 @@ describe('skill-docs', () => {
         ['s/SKILL.md', fs.readFileSync(path.join(root, 's/SKILL.md'), 'utf8')],
         ['s/references/a.md', 'A'],
         ['s/references/sub/b.md', 'B'],
+        ['s/references/d.md', 'D'],
+        ['s/references/e.md', 'E'],
       ],
     );
     assert.deepEqual(readSkillDocs(root, 'missing'), []);

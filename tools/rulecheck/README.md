@@ -127,10 +127,12 @@ produces a byte-identical report.
     the JS scope's excludes, so `scripts/lib/` and tests are skipped.
   - A file is a CLI script when it has a top-level `if` that checks it is the entry point: `isMainModule(import.meta.url)`
     (any receiver), `import.meta.main`, or an `===`/`==` comparison with `import.meta.url` on one side and
-    `process.argv` on the other. An entry block that
+    `process.argv` on the other. The check may be combined with other conditions, but a negated one such as
+    `!isMainModule(import.meta.url)` does not count. An entry block that
     only calls `printHelp()` belongs to a shared helper (such as `is-main-module.js`), which is not reported.
   - The script's file name must appear as a whole name in the skill's `SKILL.md` or in a `references/*.md` file that
-    `SKILL.md` links to. Any mention counts, including one that names another skill's script with the same file name.
+    `SKILL.md` links to (an inline link or a reference definition; a bare path in prose does not count). Any mention
+    of the script's file name in those docs counts, including one that names another skill's script with the same file name.
   - In the other direction, every `scripts/<name>.js` or `./scripts/<name>.js` in those docs must exist in the skill,
     and every `<dirs>/skills/<skill>/scripts/<name>.js` must exist in `<skillsRoot>/<skill>/scripts/` (so
     `.agents/skills/...` paths count). Each missing script is reported once per document, at its first mention.

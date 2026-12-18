@@ -91,29 +91,58 @@ const isMetaUrl = (node) => isImportMeta(node, 'url');
 const isArgv = (node) => dottedName(node) === 'process.argv';
 
 /**
+ * Reports whether `node` is itself an entry-point check with the wanted polarity: with `positive`,
+ * `isMainModule(...)` (any receiver), `import.meta.main`, or `===`/`==` between `import.meta.url` and
+ * `process.argv`; without it (under an odd number of `!`), the `!==`/`!=` form of that comparison.
+ * @param {import('acorn').Node} node
+ * @param {boolean} positive
+ * @returns {boolean}
+ */
+function isEntryTerm(node, positive) {
+  switch (node.type) {
+    case 'CallExpression':
+      return positive && /(?:^|\.)isMainModule$/.test(dottedName(node.callee) ?? '');
+    case 'MemberExpression':
+      return positive && isImportMeta(node, 'main');
+    case 'BinaryExpression': {
+      const operators = positive ? ['===', '=='] : ['!==', '!='];
+      return (
+        operators.includes(node.operator) &&
+        ((containsMember(node.left, isMetaUrl) && containsMember(node.right, isArgv)) ||
+          (containsMember(node.left, isArgv) && containsMember(node.right, isMetaUrl)))
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * @param {import('acorn').Node} test
+ * @param {boolean} positive - False under an odd number of enclosing `!` operators
+ * @returns {boolean} Whether `test` holds an entry-point check with positive polarity
+ */
+function hasEntryCheck(test, positive) {
+  if (test.type === 'UnaryExpression' && test.operator === '!') {
+    return hasEntryCheck(test.argument, !positive);
+  }
+  if (test.type === 'LogicalExpression') {
+    return hasEntryCheck(test.left, positive) || hasEntryCheck(test.right, positive);
+  }
+  return isEntryTerm(test, positive);
+}
+
+/**
  * Reports whether an `if` test checks that the module is the process entry point:
  * `isMainModule(import.meta.url)` (any receiver), `import.meta.main`, or an equality comparison
- * with `import.meta.url` on one side and `process.argv` on the other.
+ * with `import.meta.url` on one side and `process.argv` on the other. The check may be combined with
+ * other conditions through `&&`, `||` and `??`, but must hold with positive polarity: a negated
+ * check such as `!isMainModule(import.meta.url)` runs the block when the module is imported.
  * @param {import('acorn').Node} test
  * @returns {boolean}
  */
 export function isEntryCheck(test) {
-  let found = false;
-  walk.simple(test, {
-    CallExpression(node) {
-      found ||= /(?:^|\.)isMainModule$/.test(dottedName(node.callee) ?? '');
-    },
-    MemberExpression(node) {
-      found ||= isImportMeta(node, 'main');
-    },
-    BinaryExpression(node) {
-      found ||=
-        (node.operator === '===' || node.operator === '==') &&
-        ((containsMember(node.left, isMetaUrl) && containsMember(node.right, isArgv)) ||
-          (containsMember(node.left, isArgv) && containsMember(node.right, isMetaUrl)));
-    },
-  });
-  return found;
+  return hasEntryCheck(test, true);
 }
 
 /**
@@ -146,6 +175,12 @@ export function cliEntryPoint(ast) {
   );
 }
 
+// The destination of a Markdown link to `references/<file>.md` or `./references/<file>.md`: an
+// inline link `[text](references/a.md "title")` (optionally `<...>`-wrapped or with `#anchor`) or a
+// reference definition `[label]: references/a.md`. A bare path in prose or code is not a link.
+const REFERENCE_LINK =
+  /(?:\]\([ \t]*|^ {0,3}\[[^\]\n]+\]:[ \t]*)<?(?:\.\/)?(references\/[^\s)>#]+?\.md)(?=[\s)>#]|$)/gm;
+
 /**
  * Reads a skill's documentation: its SKILL.md and every markdown file under its `references/`
  * directory that SKILL.md links to. Missing files are skipped.
@@ -161,7 +196,7 @@ export function readSkillDocs(root, skillDir) {
   }
   const docs = [{ file: skillMd, text: read(skillMd) }];
   const linked = new Set();
-  for (const match of docs[0].text.matchAll(/(?<![\w./-])(?:\.\/)?(references\/[\w./-]+?\.md)(?![\w-])/g)) {
+  for (const match of docs[0].text.matchAll(REFERENCE_LINK)) {
     const rel = path.posix.normalize(`${skillDir}/${match[1]}`);
     if (rel.startsWith(`${skillDir}/references/`) && !linked.has(rel) && fs.existsSync(path.join(root, rel))) {
       linked.add(rel);
