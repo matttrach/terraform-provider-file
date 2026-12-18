@@ -421,6 +421,12 @@ describe('skill-docs', () => {
     assert.ok(isEntryCheck(expr('utils.isMainModule(import.meta.url)')));
     assert.ok(isEntryCheck(expr('import.meta.main')));
     assert.ok(isEntryCheck(expr('import.meta.url === pathToFileURL(process.argv[1]).href')));
+    assert.ok(isEntryCheck(expr('process.argv[1] == fileURLToPath(import.meta.url)')));
+    assert.ok(isEntryCheck(expr('ready && import.meta.url === `file://${process.argv[1]}`')));
+    assert.ok(!isEntryCheck(expr('import.meta.url && process.argv.length > 1')));
+    assert.ok(!isEntryCheck(expr('import.meta.url !== pathToFileURL(process.argv[1]).href')));
+    assert.ok(!isEntryCheck(expr('import.meta.url === process.env.ENTRY')));
+    assert.ok(!isEntryCheck(expr('process.argv[1] === "x"')));
     assert.ok(!isEntryCheck(expr('import.meta.url')));
     assert.ok(!isEntryCheck(expr('process.argv.includes("--x")')));
     assert.ok(!isEntryCheck(expr('getCheck()(import.meta.dirname)')));

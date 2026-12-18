@@ -60,7 +60,7 @@ produces a byte-identical report.
    **every** declared language. Each fixture is a scan root with its own optional `rulecheck.config.json`.
    - Mark each line that must produce a finding with `// want: <id>`. Use `// want-above: <id>` on the
      following line where a formatter would move a trailing comment. In Markdown, put the marker in an HTML
-     comment (`<!-- // want: <id> -->`).
+     comment (`<!-- // want: <id> -->`); a `// want:` outside an HTML comment is ignored there.
    - The self-test requires the findings to match the annotations exactly. Pass fixtures must have no
      annotations, and fail fixtures must have at least one. A rule that silently stops detecting anything
      therefore fails CI.
@@ -126,7 +126,8 @@ produces a byte-identical report.
   - Scope: JS files directly under `<skillsRoot>/<skill>/scripts/` (`skillsRoot` defaults to `.gemini/skills`), minus
     the JS scope's excludes, so `scripts/lib/` and tests are skipped.
   - A file is a CLI script when it has a top-level `if` that checks it is the entry point: `isMainModule(import.meta.url)`
-    (any receiver), `import.meta.main`, or a comparison of `import.meta.url` with `process.argv`. An entry block that
+    (any receiver), `import.meta.main`, or an `===`/`==` comparison with `import.meta.url` on one side and
+    `process.argv` on the other. An entry block that
     only calls `printHelp()` belongs to a shared helper (such as `is-main-module.js`), which is not reported.
   - The script's file name must appear as a whole name in the skill's `SKILL.md` or in a `references/*.md` file that
     `SKILL.md` links to. Any mention counts, including one that names another skill's script with the same file name.

@@ -73,28 +73,47 @@ function isImportMeta(node, property) {
 }
 
 /**
+ * @param {import('acorn').Node} node
+ * @param {(member: import('acorn').Node) => boolean} predicate
+ * @returns {boolean} Whether any member expression in `node` (including itself) matches
+ */
+function containsMember(node, predicate) {
+  let found = false;
+  walk.simple(node, {
+    MemberExpression(member) {
+      found ||= predicate(member);
+    },
+  });
+  return found;
+}
+
+const isMetaUrl = (node) => isImportMeta(node, 'url');
+const isArgv = (node) => dottedName(node) === 'process.argv';
+
+/**
  * Reports whether an `if` test checks that the module is the process entry point:
- * `isMainModule(import.meta.url)` (any receiver), `import.meta.main`, or a comparison of
- * `import.meta.url` with `process.argv`.
+ * `isMainModule(import.meta.url)` (any receiver), `import.meta.main`, or an equality comparison
+ * with `import.meta.url` on one side and `process.argv` on the other.
  * @param {import('acorn').Node} test
  * @returns {boolean}
  */
 export function isEntryCheck(test) {
-  let helper = false;
-  let main = false;
-  let url = false;
-  let argv = false;
+  let found = false;
   walk.simple(test, {
     CallExpression(node) {
-      helper ||= /(?:^|\.)isMainModule$/.test(dottedName(node.callee) ?? '');
+      found ||= /(?:^|\.)isMainModule$/.test(dottedName(node.callee) ?? '');
     },
     MemberExpression(node) {
-      main ||= isImportMeta(node, 'main');
-      url ||= isImportMeta(node, 'url');
-      argv ||= dottedName(node) === 'process.argv';
+      found ||= isImportMeta(node, 'main');
+    },
+    BinaryExpression(node) {
+      found ||=
+        (node.operator === '===' || node.operator === '==') &&
+        ((containsMember(node.left, isMetaUrl) && containsMember(node.right, isArgv)) ||
+          (containsMember(node.left, isArgv) && containsMember(node.right, isMetaUrl)));
     },
   });
-  return helper || main || (url && argv);
+  return found;
 }
 
 /**
