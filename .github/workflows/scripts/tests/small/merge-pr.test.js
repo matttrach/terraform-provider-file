@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import {
-  GH_TIMEOUT_MS,
   fallbackTitle,
   neutralizeBreakingFooters,
-  runGhWithMergeToken,
   safetyDirective,
   validateCommitTitle,
   validateSquashMessage,
@@ -75,46 +73,5 @@ test('merge-pr.js squash title rules', async (t) => {
     assert.match(directive, /MUST NOT write a 'BREAKING CHANGE' footer/);
     assert.doesNotMatch(directive.split('Instead,')[1], /'fix'|'feat'|'refactor'/);
     assert.match(safetyDirective(true, ['src/']), /'feat'/);
-  });
-});
-
-test('merge-pr.js runGhWithMergeToken', async (t) => {
-  const noWait = { sleep: async () => {}, jitter: false };
-
-  await t.test('runs gh with the merge token and a timeout', async () => {
-    const calls = [];
-    const exec = (...call) => {
-      calls.push(call);
-      return 'merged';
-    };
-    const env = { MERGE_TOKEN: 'merge-token', GH_TOKEN: 'default-token', PATH: '/bin' };
-    const out = await runGhWithMergeToken(['pr', 'merge', '7'], { core: { warning() {} }, env, exec, retry: noWait });
-    assert.strictEqual(out, 'merged');
-    assert.strictEqual(GH_TIMEOUT_MS, 60_000);
-    assert.deepStrictEqual(calls, [
-      [
-        'gh',
-        ['pr', 'merge', '7'],
-        { env: { MERGE_TOKEN: 'merge-token', GH_TOKEN: 'merge-token', PATH: '/bin' }, timeout: GH_TIMEOUT_MS },
-      ],
-    ]);
-    assert.strictEqual(env.GH_TOKEN, 'default-token', 'the caller environment is not modified');
-  });
-
-  await t.test('retries a transient failure and logs the retry', async () => {
-    const warnings = [];
-    let attempts = 0;
-    const exec = () => {
-      attempts++;
-      if (attempts === 1) {
-        throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
-      }
-      return 'merged';
-    };
-    const core = { warning: (message) => warnings.push(message) };
-    const out = await runGhWithMergeToken(['pr', 'merge', '7'], { core, env: {}, exec, retry: noWait });
-    assert.strictEqual(out, 'merged');
-    assert.strictEqual(attempts, 2);
-    assert.match(warnings[0], /retry 1\): connection reset/);
   });
 });

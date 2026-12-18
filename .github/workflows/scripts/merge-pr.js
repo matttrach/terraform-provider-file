@@ -9,27 +9,6 @@ import { describeProductPaths, nonProductLabel, parseProductPaths, touchesProduc
 
 const COMMENT_SIGNATURE = '<!-- auto-merge-verification-signature -->';
 
-/** Upper bound for one `gh` call, so a hung merge cannot stall the job until the workflow timeout. */
-export const GH_TIMEOUT_MS = 60_000;
-
-/**
- * Runs `gh` with the merge token, retrying transient failures. Each attempt is bounded by
- * GH_TIMEOUT_MS.
- * @param {string[]} args - Arguments for `gh`
- * @param {object} options
- * @param {{ warning: (message: string) => void }} options.core - The actions/github-script `core` object
- * @param {Record<string, string|undefined>} options.env - Environment holding MERGE_TOKEN
- * @param {typeof execFileSync} [options.exec] - Test seam for execFileSync
- * @param {object} [options.retry] - Extra withRetry options (tests pass a no-op sleep)
- * @returns {Promise<Buffer|string>} Output of `gh`
- */
-export function runGhWithMergeToken(args, { core, env, exec = execFileSync, retry = {} }) {
-  return withRetry(() => exec('gh', args, { env: { ...env, GH_TOKEN: env.MERGE_TOKEN }, timeout: GH_TIMEOUT_MS }), {
-    ...logRetries(core),
-    ...retry,
-  });
-}
-
 export default async ({ github, context, core, process }) => {
   const owner = context.repo.owner;
   const repo = context.repo.repo;
@@ -186,7 +165,10 @@ export default async ({ github, context, core, process }) => {
       '--body',
       mergeParams.commit_message,
     ];
-    await runGhWithMergeToken(args, { core, env: process.env });
+    await withRetry(
+      () => execFileSync('gh', args, { env: { ...process.env, GH_TOKEN: process.env.MERGE_TOKEN } }),
+      logRetries(core),
+    );
     core.info(`PR #${prNumber} auto-merge enabled/merged successfully via GitHub CLI!`);
   } catch (err) {
     core.warning(`Failed to enable auto-merge via gh CLI: ${err.message}. Retrying direct merge via gh CLI...`);
@@ -201,7 +183,10 @@ export default async ({ github, context, core, process }) => {
         '--body',
         mergeParams.commit_message,
       ];
-      await runGhWithMergeToken(args, { core, env: process.env });
+      await withRetry(
+        () => execFileSync('gh', args, { env: { ...process.env, GH_TOKEN: process.env.MERGE_TOKEN } }),
+        logRetries(core),
+      );
       core.info(`PR #${prNumber} merged directly via gh CLI successfully!`);
     } catch (directErr) {
       core.warning(`Failed direct merge via gh CLI: ${directErr.message}. Retrying REST API merge with merge token...`);
