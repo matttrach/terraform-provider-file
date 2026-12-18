@@ -9,6 +9,9 @@ export const sys = {
   execFileAsync: promisify(execFile),
 };
 
+/** Upper bound for a `gh` call that reaches the network, so a hung call cannot stall the script. */
+export const GH_TIMEOUT_MS = 60_000;
+
 /**
  * Resolves an active GitHub authentication token.
  * Precedence:
@@ -526,7 +529,7 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails, { retry }
   }
   ghArgs.push('--json', 'number,state,headRepositoryOwner');
   try {
-    const { stdout } = await withRetry(() => sys.execFileAsync('gh', ghArgs), retry);
+    const { stdout } = await withRetry(() => sys.execFileAsync('gh', ghArgs, { timeout: GH_TIMEOUT_MS }), retry);
     const data = JSON.parse(stdout);
     const prOwner = data?.headRepositoryOwner?.login;
     const ownerMatches = !headOwner || !prOwner || prOwner.toLowerCase() === headOwner.toLowerCase();
