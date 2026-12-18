@@ -9,7 +9,9 @@ A maintainer runs plan and apply from their own machine. CI never runs this conf
 
 ## What is not managed here
 
-- The organization ruleset `rancher-default-ruleset` and other organization settings.
+- Settings that the organization sets, such as the ruleset `rancher-default-ruleset` and the
+  Actions allow list. GitHub rejects changes to them at the repository level. `organization.tf`
+  reads them for reference, and `terraform output` shows them.
 - The repository webhook for `release` events. Its URL and secret are sensitive, and keeping them
   here would put a secret in the configuration.
 - Actions secrets and variables. The repository has none of its own today.

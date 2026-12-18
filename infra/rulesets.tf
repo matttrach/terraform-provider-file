@@ -1,5 +1,5 @@
 # The organization ruleset (rancher-default-ruleset) also applies to this repository. It belongs to
-# the organization and is not managed here.
+# the organization and is not managed here; organization.tf reads its rules on main for reference.
 resource "github_repository_ruleset" "protect_main" {
   repository  = github_repository.this.name
   name        = "protect-main"
