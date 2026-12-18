@@ -112,12 +112,15 @@ produces a byte-identical report.
   JS and Go only. Python callers are held to the same policy by code review ([audit/REVIEW_RUBRIC.md](../../audit/REVIEW_RUBRIC.md)).
 - **`remote-call-timeout` reuses the child-process detection of `remote-call-retry`.** The same `exec*`/`spawn*` calls
   running `gh` or a git network subcommand are checked, with the same `.call`/`.apply`/`.bind` unwrapping and the same
-  `gh` exemptions (`auth token`, `help`, `version` only read local state). A call passes when one of its options
-  arguments is an object literal with a `timeout` key, whatever its value (a number, a constant, a variable). Options
-  the rule cannot see (a variable, a call result, a spread argument such as `exec('gh', args, ...rest)`) are reported,
-  so pass them as a literal: `{ ...base, timeout: GH_TIMEOUT_MS }` is fine, because the spread comes before the visible
-  `timeout` key. A spread after the `timeout` key may override it, so `{ timeout: GH_TIMEOUT_MS, ...base }` is
-  reported. When a key repeats, the last one counts. A `timeout` that sets no finite timeout is reported too: `0`
+  `gh` exemptions (`auth token`, `help`, `version` only read local state). A call passes when its options argument is
+  an object literal with a `timeout` key, whatever its value (a number, a constant, a variable). The options argument
+  is the second argument when that is an object literal (`exec(command, options)`), otherwise the third
+  (`execFile(file, args, options)`), as `child_process` reads them; an object literal elsewhere, such as after a
+  callback, is not read. Options the rule cannot see (a variable, a call result, a spread argument such as
+  `exec('gh', args, ...rest)`) are reported, so pass them as a literal: `{ ...base, timeout: GH_TIMEOUT_MS }` is fine,
+  because the spread comes before the visible `timeout` key. A spread or a computed key such as `[key]` after the
+  `timeout` key may override it, so `{ timeout: GH_TIMEOUT_MS, ...base }` is reported. When a key repeats, the last
+  one counts. A `timeout` that sets no finite timeout is reported too: `0`
   (also `-0`), `null`, `undefined`, `void 0`, and non-finite numbers such as `Infinity` or `1e309`. List a wrapper that
   applies its own default timeout in `rules.remote-call-timeout.js.timeoutWrappers` by its dotted callee name (for
   example `sys.execFileAsync`), and its calls are not checked. Limits: simple-git calls are not checked, because

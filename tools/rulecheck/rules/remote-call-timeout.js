@@ -98,27 +98,50 @@ function disablesTimeout(value) {
 }
 
 /**
+ * Finds the argument that the child_process functions read as options. The second argument is the
+ * options when it is an object literal, as in `exec(command, options)` or `execFile(file, options)`.
+ * Otherwise the second argument is taken to be the argument list, as in
+ * `execFile(file, args, options)`, and the options are the third argument. A spread argument in
+ * the second position hides where the options are, so there are none to read.
+ * @param {(import('acorn').Node|null)[]} args
+ * @returns {import('acorn').Node|null}
+ */
+function optionsArgument(args) {
+  const second = args[1];
+  if (second?.type === 'ObjectExpression') {
+    return second;
+  }
+  if (second?.type === 'SpreadElement') {
+    return null;
+  }
+  return args[2] ?? null;
+}
+
+/**
  * Decides whether the arguments of a child-process call pass a finite timeout. Only an object
- * literal argument is read: a `timeout` key in it passes, whatever its value (a constant, a
- * variable or an expression) unless the value turns the timeout off. Options passed as a variable,
- * a call result or a spread argument cannot be read, so they do not pass. A spread inside the
- * object literal is allowed before the `timeout` key; after it, the spread may override the
- * timeout, so the call does not pass until a later `timeout` key.
- * @param {import('acorn').Node[]} args
+ * literal in the options position is read: a `timeout` key in it passes, whatever its value (a
+ * constant, a variable or an expression) unless the value turns the timeout off. Options passed as
+ * a variable, a call result or a spread argument, or placed after a callback, cannot be read, so
+ * they do not pass. A spread or a computed key inside the object literal is allowed before the
+ * `timeout` key; after it, it may override the timeout, so the call does not pass until a later
+ * `timeout` key.
+ * @param {(import('acorn').Node|null)[]} args
  * @returns {'ok'|'missing'|'disabled'|'overridden'}
  */
 export function timeoutStatus(args) {
+  const options = optionsArgument(args);
+  if (options?.type !== 'ObjectExpression') {
+    return 'missing';
+  }
   let status = 'missing';
-  for (const arg of args.slice(1)) {
-    if (arg?.type !== 'ObjectExpression') {
-      continue;
-    }
-    for (const prop of arg.properties) {
-      if (prop.type === 'SpreadElement') {
-        status = status === 'missing' ? status : 'overridden';
-      } else if (keyName(prop.key, prop.computed) === 'timeout') {
-        status = disablesTimeout(prop.value) ? 'disabled' : 'ok';
-      }
+  for (const prop of options.properties) {
+    const key = prop.type === 'SpreadElement' ? null : keyName(prop.key, prop.computed);
+    // A spread, or a computed key whose name is not known from the source, may set `timeout`.
+    const unknownKey = key === null || (prop.computed && key === '[computed]');
+    if (key === 'timeout') {
+      status = disablesTimeout(prop.value) ? 'disabled' : 'ok';
+    } else if (unknownKey && status !== 'missing') {
+      status = 'overridden';
     }
   }
   return status;
@@ -130,7 +153,7 @@ const MESSAGES = {
     `child process \`${label}\` has no \`timeout\`; pass one in an options object literal at the call`,
   disabled: (label) => `child process \`${label}\` turns its timeout off; pass a finite \`timeout\` in milliseconds`,
   overridden: (label) =>
-    `child process \`${label}\` has a spread after its \`timeout\` that may override it; put \`timeout\` after the spread`,
+    `child process \`${label}\` has a spread or computed key after its \`timeout\` that may override it; put \`timeout\` last`,
 };
 
 /**

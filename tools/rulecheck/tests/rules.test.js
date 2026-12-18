@@ -335,6 +335,29 @@ describe('remote-call-timeout', () => {
     assert.equal(status("f('git', ['push'], { ...a, ...b })"), 'missing');
   });
 
+  test('reports a computed key after the timeout, which may override it', () => {
+    assert.equal(status("f('git', ['push'], { timeout: 1000, [key]: 0 })"), 'overridden');
+    assert.equal(status("f('git', ['push'], { timeout: 1000, [`timeout`]: 0 })"), 'overridden');
+    assert.equal(status("f('git', ['push'], { [key]: 0, timeout: 1000 })"), 'ok');
+    assert.equal(status("f('git', ['push'], { timeout: 1000, ['env']: env, env, '[computed]': 1 })"), 'ok');
+    assert.equal(status("f('git', ['push'], { timeout: 1000, ['timeout']: 0 })"), 'disabled');
+  });
+
+  test('reads the timeout only from the options position', () => {
+    // Options are the second argument when it is an object literal, otherwise the third.
+    assert.equal(status("f('git fetch', { timeout: 1000 })"), 'ok');
+    assert.equal(status("f('gh', args, { timeout: 1000 })"), 'ok');
+    assert.equal(status("f('gh', null, { timeout: 1000 })"), 'ok');
+    assert.equal(status("f('git fetch', { env }, { timeout: 1000 })"), 'missing');
+    assert.equal(status("f('git', ['fetch'], { env }, { timeout: 1000 })"), 'missing');
+    // A literal after a callback is not read as options by child_process.
+    assert.equal(status("f('git', ['fetch'], () => {}, { timeout: 1000 })"), 'missing');
+    // A spread argument hides where the options are.
+    assert.equal(status("f('git', ...rest, { timeout: 1000 })"), 'missing');
+    assert.equal(status("f('git', ['fetch'], ...rest, { timeout: 1000 })"), 'missing');
+    assert.equal(status("f('git')"), 'missing');
+  });
+
   test('skips configured timeout wrappers and reports the rest', async () => {
     const result = await runOne(
       'remote-call-timeout',
@@ -355,7 +378,7 @@ describe('remote-call-timeout', () => {
       [
         '2:b:child process `execFile: gh` has no `timeout`; pass one in an options object literal at the call',
         '3:c:child process `execFileSync: git fetch` turns its timeout off; pass a finite `timeout` in milliseconds',
-        '5:e:child process `execFileSync: git fetch` has a spread after its `timeout` that may override it; put `timeout` after the spread',
+        '5:e:child process `execFileSync: git fetch` has a spread or computed key after its `timeout` that may override it; put `timeout` last',
       ],
     );
   });

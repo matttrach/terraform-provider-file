@@ -26,6 +26,11 @@ export function shellCommandWithCallback(done) {
   return exec('git ls-remote origin', { timeout: GH_TIMEOUT_MS }, done);
 }
 
+export function optionsWithoutArguments(key) {
+  execFileSync('gh', { timeout: GH_TIMEOUT_MS });
+  return execFileSync('git', ['fetch'], { [key]: 1, ['env']: {}, timeout: GH_TIMEOUT_MS });
+}
+
 export function forwarded(args) {
   execFile.call(null, 'gh', ['api', 'user'], { timeout: GH_TIMEOUT_MS });
   execFile.apply(null, ['git', ['clone', 'url'], { timeout: GH_TIMEOUT_MS }]);

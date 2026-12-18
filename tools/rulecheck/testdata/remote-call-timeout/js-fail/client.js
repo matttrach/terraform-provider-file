@@ -37,6 +37,16 @@ export function spreadAfterTimeout(base) {
   return execFileSync('git', ['fetch'], { timeout: 60_000, ...base }); // want: remote-call-timeout
 }
 
+export function computedKeyAfterTimeout(key) {
+  return execFileSync('git', ['fetch'], { timeout: 60_000, [key]: 0 }); // want: remote-call-timeout
+}
+
+export function timeoutOutsideTheOptions(rest, done) {
+  execFile('git', ['fetch'], done, { timeout: 60_000 }); // want: remote-call-timeout
+  execFileSync('git', ['fetch'], { env: {} }, { timeout: 60_000 }); // want: remote-call-timeout
+  return execFileSync('git', ['fetch'], ...rest, { timeout: 60_000 }); // want: remote-call-timeout
+}
+
 export function shellCommands(done) {
   execSync('git fetch origin'); // want: remote-call-timeout
   return exec('gh pr list', done); // want: remote-call-timeout
