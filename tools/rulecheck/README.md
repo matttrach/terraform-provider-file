@@ -12,14 +12,15 @@ node tools/rulecheck/cli.js --help
 
 ## Rules
 
-| Rule                | Languages | What it enforces                                                                                                                                                                             |
-| ------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-untested-code`  | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).                                     |
-| `remote-call-retry` | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go).                            |
-| `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Complements the CI product's own regex-based `check-catch.js`, which `.github/ci/run_tests.sh` runs over `.github`.  |
-| `test-size`         | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`. |
-| `architecture-docs` | Go        | Every Go package in scope and every direct `go.mod` requirement is named, as a whole path, in `architecture/**/*.md` ([architecture/README.md](../../architecture/README.md)).               |
-| `skill-docs`        | JS        | Every CLI script directly under `.gemini/skills/<skill>/scripts/` is named in that skill's `SKILL.md`, and every skill script path the skill docs name exists.                               |
+| Rule                  | Languages | What it enforces                                                                                                                                                                                            |
+| --------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-untested-code`    | JS, Go    | Every function is invoked and every statement executed by at least one test. Measured from real coverage data (`NODE_V8_COVERAGE`, `go test -coverpkg`).                                                    |
+| `remote-call-retry`   | JS, Go    | Every remote API call runs inside a callback passed directly to an approved retry helper with exponential backoff (`withRetry` in JS, `internal/retry.Do` in Go).                                           |
+| `remote-call-timeout` | JS        | Every child process that reaches the network (`gh`, git network subcommands) is given a finite `timeout` in an options object literal at the call, or goes through a configured `timeoutWrappers` function. |
+| `catch-binding`       | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Complements the CI product's own regex-based `check-catch.js`, which `.github/ci/run_tests.sh` runs over `.github`.                 |
+| `test-size`           | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`.                |
+| `architecture-docs`   | Go        | Every Go package in scope and every direct `go.mod` requirement is named, as a whole path, in `architecture/**/*.md` ([architecture/README.md](../../architecture/README.md)).                              |
+| `skill-docs`          | JS        | Every CLI script directly under `.gemini/skills/<skill>/scripts/` is named in that skill's `SKILL.md`, and every skill script path the skill docs name exists.                                              |
 
 ## How pass/fail is decided
 
@@ -109,6 +110,20 @@ produces a byte-identical report.
   retryable errors with exponential backoff and never waits less than 3 seconds (`withRetry`, `internal/retry.Do`
   and the Python review tool's `review.backoff` all raise shorter delays to 3 seconds). `remote-call-retry` checks
   JS and Go only. Python callers are held to the same policy by code review ([audit/REVIEW_RUBRIC.md](../../audit/REVIEW_RUBRIC.md)).
+- **`remote-call-timeout` reuses the child-process detection of `remote-call-retry`.** The same `exec*`/`spawn*` calls
+  running `gh` or a git network subcommand are checked, with the same `.call`/`.apply`/`.bind` unwrapping and the same
+  `gh` exemptions (`auth token`, `help`, `version` only read local state). A call passes when one of its options
+  arguments is an object literal with a `timeout` key, whatever its value (a number, a constant, a variable). Options
+  the rule cannot see (a variable, a call result, a spread argument such as `exec('gh', args, ...rest)`) are reported,
+  so pass them as a literal: `{ ...base, timeout: GH_TIMEOUT_MS }` is fine, because the spread sits next to a visible
+  `timeout` key. When a key repeats, the last one counts. A `timeout` of `0`, `null`, `undefined` or `Infinity` never
+  fires, so it is reported too. List a wrapper that applies its own default timeout in
+  `rules.remote-call-timeout.js.timeoutWrappers` by its dotted callee name (for example `sys.execFileAsync`), and its
+  calls are not checked. Limits: simple-git calls are not checked, because simple-git sets its timeout per instance
+  (`simpleGit({ timeout: { block } })`), not at the call. Two-word git subcommands such as `remote update` and
+  `submodule update` are not detected, as in `remote-call-retry`. Octokit and `fetch` are out of scope: Octokit has
+  its own request timeout handling (its `request.signal` option takes an `AbortSignal`, such as
+  `AbortSignal.timeout(ms)`), and `fetch` takes a `signal` the same way.
 - **`no-untested-code` coverage sources.**
   - JS runs the configured `node --test` globs with `NODE_V8_COVERAGE`. Raw V8 ranges map exactly onto AST
     offsets. LCOV does not: it misses uncalled callbacks on covered lines.

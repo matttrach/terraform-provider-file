@@ -21,6 +21,7 @@ import {
   resolveImport,
   staticString,
 } from '../rules/remote-call-retry.js';
+import { DEFAULT_OPTIONS as TIMEOUT_OPTIONS, networkProcessCall, timeoutStatus } from '../rules/remote-call-timeout.js';
 import { cliEntryPoint, isEntryCheck, mentionsScript, readSkillDocs, scriptReferences } from '../rules/skill-docs.js';
 
 const tempDirs = [];
@@ -268,6 +269,82 @@ describe('remote-call-retry helper binding', () => {
     assert.equal(approved(call('withRetry()').callee), false);
     assert.equal(approved(call('x.r()').callee), false);
     assert.equal(approvedCallee('copy/with-retry.js', [], options)(call('withRetry()').callee), true);
+  });
+});
+
+describe('remote-call-timeout', () => {
+  const options = TIMEOUT_OPTIONS.js;
+  const network = (code) => networkProcessCall(call(code), options);
+  const status = (code) => timeoutStatus(call(code).arguments);
+
+  test('recognizes network child processes the way remote-call-retry does', () => {
+    assert.equal(network("execFileSync('gh', ['pr', 'view'])").label, 'execFileSync: gh pr view');
+    assert.equal(network("exec('git fetch origin')").label, 'exec: git fetch');
+    assert.equal(network("execFileSync('git', ['status'])"), null);
+    assert.equal(network("execFileSync('gh', ['auth', 'token'])"), null);
+    assert.equal(network('execFileSync(cmd, args)'), null);
+    assert.equal(network("run('gh', ['pr', 'view'])"), null);
+    assert.equal(network("(() => execFileSync)()('gh', ['pr', 'view'])"), null);
+    assert.equal(network("cp['execFileSync']('gh', ['pr', 'view'])"), null);
+  });
+
+  test('unwraps .call, .apply and .bind to the forwarded arguments', () => {
+    const viaCall = network("cp.execFile.call(null, 'gh', ['api', 'user'], { timeout: 1 })");
+    assert.equal(viaCall.label, 'execFile: gh api user');
+    assert.equal(viaCall.callee.type, 'MemberExpression');
+    assert.equal(viaCall.args.length, 3);
+    assert.equal(network("execFile.apply(null, ['git', ['push']])").label, 'execFile: git push');
+    assert.equal(network("execFile.bind(null, 'git', ['pull'])").label, 'execFile: git pull');
+    assert.equal(network('execFile.apply(null, args)'), null);
+    assert.equal(network("other.call(null, 'gh', ['pr', 'view'])"), null);
+  });
+
+  test('passes only a visible timeout key in an options object literal', () => {
+    assert.equal(status("f('git', ['push'], { timeout: 1000 })"), 'ok');
+    assert.equal(status("f('git', ['push'], { timeout: ms })"), 'ok');
+    assert.equal(status("f('git', ['push'], { timeout })"), 'ok');
+    assert.equal(status("f('git', ['push'], { ['timeout']: 1000 })"), 'ok');
+    assert.equal(status("f('git', ['push'], { ...base, timeout: 1000 }, done)"), 'ok');
+    assert.equal(status("f('git fetch', { timeout: 1000 }, () => {})"), 'ok');
+    assert.equal(status("f('git', ['push'], { timeout: limits.git })"), 'ok');
+    assert.equal(status("f('git', ['push'])"), 'missing');
+    assert.equal(status('f({ timeout: 1000 })'), 'missing');
+    assert.equal(status("f('git', ['push'], options)"), 'missing');
+    assert.equal(status("f('git', ['push'], ...rest)"), 'missing');
+    assert.equal(status("f('git', ['push'], { ...base })"), 'missing');
+    assert.equal(status("f('git', ['push'], { [key]: 1000 })"), 'missing');
+    assert.equal(timeoutStatus([call("'git'"), null]), 'missing');
+  });
+
+  test('reports a timeout value that turns the timeout off', () => {
+    for (const value of ['0', 'null', 'undefined', 'Infinity']) {
+      assert.equal(status(`f('git', ['push'], { timeout: ${value} })`), 'disabled', value);
+    }
+    assert.equal(status("f('git', ['push'], { timeout: 1000, timeout: 0 })"), 'disabled');
+    assert.equal(status("f('git', ['push'], { timeout: 0, ...base, timeout: 1000 })"), 'ok');
+  });
+
+  test('skips configured timeout wrappers and reports the rest', async () => {
+    const result = await runOne(
+      'remote-call-timeout',
+      {
+        'a.js': [
+          "export const a = (sys, args) => sys.execFileAsync('gh', args);",
+          "export const b = (sys, args) => sys.execFile('gh', args);",
+          "export const c = () => execFileSync('git', ['fetch'], { timeout: 0 });",
+          "export const d = () => execFileSync('git', ['fetch'], { timeout: 1 });",
+          '',
+        ].join('\n'),
+      },
+      { rules: { 'remote-call-timeout': { js: { timeoutWrappers: ['sys.execFileAsync'] } } } },
+    );
+    assert.deepEqual(
+      result.findings.map((f) => `${f.line}:${f.symbol}:${f.message}`),
+      [
+        '2:b:child process `execFile: gh` has no `timeout`; pass one in an options object literal at the call',
+        '3:c:child process `execFileSync: git fetch` turns its timeout off; pass a finite `timeout` in milliseconds',
+      ],
+    );
   });
 });
 

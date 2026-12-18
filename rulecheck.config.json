@@ -64,6 +64,11 @@
       "go": {
         "approvedHelpers": ["github.com/rancher/terraform-provider-file/internal/retry.Do"]
       }
+    },
+    "remote-call-timeout": {
+      "js": {
+        "timeoutWrappers": []
+      }
     }
   }
 }

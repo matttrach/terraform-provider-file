@@ -1,0 +1,9 @@
+{
+  "rules": {
+    "remote-call-timeout": {
+      "js": {
+        "timeoutWrappers": ["sys.execFileAsync"]
+      }
+    }
+  }
+}

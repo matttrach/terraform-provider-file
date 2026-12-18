@@ -227,7 +227,12 @@ export function remoteProcessLabel(command, options) {
   return null;
 }
 
-function calleeName(callee) {
+/**
+ * Returns the called name: `f` for `f()`, `m` for `a.b.m()`, or null for anything else.
+ * @param {import('acorn').Node} callee
+ * @returns {string|null}
+ */
+export function calleeName(callee) {
   if (callee.type === 'Identifier') {
     return callee.name;
   }
@@ -241,7 +246,7 @@ function calleeName(callee) {
  * Function methods that call, or bind, the function they are read from: `fetch.call(globalThis, url)`
  * runs `fetch(url)`, and `fetch.bind(globalThis)` makes a callable copy of it.
  */
-const CALL_FORWARDERS = ['call', 'apply', 'bind'];
+export const CALL_FORWARDERS = ['call', 'apply', 'bind'];
 
 /**
  * Returns the arguments a `.call`, `.apply` or `.bind` call passes on to the function, after the
@@ -250,7 +255,7 @@ const CALL_FORWARDERS = ['call', 'apply', 'bind'];
  * @param {string} method
  * @returns {import('acorn').Node[]}
  */
-function forwardedArguments(call, method) {
+export function forwardedArguments(call, method) {
   if (method !== 'apply') {
     return call.arguments.slice(1);
   }
