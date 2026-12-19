@@ -1924,37 +1924,7 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getAuthToken",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn.hook",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
       "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth/authStrategy",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/octokit.graphql",
       "detail": ""
     },
     {
@@ -2068,19 +2038,7 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/github-issues/scripts/auth.js",
-      "symbol": "getGhCliToken",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-issues/scripts/auth.js",
       "symbol": "getOctokit/authStrategy/authFn",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-issues/scripts/auth.js",
-      "symbol": "getOctokit/graphqlWithFallback",
       "detail": ""
     },
     {
@@ -2163,20 +2121,8 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/github-issues/scripts/read_issue.js",
-      "symbol": "readIssue",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/auth.js",
       "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getAuthToken",
       "detail": ""
     },
     {
@@ -2188,43 +2134,7 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getCurrentPRNumber",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getGhCliToken",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn.hook",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
       "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth/authStrategy",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getOctokit/octokit.graphql",
       "detail": ""
     },
     {
@@ -2289,24 +2199,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "parseCreateArgs",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/find_pr.js",
       "symbol": "<module>",
       "detail": ""
@@ -2314,19 +2206,7 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/find_pr.js",
-      "symbol": "findPR",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
       "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/find_pr.js",
-      "symbol": "printHelp",
       "detail": ""
     },
     {
