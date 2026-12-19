@@ -2289,24 +2289,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "parseCreateArgs",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/find_pr.js",
       "symbol": "<module>",
       "detail": ""
