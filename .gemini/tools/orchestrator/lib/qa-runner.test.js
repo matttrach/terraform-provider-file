@@ -22,12 +22,14 @@ import {
   planApprovalPromptError,
   restageAndHashReviewedDiff,
   restagedMismatchMessage,
+  reviewedDiffVerifier,
   snapshotCommitTree,
   stageAndCommit,
   stageReviewedFiles,
   truncateDiffForPrompt,
   untrackedFingerprint,
   verifiedCommitFailureMessage,
+  workingTreeDiffVerifier,
 } from '../orchestrator.js';
 import { stripDiffMetadata } from './git-release.js';
 import { DEFAULT_FIXER_COMMAND, DEFAULT_QA_COMMANDS, runQAPipeline, shellQuote } from './qa-runner.js';
@@ -359,6 +361,31 @@ test('orchestrator stages and commits reviewed paths literally', async (t) => {
     }
   });
 
+  await t.test('reviewedDiffVerifier stages the reviewed paths again and compares the scoped diff hash', async () => {
+    const { dir } = await makeTempRepo('reviewed-verifier-');
+    try {
+      const scopes = [];
+      const getDiff = async (root, scope) => {
+        scopes.push(scope);
+        return execFileSync('git', ['diff', '--cached', '--', ...scope], { cwd: root, encoding: 'utf8' });
+      };
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v2\n');
+      const reviewed = await restageAndHashReviewedDiff(dir, ['tracked.txt'], ['tracked.txt'], { getDiff });
+      const scope = new Set(['tracked.txt']);
+      const verify = reviewedDiffVerifier(dir, ['tracked.txt'], scope, reviewed, { getDiff });
+      assert.strictEqual(await verify(), true);
+      // An unstaged edit after the review is staged again by the check and fails it
+      await fs.writeFile(path.join(dir, 'tracked.txt'), 'v3\n');
+      assert.strictEqual(await verify(), false);
+      // The scope is read each time the check runs
+      scope.add('other.txt');
+      await verify();
+      assert.deepStrictEqual(scopes.at(-1), ['tracked.txt', 'other.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('restagedMismatchMessage says the reviewed paths were staged again and lists them', () => {
     const msg = restagedMismatchMessage(['src/a.js', '-A']);
     assert.match(msg, /Active diff hash changed before auto-commit/);
@@ -684,6 +711,26 @@ test('orchestrator review diff covers untracked files', async (t) => {
     }
   });
 
+  await t.test(
+    'getUntrackedSections names a special file without reading it and skips a file that vanished',
+    { skip: process.platform === 'win32' && 'mkfifo is not available' },
+    async () => {
+      const { dir } = await makeTempRepo('untracked-special-');
+      try {
+        // Reading a FIFO with no writer would block forever
+        execFileSync('mkfifo', [path.join(dir, 'pipe')]);
+        // git lists neither a FIFO nor a file deleted after the listing, so a fake lists both
+        const git = { raw: async () => 'gone.txt\0pipe\0' };
+        assert.strictEqual(
+          await getUntrackedSections(dir, { git }),
+          '=== New untracked entry: pipe (not a regular file) ===',
+        );
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   await t.test('getUntrackedSections caps each preview and the total preview size', async () => {
     const { dir } = await makeTempRepo('untracked-caps-');
     try {
@@ -755,6 +802,21 @@ test('orchestrator review diff covers untracked files', async (t) => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  await t.test('workingTreeDiffVerifier compares the hash of the current working-tree diff', async () => {
+    let diff = 'diff --git a/x b/x\n+one\n';
+    const calls = [];
+    const getDiff = async (...args) => {
+      calls.push(args);
+      return diff;
+    };
+    const verify = workingTreeDiffVerifier(hash(diff), { getDiff });
+    assert.strictEqual(await verify(), true);
+    diff = 'diff --git a/x b/x\n+two\n';
+    assert.strictEqual(await verify(), false);
+    // getGitDiff is called without a root, so it resolves the repository itself
+    assert.deepStrictEqual(calls, [[], []]);
   });
 });
 

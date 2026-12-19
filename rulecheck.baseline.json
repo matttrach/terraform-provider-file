@@ -640,12 +640,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/tools/exercise/exercise-agents.js",
-      "symbol": "main/onText",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "main",
       "detail": ""
     },
@@ -689,12 +683,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "isLocalOrExcluded",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/sync/gemini-dir-update.js",
-      "symbol": "isMainModule",
       "detail": ""
     },
     {
@@ -844,12 +832,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
-      "symbol": "get",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "initializeAgentRunner",
       "detail": ""
     },
@@ -857,12 +839,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "isMaxTurnsError",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
-      "symbol": "isQuotaError",
       "detail": ""
     },
     {
@@ -1199,12 +1175,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getDiffFiles",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/orchestrator.js",
-      "symbol": "getGitDiff",
       "detail": ""
     },
     {
