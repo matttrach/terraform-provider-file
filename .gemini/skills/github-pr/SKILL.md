@@ -36,6 +36,8 @@ node .gemini/skills/github-pr/scripts/check_pr_size.js [-b <base>] [--head <ref>
 
 It compares HEAD (or `--head <ref>`, for example another branch in a stack) with its merge base on `origin/main` (or `-b <base>`) using local git only, and follows the "Small, Single-Concern PRs" rule in `.gemini/system.md`: it counts changed lines and files, leaves out generated files, lockfiles, testdata and deleted files, and groups the files by area (provider, agent tooling, CI, dev environment, other). 1000 changed lines or 25 files is a hard maximum, not a target. It exits 3 when the branch is over the limit and warns when it mixes concerns or mixes renames with content changes; in either case, propose a split instead of opening the PR.
 
+`create_pr.js` runs the same check and refuses to open a PR that is over the limit. It compares with the tip of the base branch on GitHub, read with `git ls-remote` from the remote that fetches from the target repository on github.com (for example `upstream`), or else from the target repository at the host and protocol of `origin`, whose base branch must then have that commit (run `sync-fork.js`). The head is measured at its tip on GitHub (`git ls-remote` on the push URL of the remote that pushes to the head's owner), so push the branch first. Pass `--allow-large` only when the user has explicitly agreed to a larger PR. A mixed-concern warning does not stop it.
+
 To create a new pull request for the current branch:
 
 ```bash

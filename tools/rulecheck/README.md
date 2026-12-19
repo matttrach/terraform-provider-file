@@ -19,6 +19,7 @@ node tools/rulecheck/cli.js --help
 | `catch-binding`     | JS        | Every `catch` clause binds the error to one identifier (`catch (err)`). Complements the CI product's own regex-based `check-catch.js`, which `.github/ci/run_tests.sh` runs over `.github`.  |
 | `test-size`         | Go        | Tests follow the small/medium/large taxonomy ([test/README.md](../../test/README.md)): untagged tests stay in-process, and tests under `tieredRoots` declare `//go:build medium` or `large`. |
 | `architecture-docs` | Go        | Every Go package in scope and every direct `go.mod` requirement is named, as a whole path, in `architecture/**/*.md` ([architecture/README.md](../../architecture/README.md)).               |
+| `skill-docs`        | JS        | Every CLI script directly under `.gemini/skills/<skill>/scripts/` is named in that skill's `SKILL.md`, and every skill script path the skill docs name exists.                               |
 
 ## How pass/fail is decided
 
@@ -58,7 +59,8 @@ produces a byte-identical report.
 3. Add fixtures under `testdata/<id>/`: at least one `<lang>-pass*` and one `<lang>-fail*` directory for
    **every** declared language. Each fixture is a scan root with its own optional `rulecheck.config.json`.
    - Mark each line that must produce a finding with `// want: <id>`. Use `// want-above: <id>` on the
-     following line where a formatter would move a trailing comment.
+     following line where a formatter would move a trailing comment. In Markdown, put the marker in an HTML
+     comment (`<!-- // want: <id> -->`); a `// want:` outside an HTML comment is ignored there.
    - The self-test requires the findings to match the annotations exactly. Pass fixtures must have no
      annotations, and fail fixtures must have at least one. A rule that silently stops detecting anything
      therefore fails CI.
@@ -120,3 +122,20 @@ produces a byte-identical report.
   the other tags, so `//go:build linux` and `//go:build !windows` are small and `//go:build medium` and
   `//go:build medium && !windows` are not. A constraint with more than 10 other tags is checked as small. Its scope comes from
   `rules.test-size.scope.go` if configured, otherwise from the rule's `defaultScope` (`**/*_test.go`).
+- **`skill-docs` decides what a CLI script is from its entry point.**
+  - Scope: JS files directly under `<skillsRoot>/<skill>/scripts/` (`skillsRoot` defaults to `.gemini/skills`; `.`
+    means the repository root), minus
+    the JS scope's excludes, so `scripts/lib/` and tests are skipped.
+  - A file is a CLI script when it has a top-level `if` that checks it is the entry point: `isMainModule(import.meta.url)`
+    (any receiver), `import.meta.main`, or an `===`/`==` comparison with `import.meta.url` on one side and
+    `process.argv` on the other. The check may be combined with other conditions, but a negated one such as
+    `!isMainModule(import.meta.url)` does not count. An entry block that
+    only calls `printHelp()` belongs to a shared helper (such as `is-main-module.js`), which is not reported.
+  - The script's file name must appear as a whole name (`fetch.js.md` does not name `fetch.js`) in the skill's
+    `SKILL.md` or in a `references/*.md` file that `SKILL.md` links to (an inline link or a reference definition
+    outside fenced code blocks; a bare path in prose does not count). Any mention
+    of the script's file name in those docs counts, including one that names another skill's script with the same file name.
+  - In the other direction, every `scripts/<name>.js` or `./scripts/<name>.js` in those docs must exist in the skill,
+    and every `<dirs>/skills/<skill>/scripts/<name>.js` must exist in `<skillsRoot>/<skill>/scripts/` (so
+    `.agents/skills/...` paths count). Each missing script is reported once per document, at its first mention.
+  - Markdown fixtures carry their expectations in an HTML comment: `<!-- // want: skill-docs -->`.
