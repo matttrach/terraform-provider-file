@@ -21,7 +21,12 @@ import {
   resolveImport,
   staticString,
 } from '../rules/remote-call-retry.js';
-import { DEFAULT_OPTIONS as TIMEOUT_OPTIONS, networkProcessCall, timeoutStatus } from '../rules/remote-call-timeout.js';
+import {
+  DEFAULT_OPTIONS as TIMEOUT_OPTIONS,
+  networkProcessCall,
+  shellWords,
+  timeoutStatus,
+} from '../rules/remote-call-timeout.js';
 import { cliEntryPoint, isEntryCheck, mentionsScript, readSkillDocs, scriptReferences } from '../rules/skill-docs.js';
 
 const tempDirs = [];
@@ -395,6 +400,23 @@ describe('remote-call-timeout', () => {
     assert.equal(status("f('gh', function done() {}, { timeout: 1000 })"), 'missing');
     // A variable there is taken to be the argument list, as in exec('gh', args, options).
     assert.equal(status("f('gh', args, { timeout: 1000 })"), 'ok');
+  });
+
+  test('removes shell quotes from an exec command line', () => {
+    assert.deepEqual(shellWords(`git 'fetch' "origin"`), ['git', 'fetch', 'origin']);
+    assert.deepEqual(shellWords(`  gh  "pr list"  f'et'"ch"  ''  `), ['gh', 'pr list', 'fetch', '']);
+    assert.deepEqual(shellWords('   '), []);
+    assert.equal(network(`exec("git 'fetch' origin")`).label, 'exec: git fetch');
+    assert.equal(networkStatus(`exec("git 'fetch' origin")`), 'missing');
+    assert.equal(networkStatus(`execSync('"git" "push"', { timeout: 1000 })`), 'ok');
+    assert.equal(network(`exec('gh "auth" token')`), null);
+    // A quoted string with spaces is one word: the program is named `git fetch`, not git.
+    assert.equal(network(`exec("'git fetch'")`), null);
+    assert.equal(network(`exec("'' fetch")`), null);
+    // A quoted substitution is still unknown.
+    assert.equal(network('exec(`git "${sub}"`)'), null);
+    // remote-call-retry still splits at whitespace only, so its findings do not change.
+    assert.deepEqual(processCommand(call(`exec("git 'fetch'")`), 'exec'), { program: 'git', args: ["'fetch'"] });
   });
 
   test('reports a timeout getter, setter or method, which cannot be read', () => {

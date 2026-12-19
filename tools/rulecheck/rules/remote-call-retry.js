@@ -144,9 +144,11 @@ export function staticString(node) {
  * are unknown.
  * @param {import('acorn').Node} call
  * @param {string} fnName
+ * @param {(text: string) => string[]} [splitWords] - Splits a shell command line into words; by
+ *   default at whitespace, with quotes left in place
  * @returns {{ program: string, args: (string|null)[] }|null}
  */
-export function processCommand(call, fnName) {
+export function processCommand(call, fnName, splitWords = (text) => text.trim().split(/\s+/)) {
   const [first, second] = call.arguments;
   const firstString = staticString(first);
   if (firstString === null) {
@@ -155,10 +157,7 @@ export function processCommand(call, fnName) {
   if (fnName.startsWith('exec') && !fnName.startsWith('execFile')) {
     // Shell-style: the whole command line is one string. A token that touches a substitution is unknown.
     const text = first.type === 'TemplateLiteral' ? first.quasis.map((q) => q.value.cooked).join(DYNAMIC) : first.value;
-    const tokens = text
-      .trim()
-      .split(/\s+/)
-      .map((token) => (token.includes(DYNAMIC) ? null : token));
+    const tokens = splitWords(text).map((token) => (token.includes(DYNAMIC) ? null : token));
     return tokens[0] ? { program: tokens[0], args: tokens.slice(1) } : null;
   }
   const args = [];

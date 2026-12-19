@@ -117,7 +117,10 @@ produces a byte-identical report.
   is the second argument when that is an object literal (`exec(command, options)`), otherwise the third
   (`execFile(file, args, options)`), as `child_process` reads them. A shell-style call to `exec`, `execSync` or
   `execAsync` reads options only from the second argument, because its third is the callback. A call counts as
-  shell-style when its command string carries arguments (`exec('git fetch', ...)`); one with a bare program, such as
+  shell-style when its command string carries arguments (`exec('git fetch', ...)`). Its command line is split into
+  words with single and double quotes removed, so `exec("git 'fetch' origin")` is a git fetch and a quoted string
+  with spaces stays one word; backslash escapes are not interpreted, and `remote-call-retry` still splits at
+  whitespace only. One with a bare program, such as
   `exec('git', ['fetch'], options)`, is read as an injected `execFile` (`exec = execFileSync`), argument list
   included. A function in the second position is the callback, so no options are read after it. A variable there is
   taken to be the argument list, as in `exec('gh', args, options)`, so `spawnSync('gh', options, more)` and a

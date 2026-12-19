@@ -35,6 +35,24 @@ export const DEFAULT_OPTIONS = Object.freeze({
 /** Node types of a function written at the call, such as a callback. */
 const FUNCTION_TYPES = ['ArrowFunctionExpression', 'FunctionExpression'];
 
+/** One shell word: unquoted characters and single- or double-quoted strings, run together. */
+const SHELL_WORD = /(?:[^\s'"]+|'[^']*'|"[^"]*")+/g;
+
+/** A single- or double-quoted string inside a shell word. */
+const SHELL_QUOTED = /'([^']*)'|"([^"]*)"/g;
+
+/**
+ * Splits a shell command line into words, as a shell does for plain quoting: whitespace separates
+ * words, and quotes are removed, keeping a quoted string with spaces in one word, so
+ * `git 'fetch' origin` reads as a git fetch. Backslash escapes and expansions are not interpreted.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function shellWords(text) {
+  const words = text.match(SHELL_WORD) ?? [];
+  return words.map((word) => word.replace(SHELL_QUOTED, (_, single, double) => single ?? double));
+}
+
 /**
  * Recognizes a child-process call that reaches the network. A call made through `.call`, `.apply` or
  * `.bind` is unwrapped, so its arguments are the ones forwarded to the process function.
@@ -63,9 +81,10 @@ export function networkProcessCall(call, options) {
   if (!options.processFunctions.includes(name)) {
     return null;
   }
-  // Same name test as `processCommand` in remote-call-retry uses for a shell command line.
+  // Same name test as `processCommand` in remote-call-retry uses for a shell command line, whose
+  // quotes are removed here (`shellWords`); remote-call-retry splits it at whitespace only.
   const shellName = name.startsWith('exec') && !name.startsWith('execFile');
-  const shellCommand = shellName ? processCommand(call, name) : null;
+  const shellCommand = shellName ? processCommand(call, name, shellWords) : null;
   const shellStyle = shellCommand !== null && shellCommand.args.length > 0;
   // An injected execFile called through a shell-style name passes its argument list as execFile does.
   const command = shellStyle ? shellCommand : processCommand(call, shellName ? 'execFile' : name);

@@ -56,6 +56,7 @@ export function timeoutAccessors() {
 
 export function shellCommands(done) {
   execSync('git fetch origin'); // want: remote-call-timeout
+  execSync("git 'fetch' origin"); // want: remote-call-timeout
   return exec('gh pr list', done); // want: remote-call-timeout
 }
 
