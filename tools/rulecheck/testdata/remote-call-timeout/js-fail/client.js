@@ -66,6 +66,14 @@ export function forwarded(args) {
   return execFile.bind(null, 'git', ['push']); // want: remote-call-timeout
 }
 
+export function injectedExecFile(exec) {
+  return exec('git', ['fetch', 'origin']); // want: remote-call-timeout
+}
+
+export function timeoutAfterCallback() {
+  return execFile('gh', () => {}, { timeout: 60_000 }); // want: remote-call-timeout
+}
+
 export function notAConfiguredWrapper(sys, ghArgs) {
   return sys.execFileAsync('gh', ghArgs); // want: remote-call-timeout
 }

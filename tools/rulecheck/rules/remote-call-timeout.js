@@ -40,9 +40,10 @@ const FUNCTION_TYPES = ['ArrowFunctionExpression', 'FunctionExpression'];
  * `.bind` is unwrapped, so its arguments are the ones forwarded to the process function.
  *
  * `shellStyle` is true when the call has the shape of `exec(command, options, callback)`: a
- * shell-style name (`exec`, `execSync`, `execAsync`) whose command string carries arguments, or
- * whose second argument is a callback function. A shell-style name called with a bare program, as
- * in `exec('gh', args, options)`, is taken to be an injected `execFile` (`exec = execFileSync`).
+ * shell-style name (`exec`, `execSync`, `execAsync`) whose command string carries arguments. A
+ * shell-style name called with a bare program, as in `exec('gh', args, options)`, is taken to be an
+ * injected `execFile` (`exec = execFileSync`), and its argument list is read as `execFile` reads
+ * it, so `exec('git', ['fetch'])` is a git fetch.
  * @param {import('acorn').Node} call
  * @param {typeof DEFAULT_OPTIONS.js} options
  * @returns {{ shellStyle: boolean, label: string, callee: import('acorn').Node, args: import('acorn').Node[] }|null}
@@ -62,16 +63,14 @@ export function networkProcessCall(call, options) {
   if (!options.processFunctions.includes(name)) {
     return null;
   }
-  const command = processCommand(call, name);
-  const label = command && remoteProcessLabel(command, options);
-  if (!label) {
-    return null;
-  }
   // Same name test as `processCommand` in remote-call-retry uses for a shell command line.
   const shellName = name.startsWith('exec') && !name.startsWith('execFile');
-  const callback = FUNCTION_TYPES.includes(call.arguments[1]?.type);
-  const shellStyle = shellName && (command.args.length > 0 || callback);
-  return { shellStyle, label: `${name}: ${label}`, callee: call.callee, args: call.arguments };
+  const shellCommand = shellName ? processCommand(call, name) : null;
+  const shellStyle = shellCommand !== null && shellCommand.args.length > 0;
+  // An injected execFile called through a shell-style name passes its argument list as execFile does.
+  const command = shellStyle ? shellCommand : processCommand(call, shellName ? 'execFile' : name);
+  const label = command && remoteProcessLabel(command, options);
+  return label ? { shellStyle, label: `${name}: ${label}`, callee: call.callee, args: call.arguments } : null;
 }
 
 /**
@@ -118,7 +117,8 @@ function disablesTimeout(value) {
  * A shell-style call takes options only there: its third argument is the callback. Otherwise the
  * second argument is taken to be the argument list, as in `execFile(file, args, options)`, and the
  * options are the third argument. A spread argument in the second position hides where the options
- * are, so there are none to read.
+ * are, and a function there is the callback (`execFile(file, callback)`), so there are none to read.
+ * A variable in the second position is taken to be the argument list.
  * @param {(import('acorn').Node|null)[]} args
  * @param {boolean} shellStyle - Whether the call is `exec(command, options, callback)` shaped
  * @returns {import('acorn').Node|null}
@@ -128,7 +128,7 @@ function optionsArgument(args, shellStyle) {
   if (second?.type === 'ObjectExpression') {
     return second;
   }
-  if (second?.type === 'SpreadElement' || shellStyle) {
+  if (second?.type === 'SpreadElement' || FUNCTION_TYPES.includes(second?.type) || shellStyle) {
     return null;
   }
   return args[2] ?? null;

@@ -383,6 +383,18 @@ describe('remote-call-timeout', () => {
     assert.equal(networkStatus("exec('gh', args)"), 'missing');
     assert.equal(network("exec('gh', args)").shellStyle, false);
     assert.equal(network("exec('git fetch')").shellStyle, true);
+    // Its argument list is read as execFile reads it.
+    assert.equal(network("exec('git', ['fetch', 'origin'])").label, 'exec: git fetch');
+    assert.equal(networkStatus("exec('git', ['fetch', 'origin'])"), 'missing');
+    assert.equal(network("exec('git', ['status'])"), null);
+    assert.equal(network('exec(command, args)'), null);
+  });
+
+  test('reads no options after a callback in the second position', () => {
+    assert.equal(status("f('gh', () => {}, { timeout: 1000 })"), 'missing');
+    assert.equal(status("f('gh', function done() {}, { timeout: 1000 })"), 'missing');
+    // A variable there is taken to be the argument list, as in exec('gh', args, options).
+    assert.equal(status("f('gh', args, { timeout: 1000 })"), 'ok');
   });
 
   test('reports a timeout getter, setter or method, which cannot be read', () => {
@@ -406,6 +418,7 @@ describe('remote-call-timeout', () => {
           "export const f = () => exec('git fetch', { get timeout() { return 1; } });",
           "export const g = (done) => exec('git fetch', done, { timeout: 1 });",
           "export const h = (exec, args) => exec('gh', args, { timeout: 1 });",
+          "export const i = (exec) => exec('git', ['push']);",
           '',
         ].join('\n'),
       },
@@ -419,6 +432,7 @@ describe('remote-call-timeout', () => {
         '5:e:child process `execFileSync: git fetch` has a spread or computed key after its `timeout` that may override it; put `timeout` last',
         '6:f:child process `exec: git fetch` sets `timeout` with a getter, setter or method, which cannot be checked; use a plain `timeout` property',
         '7:g:child process `exec: git fetch` has no `timeout`; pass one in an options object literal at the call',
+        '9:i:child process `exec: git push` has no `timeout`; pass one in an options object literal at the call',
       ],
     );
   });
