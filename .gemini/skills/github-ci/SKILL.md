@@ -1,6 +1,6 @@
 ---
 name: github-ci
-description: Inspect, troubleshoot, and resolve GitHub Action workflow failures. Use this skill whenever a CI check fails, when you need to list workflow runs (by branch, workflow, or repository), view a run's jobs and steps, grep a run's job logs with context, check failed runs, download job/step logs, or search/grep through downloaded log files to identify compilation or testing errors, instead of gh run list, gh run view, or gh run view --log piped into grep.
+description: Inspect, troubleshoot, and resolve GitHub Action workflow failures, and run workflows manually. Use this skill whenever a CI check fails, when you need to list workflow runs (by branch, workflow, or repository), view a run's jobs and steps, grep a run's job logs with context, check failed runs, download job/step logs, search/grep through downloaded log files to identify compilation or testing errors, or dispatch a workflow that has a workflow_dispatch trigger, instead of gh run list, gh run view, gh run view --log piped into grep, or gh workflow run.
 ---
 
 # GitHub CI / Actions Troubleshooting
@@ -19,6 +19,7 @@ The `github-ci` skill provides tools to investigate and resolve failed GitHub Ac
 | `gh run view <id> --log \| grep -i "text" -C 5`                 | `view_run.js <id\|url> --grep "text" -i -C 5`                 |
 | `gh run view <id> --log-failed`                                 | `view_run.js <id> --failed --log` or `get_failed_log.js <id>` |
 | `gh run view <id> --log` saved to files                         | `download_logs.js <id>`                                       |
+| `gh workflow run <workflow> --ref <ref> -f key=value`           | `dispatch_workflow.js <workflow> -r <ref> -f key=value --yes` |
 
 Without a branch argument, `list_runs.js` and `find_failed_runs.js` show only runs of the current local branch; pass `all` (or `-b <branch>`) to match `gh run list`, which covers every branch. `download_logs.js` saves job logs only; no script downloads run artifacts, and the `block-restricted-commands` hook denies `gh run download`.
 
@@ -155,3 +156,19 @@ Put `--` before the arguments when the pattern starts with `-`:
 ```bash
 node ./scripts/search_logs.js -- <logs_directory> '--- FAIL'
 ```
+
+### 7. Dispatch a Workflow Manually
+
+To run a workflow that has a `workflow_dispatch` trigger (replaces `gh workflow run`). The workflow is a name, file name, or ID. Without `--yes` the script only prints a preview: the workflow, the ref, the inputs to send, and the defaults GitHub will apply. Check the preview, then run the same command with `--yes`:
+
+```bash
+node ./scripts/dispatch_workflow.js ci.yml -r main -f debug=true
+node ./scripts/dispatch_workflow.js ci.yml -r main -f debug=true --yes
+```
+
+- The run uses the workflow file **as it is at the ref** (default: the repository's default branch). The ref must exist in the target repository, so a branch that only exists on your fork cannot be dispatched upstream.
+- Inputs are checked against the workflow file at that ref before anything is sent: unknown inputs, missing required inputs, and invalid `boolean`, `number`, or `choice` values are errors.
+- **Policy:** workflows matching `project.workflowDispatch.deny` in `.gemini/settings.json` (file names, paths, or globs; `*` denies every workflow) are refused on every ref, even for a preview. The check fails closed: when the file cannot be read or the key is missing or malformed, every dispatch is refused. `[]` denies nothing. Agents cannot change this setting, and there is no override flag.
+- A dispatch is sent once. Only failures where the request never reached GitHub (connection refused, DNS failure, rate limiting) are retried. After any other error the run may still have started, so check with `list_runs.js -w <workflow>` before trying again.
+- On success the script prints the run ID and URL, and the `view_run.js` command to follow it. Add `--json` for structured output and `-R owner/repo` for another repository.
+- Exit codes: `0` preview printed or workflow dispatched, `1` error, `2` refused by the policy.

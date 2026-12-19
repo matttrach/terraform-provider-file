@@ -95,6 +95,7 @@ test('github-ci CLI - a failure in main is reported by the entry-point catch', a
 
   // Without a token these fail in getOctokit, before any request is made.
   const noToken = [
+    ['dispatch_workflow.js', ['ci.yml', '-R', 'octo/demo']],
     ['download_logs.js', ['123', '-R', 'octo/demo']],
     ['find_failed_runs.js', ['-R', 'octo/demo']],
     ['get_failed_log.js', ['123']],
@@ -117,6 +118,15 @@ test('github-ci CLI - a failure in main is reported by the entry-point catch', a
       assert.match(result.stderr, /❌ stdout is closed/);
     });
   }
+
+  await t.test('dispatch_workflow.js prints help and exits 1 on a bad argument', async () => {
+    const help = await runScript('dispatch_workflow.js', ['--help'], { env: fixtures.env });
+    assert.strictEqual(help.code, 0, help.stderr);
+    assert.match(help.stdout, /Usage: dispatch_workflow\.js <workflow>/);
+    const bad = await runScript('dispatch_workflow.js', ['ci.yml', '--bogus'], { env: fixtures.env });
+    assert.strictEqual(bad.code, 1);
+    assert.match(bad.stderr, /❌ Unknown option: --bogus/);
+  });
 });
 
 test('github-ci CLI - view_run.js prints a run fetched from a fake GitHub API', async (t) => {
