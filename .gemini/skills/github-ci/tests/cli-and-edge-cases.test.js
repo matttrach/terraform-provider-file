@@ -159,7 +159,8 @@ test('github-ci CLI - view_run.js prints a run fetched from a fake GitHub API', 
     FAKE_GITHUB_ROUTES: JSON.stringify(routes),
     FAKE_GITHUB_LOG: log,
   };
-  const view = (args) => runScript('view_run.js', args, { env, preload: fixtures.fakeFetch });
+  const view = (args, extraEnv = {}) =>
+    runScript('view_run.js', args, { env: { ...env, ...extraEnv }, preload: fixtures.fakeFetch });
 
   await t.test('--json prints the run and its jobs', async () => {
     const result = await view(['123', '-R', 'octo/demo', '--json']);
@@ -171,7 +172,8 @@ test('github-ci CLI - view_run.js prints a run fetched from a fake GitHub API', 
   });
 
   await t.test('a run URL sets the repository for the text output', async () => {
-    const result = await view(['https://github.com/octo/demo/actions/runs/123']);
+    // GH_REPO names another repository, so only the URL can lead to octo/demo.
+    const result = await view(['https://github.com/octo/demo/actions/runs/123'], { GH_REPO: 'other/repo' });
     assert.strictEqual(result.code, 0, result.stderr);
     assert.match(result.stdout, /^Run: {6}CI #7 \(attempt 1\) \[id 123\]$/m);
     assert.match(result.stdout, /^Title: {4}Fix the build$/m);
