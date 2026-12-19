@@ -1924,37 +1924,7 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getAuthToken",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn.hook",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
       "symbol": "getOctokit/createDynamicAuth/authStrategy/authFn",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth/authStrategy",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/createDynamicAuth",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-ci/scripts/auth.js",
-      "symbol": "getOctokit/octokit.graphql",
       "detail": ""
     },
     {
