@@ -2,6 +2,7 @@ import * as architectureDocs from './architecture-docs.js';
 import * as catchBinding from './catch-binding.js';
 import * as noUntestedCode from './no-untested-code.js';
 import * as remoteCallRetry from './remote-call-retry.js';
+import * as remoteCallTimeout from './remote-call-timeout.js';
 import * as skillDocs from './skill-docs.js';
 import * as testSize from './test-size.js';
 
@@ -16,6 +17,7 @@ export const RULES = Object.freeze([
   catchBinding,
   noUntestedCode,
   remoteCallRetry,
+  remoteCallTimeout,
   skillDocs,
   testSize,
 ]);

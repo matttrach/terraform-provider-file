@@ -7,6 +7,7 @@ import { URL } from 'node:url';
 import {
   assertPrUrlRepo,
   describePrLookup,
+  GH_TIMEOUT_MS,
   getCurrentBranch,
   getCurrentPRNumber,
   getHeadOwner,
@@ -838,6 +839,29 @@ test('github-pr skill - getCurrentPRNumber unit tests', async (t) => {
       /Bad credentials/,
     );
     assert.strictEqual(ghArgs[2], 'feature/x');
+  });
+
+  await t.test('bounds the gh fallback with a timeout', async () => {
+    let ghOptions = null;
+    mockMethod(t, sys, 'execFileAsync', async (cmd, args, options) => {
+      if (cmd === 'git' && args.includes('--show-current')) {
+        return { stdout: 'feature/x\n' };
+      }
+      if (cmd === 'gh') {
+        ghOptions = options;
+        return { stdout: JSON.stringify({ number: 42, state: 'OPEN', headRepositoryOwner: { login: 'me' } }) };
+      }
+      return { stdout: '' };
+    });
+    const mockOctokit = {
+      paginate: async () => {
+        throw Object.assign(new Error('Bad credentials'), { status: 401 });
+      },
+      rest: { pulls: { list: async () => ({ data: [] }) } },
+    };
+    assert.strictEqual(await getCurrentPRNumber(mockOctokit, { owner: 'org', repo: 'repo', headOwner: 'me' }), 42);
+    assert.strictEqual(GH_TIMEOUT_MS, 60_000);
+    assert.deepStrictEqual(ghOptions, { timeout: GH_TIMEOUT_MS });
   });
 
   await t.test('ignores a closed or merged PR from the gh fallback', async () => {
