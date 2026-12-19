@@ -351,6 +351,7 @@ The hard maximum is ${LIMITS.lines} changed lines or ${LIMITS.files} files. It i
 aim for small PRs with one concern each. The report groups files by area (provider,
 agent tooling, CI, dev environment, other) and warns when more than one area is touched.
 It lists renames and warns when they come with content changes, which belong in another PR.
+create_pr.js runs this check before it opens a PR.
 
 Options:
   -b, --base <ref>             Base ref (default: origin/main)

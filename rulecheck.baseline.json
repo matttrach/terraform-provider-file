@@ -640,12 +640,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/tools/exercise/exercise-agents.js",
-      "symbol": "main/onText",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/exercise/exercise-agents.js",
       "symbol": "main",
       "detail": ""
     },
@@ -689,12 +683,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/tools/sync/gemini-dir-update.js",
       "symbol": "isLocalOrExcluded",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/sync/gemini-dir-update.js",
-      "symbol": "isMainModule",
       "detail": ""
     },
     {
@@ -844,12 +832,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
-      "symbol": "get",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "initializeAgentRunner",
       "detail": ""
     },
@@ -857,12 +839,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
       "symbol": "isMaxTurnsError",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/lib/agent-runner.js",
-      "symbol": "isQuotaError",
       "detail": ""
     },
     {
@@ -1204,12 +1180,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/tools/orchestrator/orchestrator.js",
-      "symbol": "getGitDiff",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/tools/orchestrator/orchestrator.js",
       "symbol": "getReadline",
       "detail": ""
     },
@@ -1361,12 +1331,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/skills/code-validation/scripts/test.js",
       "symbol": "runComposite",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/code-validation/scripts/test.js",
-      "symbol": "runMakeMode",
       "detail": ""
     },
     {
@@ -2295,24 +2259,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "parseCreateArgs",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/github-pr/scripts/create_pr.js",
-      "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/find_pr.js",
       "symbol": "<module>",
       "detail": ""
@@ -2549,12 +2495,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/skills/github-pr/scripts/respond_comment.js",
       "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/create-push-tag.js",
-      "symbol": "default",
       "detail": ""
     },
     {
