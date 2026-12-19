@@ -36,8 +36,15 @@ test('product-paths.js', async (t) => {
     assert.strictEqual(touchesProduct(['docs/a.md'], []), true);
   });
 
+  await t.test('treats a root prefix of only slashes as covering every path', () => {
+    assert.deepStrictEqual(parseProductPaths('/'), ['/']);
+    assert.strictEqual(touchesProduct(['docs/a.md'], ['/']), true);
+    assert.strictEqual(touchesProduct(['main.go'], ['//']), true);
+  });
+
   await t.test('formats labels for messages', () => {
     assert.strictEqual(describeProductPaths(['a/', 'b/']), "'a/', 'b/'");
+    assert.strictEqual(describeProductPaths([]), 'the repository (every path is product)');
     assert.strictEqual(nonProductLabel(['a/']), "Non-product change (outside 'a/')");
     assert.strictEqual(nonProductLabel([]), 'Non-product change');
   });

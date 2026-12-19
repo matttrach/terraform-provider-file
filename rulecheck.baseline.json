@@ -2577,12 +2577,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".github/workflows/scripts/create-push-tag.js",
-      "symbol": "default",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".github/workflows/scripts/get-target-pr.js",
       "symbol": "default",
       "detail": ""
