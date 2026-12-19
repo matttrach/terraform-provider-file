@@ -32,12 +32,20 @@ export const DEFAULT_OPTIONS = Object.freeze({
   },
 });
 
+/** Node types of a function written at the call, such as a callback. */
+const FUNCTION_TYPES = ['ArrowFunctionExpression', 'FunctionExpression'];
+
 /**
  * Recognizes a child-process call that reaches the network. A call made through `.call`, `.apply` or
  * `.bind` is unwrapped, so its arguments are the ones forwarded to the process function.
+ *
+ * `shellStyle` is true when the call has the shape of `exec(command, options, callback)`: a
+ * shell-style name (`exec`, `execSync`, `execAsync`) whose command string carries arguments, or
+ * whose second argument is a callback function. A shell-style name called with a bare program, as
+ * in `exec('gh', args, options)`, is taken to be an injected `execFile` (`exec = execFileSync`).
  * @param {import('acorn').Node} call
  * @param {typeof DEFAULT_OPTIONS.js} options
- * @returns {{ label: string, callee: import('acorn').Node, args: import('acorn').Node[] }|null}
+ * @returns {{ shellStyle: boolean, label: string, callee: import('acorn').Node, args: import('acorn').Node[] }|null}
  */
 export function networkProcessCall(call, options) {
   const name = calleeName(call.callee);
@@ -56,7 +64,14 @@ export function networkProcessCall(call, options) {
   }
   const command = processCommand(call, name);
   const label = command && remoteProcessLabel(command, options);
-  return label ? { label: `${name}: ${label}`, callee: call.callee, args: call.arguments } : null;
+  if (!label) {
+    return null;
+  }
+  // Same name test as `processCommand` in remote-call-retry uses for a shell command line.
+  const shellName = name.startsWith('exec') && !name.startsWith('execFile');
+  const callback = FUNCTION_TYPES.includes(call.arguments[1]?.type);
+  const shellStyle = shellName && (command.args.length > 0 || callback);
+  return { shellStyle, label: `${name}: ${label}`, callee: call.callee, args: call.arguments };
 }
 
 /**
@@ -100,18 +115,20 @@ function disablesTimeout(value) {
 /**
  * Finds the argument that the child_process functions read as options. The second argument is the
  * options when it is an object literal, as in `exec(command, options)` or `execFile(file, options)`.
- * Otherwise the second argument is taken to be the argument list, as in
- * `execFile(file, args, options)`, and the options are the third argument. A spread argument in
- * the second position hides where the options are, so there are none to read.
+ * A shell-style call takes options only there: its third argument is the callback. Otherwise the
+ * second argument is taken to be the argument list, as in `execFile(file, args, options)`, and the
+ * options are the third argument. A spread argument in the second position hides where the options
+ * are, so there are none to read.
  * @param {(import('acorn').Node|null)[]} args
+ * @param {boolean} shellStyle - Whether the call is `exec(command, options, callback)` shaped
  * @returns {import('acorn').Node|null}
  */
-function optionsArgument(args) {
+function optionsArgument(args, shellStyle) {
   const second = args[1];
   if (second?.type === 'ObjectExpression') {
     return second;
   }
-  if (second?.type === 'SpreadElement') {
+  if (second?.type === 'SpreadElement' || shellStyle) {
     return null;
   }
   return args[2] ?? null;
@@ -122,14 +139,15 @@ function optionsArgument(args) {
  * literal in the options position is read: a `timeout` key in it passes, whatever its value (a
  * constant, a variable or an expression) unless the value turns the timeout off. Options passed as
  * a variable, a call result or a spread argument, or placed after a callback, cannot be read, so
- * they do not pass. A spread or a computed key inside the object literal is allowed before the
- * `timeout` key; after it, it may override the timeout, so the call does not pass until a later
- * `timeout` key.
+ * they do not pass. A `timeout` getter, setter or method cannot be read either. A spread or a
+ * computed key inside the object literal is allowed before the `timeout` key; after it, it may
+ * override the timeout, so the call does not pass until a later `timeout` key.
  * @param {(import('acorn').Node|null)[]} args
- * @returns {'ok'|'missing'|'disabled'|'overridden'}
+ * @param {boolean} [shellStyle] - Whether the call is `exec(command, options, callback)` shaped
+ * @returns {'ok'|'missing'|'disabled'|'overridden'|'unreadable'}
  */
-export function timeoutStatus(args) {
-  const options = optionsArgument(args);
+export function timeoutStatus(args, shellStyle = false) {
+  const options = optionsArgument(args, shellStyle);
   if (options?.type !== 'ObjectExpression') {
     return 'missing';
   }
@@ -138,7 +156,9 @@ export function timeoutStatus(args) {
     const key = prop.type === 'SpreadElement' ? null : keyName(prop.key, prop.computed);
     // A spread, or a computed key whose name is not known from the source, may set `timeout`.
     const unknownKey = key === null || (prop.computed && key === '[computed]');
-    if (key === 'timeout') {
+    if (key === 'timeout' && (prop.kind !== 'init' || prop.method)) {
+      status = 'unreadable';
+    } else if (key === 'timeout') {
       status = disablesTimeout(prop.value) ? 'disabled' : 'ok';
     } else if (unknownKey && status !== 'missing') {
       status = 'overridden';
@@ -154,6 +174,8 @@ const MESSAGES = {
   disabled: (label) => `child process \`${label}\` turns its timeout off; pass a finite \`timeout\` in milliseconds`,
   overridden: (label) =>
     `child process \`${label}\` has a spread or computed key after its \`timeout\` that may override it; put \`timeout\` last`,
+  unreadable: (label) =>
+    `child process \`${label}\` sets \`timeout\` with a getter, setter or method, which cannot be checked; use a plain \`timeout\` property`,
 };
 
 /**
@@ -174,7 +196,7 @@ function checkJsFile(ctx, file, options) {
     if (call === null || options.timeoutWrappers.includes(dottedName(call.callee))) {
       continue;
     }
-    const status = timeoutStatus(call.args);
+    const status = timeoutStatus(call.args, call.shellStyle);
     if (status === 'ok') {
       continue;
     }

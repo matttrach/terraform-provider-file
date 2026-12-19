@@ -26,6 +26,11 @@ export function shellCommandWithCallback(done) {
   return exec('git ls-remote origin', { timeout: GH_TIMEOUT_MS }, done);
 }
 
+// A shell-style name called with a bare program is an injected execFile (`exec = execFileSync`).
+export function injectedExecFile(args, exec = execFileSync) {
+  return exec('gh', ['api', ...args], { timeout: GH_TIMEOUT_MS });
+}
+
 export function optionsWithoutArguments(key) {
   execFileSync('gh', { timeout: GH_TIMEOUT_MS });
   return execFileSync('git', ['fetch'], { [key]: 1, ['env']: {}, timeout: GH_TIMEOUT_MS });

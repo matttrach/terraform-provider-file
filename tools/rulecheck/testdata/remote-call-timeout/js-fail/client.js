@@ -44,7 +44,14 @@ export function computedKeyAfterTimeout(key) {
 export function timeoutOutsideTheOptions(rest, done) {
   execFile('git', ['fetch'], done, { timeout: 60_000 }); // want: remote-call-timeout
   execFileSync('git', ['fetch'], { env: {} }, { timeout: 60_000 }); // want: remote-call-timeout
+  exec('git fetch', done, { timeout: 60_000 }); // want: remote-call-timeout
   return execFileSync('git', ['fetch'], ...rest, { timeout: 60_000 }); // want: remote-call-timeout
+}
+
+export function timeoutAccessors() {
+  execFileSync('git', ['fetch'], { get timeout() {} }); // want: remote-call-timeout
+  execFileSync('git', ['fetch'], { timeout() {} }); // want: remote-call-timeout
+  return execFileSync('git', ['fetch'], { set timeout(value) {} }); // want: remote-call-timeout
 }
 
 export function shellCommands(done) {

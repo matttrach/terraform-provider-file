@@ -276,6 +276,10 @@ describe('remote-call-timeout', () => {
   const options = TIMEOUT_OPTIONS.js;
   const network = (code) => networkProcessCall(call(code), options);
   const status = (code) => timeoutStatus(call(code).arguments);
+  const networkStatus = (code) => {
+    const found = network(code);
+    return timeoutStatus(found.args, found.shellStyle);
+  };
 
   test('recognizes network child processes the way remote-call-retry does', () => {
     assert.equal(network("execFileSync('gh', ['pr', 'view'])").label, 'execFileSync: gh pr view');
@@ -358,6 +362,37 @@ describe('remote-call-timeout', () => {
     assert.equal(status("f('git')"), 'missing');
   });
 
+  test('reads shell-style options only from the second argument', () => {
+    // exec, execSync and execAsync take (command, options, callback): the third argument is the callback.
+    assert.equal(networkStatus("exec('git fetch', { timeout: 1000 }, done)"), 'ok');
+    assert.equal(networkStatus("exec('git fetch', done, { timeout: 1000 })"), 'missing');
+    assert.equal(networkStatus("execSync('git fetch', options, { timeout: 1000 })"), 'missing');
+    assert.equal(networkStatus('execAsync(`git fetch ${remote}`, options, { timeout: 1000 })'), 'missing');
+    assert.equal(networkStatus("exec('gh', () => {}, { timeout: 1000 })"), 'missing');
+    assert.equal(networkStatus("exec('gh', function done() {}, { timeout: 1000 })"), 'missing');
+    assert.equal(networkStatus("execAsync('git fetch', ...rest)"), 'missing');
+    assert.equal(networkStatus("execFile('gh', args, { timeout: 1000 })"), 'ok');
+    assert.equal(networkStatus("execFileSync('gh', args, { timeout: 1000 })"), 'ok');
+    assert.equal(networkStatus("spawn('gh', args, { timeout: 1000 })"), 'ok');
+  });
+
+  test('reads an exec call with a bare program as an injected execFile', () => {
+    // A parameter named `exec` often holds execFile (`exec = execFileSync`), called as exec(file, args, options).
+    assert.equal(networkStatus("exec('gh', ['api', ...args], { timeout: 1000 })"), 'ok');
+    assert.equal(networkStatus("exec('gh', args, { env, timeout: 1000 })"), 'ok');
+    assert.equal(networkStatus("exec('gh', args)"), 'missing');
+    assert.equal(network("exec('gh', args)").shellStyle, false);
+    assert.equal(network("exec('git fetch')").shellStyle, true);
+  });
+
+  test('reports a timeout getter, setter or method, which cannot be read', () => {
+    assert.equal(status("f('git', ['push'], { get timeout() { return 1000; } })"), 'unreadable');
+    assert.equal(status("f('git', ['push'], { set timeout(value) {} })"), 'unreadable');
+    assert.equal(status("f('git', ['push'], { timeout() { return 1000; } })"), 'unreadable');
+    assert.equal(status("f('git', ['push'], { get timeout() { return 1000; }, timeout: 1000 })"), 'ok');
+    assert.equal(status("f('git', ['push'], { timeout: 1000, get env() { return {}; } })"), 'ok');
+  });
+
   test('skips configured timeout wrappers and reports the rest', async () => {
     const result = await runOne(
       'remote-call-timeout',
@@ -368,6 +403,9 @@ describe('remote-call-timeout', () => {
           "export const c = () => execFileSync('git', ['fetch'], { timeout: 0 });",
           "export const d = () => execFileSync('git', ['fetch'], { timeout: 1 });",
           "export const e = (base) => execFileSync('git', ['fetch'], { timeout: 1, ...base });",
+          "export const f = () => exec('git fetch', { get timeout() { return 1; } });",
+          "export const g = (done) => exec('git fetch', done, { timeout: 1 });",
+          "export const h = (exec, args) => exec('gh', args, { timeout: 1 });",
           '',
         ].join('\n'),
       },
@@ -379,6 +417,8 @@ describe('remote-call-timeout', () => {
         '2:b:child process `execFile: gh` has no `timeout`; pass one in an options object literal at the call',
         '3:c:child process `execFileSync: git fetch` turns its timeout off; pass a finite `timeout` in milliseconds',
         '5:e:child process `execFileSync: git fetch` has a spread or computed key after its `timeout` that may override it; put `timeout` last',
+        '6:f:child process `exec: git fetch` sets `timeout` with a getter, setter or method, which cannot be checked; use a plain `timeout` property',
+        '7:g:child process `exec: git fetch` has no `timeout`; pass one in an options object literal at the call',
       ],
     );
   });

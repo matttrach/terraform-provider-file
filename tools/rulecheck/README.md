@@ -115,8 +115,14 @@ produces a byte-identical report.
   `gh` exemptions (`auth token`, `help`, `version` only read local state). A call passes when its options argument is
   an object literal with a `timeout` key, whatever its value (a number, a constant, a variable). The options argument
   is the second argument when that is an object literal (`exec(command, options)`), otherwise the third
-  (`execFile(file, args, options)`), as `child_process` reads them; an object literal elsewhere, such as after a
-  callback, is not read. Options the rule cannot see (a variable, a call result, a spread argument such as
+  (`execFile(file, args, options)`), as `child_process` reads them. A shell-style call to `exec`, `execSync` or
+  `execAsync` reads options only from the second argument, because its third is the callback. A call counts as
+  shell-style when its command string carries arguments (`exec('git fetch', ...)`) or its second argument is a
+  function; one with a bare program, such as `exec('gh', args, options)`, is read as an injected `execFile`
+  (`exec = execFileSync`), so a bare-program `exec` with a callback variable as its second argument is not caught. An
+  object literal elsewhere, such
+  as after a callback, is not read. A `timeout` getter, setter or method cannot be checked and is reported. Options the
+  rule cannot see (a variable, a call result, a spread argument such as
   `exec('gh', args, ...rest)`) are reported, so pass them as a literal: `{ ...base, timeout: GH_TIMEOUT_MS }` is fine,
   because the spread comes before the visible `timeout` key. A spread or a computed key such as `[key]` after the
   `timeout` key may override it, so `{ timeout: GH_TIMEOUT_MS, ...base }` is reported. When a key repeats, the last
