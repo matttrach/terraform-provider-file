@@ -69,6 +69,9 @@ function mockMethod(t, obj, name, ...rest) {
   return t.mock.method(obj, name, ...rest);
 }
 
+/** withRetry options that skip the backoff waits. */
+const NO_WAIT = { sleep: async () => {} };
+
 function withEnv(vars, fn) {
   const saved = {};
   for (const key of Object.keys(vars)) {
@@ -853,6 +856,7 @@ test('github-issues skill - read_issue', async (t) => {
   });
 
   await t.test('fetchRelated reports partial failures without throwing', async () => {
+    let timelineCalls = 0;
     const octokit = {
       graphql: async () => {
         throw new Error('field not available');
@@ -860,15 +864,100 @@ test('github-issues skill - read_issue', async (t) => {
       rest: {
         issues: {
           listEventsForTimeline: async () => {
+            timelineCalls++;
             throw new Error('rate limited');
           },
         },
       },
     };
-    const related = await fetchRelated({ octokit, owner: 'o', repo: 'r', number: 2 });
+    const related = await fetchRelated({ octokit, owner: 'o', repo: 'r', number: 2, retry: NO_WAIT });
     assert.strictEqual(related.errors.length, 2);
     assert.match(related.errors[0], /field not available/);
     assert.match(related.errors[1], /rate limited/);
+    // A rate-limited timeline request is retried before it is reported
+    assert.strictEqual(timelineCalls, 4);
+  });
+
+  await t.test('readIssue, fetchRelated and fetchProjects tolerate missing optional fields', async () => {
+    const events = [
+      {
+        event: 'cross-referenced',
+        actor: { login: 'a' },
+        created_at: 't1',
+        source: {
+          issue: { number: 7, title: 'PR', state: 'closed', html_url: 'u7', pull_request: { merged_at: 'm' } },
+        },
+      },
+      { event: 'cross-referenced', source: { issue: { number: 8, title: 'I', state: 'open', html_url: 'u8' } } },
+      { event: 'referenced', commit_id: 'abc' },
+      { event: 'closed', commit_id: 'old', actor: { login: 'c' }, commit_url: 'cu', created_at: 't2' },
+      { event: 'closed', commit_id: 'def' },
+    ];
+    const octokit = {
+      graphql: async () => ({ repository: { issue: {} } }),
+      rest: {
+        issues: {
+          get: async () => ({ data: rawIssue({ comments: undefined, closed_by: { login: 'closer' } }) }),
+          listComments: async () => ({ data: undefined }),
+          listEventsForTimeline: async () => ({ data: events }),
+        },
+      },
+    };
+    const related = await fetchRelated({ octokit, owner: 'o', repo: 'r', number: 2 });
+    assert.deepStrictEqual(
+      related.crossReferences.map((x) => [x.repository, x.state, x.referenced_by, x.referenced_at]),
+      [
+        ['o/r', 'merged', 'a', 't1'],
+        ['o/r', 'open', null, null],
+      ],
+    );
+    assert.deepStrictEqual(related.referencingCommits, [{ sha: 'abc', url: null, actor: null, created_at: null }]);
+    assert.deepStrictEqual(related.closedByCommit, { sha: 'def', url: null, actor: null, created_at: null });
+
+    // A missing comment count reads as no comments, with or without comments requested
+    const noCount = await readIssue({ octokit, owner: 'o', repo: 'r', number: 1 });
+    assert.strictEqual(noCount.totalComments, 0);
+    assert.strictEqual(noCount.closedBy, 'closer');
+    const omitted = await readIssue({ octokit, owner: 'o', repo: 'r', number: 1, includeComments: false });
+    assert.strictEqual(omitted.totalComments, 0);
+
+    // Pages without data end the comment listing, and bare comments get defaults
+    octokit.rest.issues.get = async () => ({ data: rawIssue({ comments: 3 }) });
+    assert.deepStrictEqual((await readIssue({ octokit, owner: 'o', repo: 'r', number: 1 })).comments, []);
+    assert.deepStrictEqual((await readIssue({ octokit, owner: 'o', repo: 'r', number: 1, last: 2 })).comments, []);
+    octokit.rest.issues.listComments = async () => ({ data: [{ id: 1, html_url: 'c1', body: 'hi' }] });
+    const bare = await readIssue({ octokit, owner: 'o', repo: 'r', number: 1 });
+    assert.deepStrictEqual(bare.comments, [
+      {
+        id: 1,
+        author: 'ghost',
+        author_association: null,
+        created_at: null,
+        updated_at: null,
+        html_url: 'c1',
+        body: 'hi',
+      },
+    ]);
+
+    const projectOctokit = (projectItems) => ({
+      graphql: async () => ({ repository: { issueOrPullRequest: { projectItems } } }),
+    });
+    const noNodes = await fetchProjects({ octokit: projectOctokit({}), owner: 'o', repo: 'r', number: 1 });
+    assert.deepStrictEqual(noNodes, { items: [], errors: [] });
+    const project = { number: 7, title: 'Board', url: 'u', closed: false };
+    const sparse = await fetchProjects({
+      octokit: projectOctokit({ nodes: [{ project }, { project, fieldValues: { pageInfo: { hasNextPage: true } } }] }),
+      owner: 'o',
+      repo: 'r',
+      number: 1,
+    });
+    assert.deepStrictEqual(
+      sparse.items.map((i) => i.fields),
+      [{}, {}],
+    );
+    assert.deepStrictEqual(sparse.errors, [
+      "Only the first 0 field values of project 'Board' were retrieved; some fields may be missing.",
+    ]);
   });
 });
 
@@ -965,6 +1054,75 @@ test('github-issues skill - projects', async (t) => {
       fields: { Status: 'Ready For QA', Points: 3 },
     });
     assert.strictEqual(projects.items[1].archived, true);
+  });
+
+  await t.test('readIssue retries transient comment, timeline and project failures but not a 404', async () => {
+    const calls = [];
+    // Fails the first request to each endpoint with a transient error, then answers
+    const flaky = (name, answer, error = Object.assign(new Error('Bad Gateway'), { status: 502 })) => {
+      return async (...args) => {
+        calls.push(name);
+        if (calls.filter((c) => c === name).length === 1) {
+          throw error;
+        }
+        return answer(...args);
+      };
+    };
+    const comments = Array.from({ length: 150 }, (_, i) => ({ id: i + 1, user: { login: 'u' }, body: `c${i + 1}` }));
+    const octokit = {
+      graphql: async () => ({ repository: { issue: {} } }),
+      rest: {
+        issues: {
+          get: async () => ({ data: rawIssue({ comments: 150 }) }),
+          listComments: flaky('comments', async ({ page, per_page: perPage }) => ({
+            data: comments.slice((page - 1) * perPage, page * perPage),
+          })),
+          listEventsForTimeline: flaky(
+            'timeline',
+            async () => ({ data: [] }),
+            Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+          ),
+        },
+      },
+    };
+    const projectsOctokit = { graphql: flaky('projects', async () => projectsResponse([projectItem()])) };
+    const result = await readIssue({
+      octokit,
+      owner: 'o',
+      repo: 'r',
+      number: 1,
+      related: true,
+      projects: true,
+      getProjectsOctokit: async () => projectsOctokit,
+      retry: NO_WAIT,
+    });
+    assert.strictEqual(result.comments.length, 150);
+    assert.deepStrictEqual(result.related.errors, []);
+    assert.strictEqual(result.projects.items.length, 1);
+    assert.deepStrictEqual(calls, ['comments', 'comments', 'comments', 'timeline', 'timeline', 'projects', 'projects']);
+
+    calls.length = 0;
+    octokit.rest.issues.listComments = flaky('last', async ({ page, per_page: perPage }) => ({
+      data: comments.slice((page - 1) * perPage, page * perPage),
+    }));
+    const tail = await readIssue({ octokit, owner: 'o', repo: 'r', number: 1, last: 2, retry: NO_WAIT });
+    assert.deepStrictEqual(
+      tail.comments.map((c) => c.body),
+      ['c149', 'c150'],
+    );
+    assert.deepStrictEqual(calls, ['last', 'last']);
+
+    const notFound = Object.assign(new Error('Not Found'), { status: 404 });
+    let listed = 0;
+    octokit.rest.issues.listComments = async () => {
+      listed++;
+      throw notFound;
+    };
+    await assert.rejects(
+      readIssue({ octokit, owner: 'o', repo: 'r', number: 1, retry: NO_WAIT }),
+      (err) => err === notFound,
+    );
+    assert.strictEqual(listed, 1);
   });
 
   await t.test('fetchProjects reports projects hidden by missing token access', async () => {
@@ -1402,6 +1560,49 @@ test('github-issues skill - list_projects', async (t) => {
     );
   });
 
+  await t.test('listProjects retries a transient page failure but not a 404', async () => {
+    const calls = [];
+    const octokit = {
+      graphql: async (query, vars) => {
+        calls.push(vars.after);
+        if (calls.length === 2) {
+          throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+        }
+        return vars.after ? page([node(2)]) : page([node(1)], { hasNextPage: true, endCursor: 'c1' });
+      },
+    };
+    const result = await listProjects({ octokit, owner: 'o', retry: NO_WAIT });
+    assert.deepStrictEqual(
+      result.projects.map((p) => p.number),
+      [1, 2],
+    );
+    // The failed second page is requested again with the same cursor
+    assert.deepStrictEqual(calls, [null, 'c1', 'c1']);
+
+    const notFound = Object.assign(new Error('Not Found'), { status: 404 });
+    let missing = 0;
+    const gone = {
+      graphql: async () => {
+        missing++;
+        throw notFound;
+      },
+    };
+    await assert.rejects(listProjects({ octokit: gone, owner: 'o', retry: NO_WAIT }), /Not Found/);
+    assert.strictEqual(missing, 1);
+
+    // An owner without a projects connection lists nothing
+    const none = await listProjects({ octokit: { graphql: async () => ({ repositoryOwner: {} }) }, owner: 'o' });
+    assert.deepStrictEqual(none, { owner: 'o', totalCount: null, projects: [], warnings: [] });
+    // Neither does a connection without nodes or a total count
+    const bare = { repositoryOwner: { login: 'o', projectsV2: { pageInfo: { hasNextPage: false } } } };
+    const empty = await listProjects({ octokit: { graphql: async () => bare }, owner: 'o' });
+    assert.deepStrictEqual(empty, { owner: 'o', totalCount: null, projects: [], warnings: [] });
+    // Without a total count, the unreadable warning counts the hidden nodes
+    const hiddenOnly = { repositoryOwner: { login: 'o', projectsV2: { nodes: [null, null] } } };
+    const unreadable = await listProjects({ octokit: { graphql: async () => hiddenOnly }, owner: 'o' });
+    assert.match(unreadable.warnings[0], /None of the 2 project\(s\) are readable/);
+  });
+
   await t.test('formatProjectList renders projects', () => {
     const text = formatProjectList([
       normalizeProject(node(1, { shortDescription: 'QA board' })),
@@ -1716,6 +1917,35 @@ test('github-issues skill - graphql_query', async (t) => {
 
     await assert.rejects(() => runQuery({ octokit, query: 'mutation { x }' }), /Only read-only queries/);
     assert.strictEqual(requests.length, 2);
+  });
+
+  await t.test('runQuery retries transient failures but not a 404', async () => {
+    let calls = 0;
+    const octokit = {
+      request: async () => {
+        calls++;
+        if (calls === 1) {
+          throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+        }
+        return { data: { data: { viewer: { login: 'me' } } } };
+      },
+    };
+    const data = await runQuery({ octokit, query: '{ viewer { login } }', retry: NO_WAIT });
+    assert.deepStrictEqual(data, { data: { viewer: { login: 'me' } } });
+    assert.strictEqual(calls, 2);
+
+    const notFound = Object.assign(new Error('Not Found'), { status: 404 });
+    let missing = 0;
+    const gone = {
+      request: async () => {
+        missing++;
+        throw notFound;
+      },
+    };
+    await assert.rejects(runQuery({ octokit: gone, query: '{ viewer { login } }', retry: NO_WAIT }), (err) => {
+      return err === notFound;
+    });
+    assert.strictEqual(missing, 1);
   });
 
   await t.test('describeGraphqlErrors names the missing scope', () => {

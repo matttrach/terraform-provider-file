@@ -236,6 +236,37 @@ test('captureGitState untracked files', async (t) => {
       );
     },
   );
+
+  await t.test(
+    'hashUntrackedFiles hashes a symlink by its target and a special file without reading it',
+    { skip: process.platform === 'win32' && 'mkfifo is not available' },
+    async () => {
+      const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ralph-special-')));
+      // git does not list FIFOs, so a fake runner names the entries
+      const runner = async () => ({ stdout: 'link\0fifo\0' });
+      const link = path.join(dir, 'link');
+      const fifo = path.join(dir, 'fifo');
+      try {
+        await fs.symlink('target-a', link);
+        // Reading a FIFO with no writer would block forever
+        execFileSync('mkfifo', [fifo]);
+        const first = await hashUntrackedFiles(runner, dir);
+        assert.match(first, /^[0-9a-f]{64}$/);
+        assert.strictEqual(await hashUntrackedFiles(runner, dir), first);
+
+        await fs.rm(link);
+        await fs.symlink('target-b', link);
+        const retargeted = await hashUntrackedFiles(runner, dir);
+        assert.notStrictEqual(retargeted, first);
+
+        await fs.rm(fifo);
+        await fs.writeFile(fifo, '');
+        assert.notStrictEqual(await hashUntrackedFiles(runner, dir), retargeted);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 test('captureGitState mock execution', async (t) => {
@@ -3110,6 +3141,7 @@ Validate nil pointer before lookup.
       { id: 3, reason: 'Would break the API' },
     ]);
     assert.deepStrictEqual(extractDeclinedSuggestions(undefined, remaining), []);
+    assert.deepStrictEqual(extractDeclinedSuggestions(null, remaining), []);
   });
 
   await t.test('extractDeclinedSuggestions ignores a decline that copies the prompt placeholder', () => {

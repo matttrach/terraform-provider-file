@@ -45,6 +45,9 @@
         "tags": ["medium"]
       }
     },
+    "skill-docs": {
+      "skillsRoot": ".gemini/skills"
+    },
     "test-size": {
       "tieredRoots": ["test/"]
     },

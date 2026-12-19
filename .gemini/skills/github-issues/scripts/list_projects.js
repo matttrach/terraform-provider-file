@@ -2,6 +2,7 @@
 import { parseArgs } from 'node:util';
 import { describeProjectError, getGhCliOctokit, getRepoDetails, HIDDEN_PROJECT_HINT, isMainModule } from './auth.js';
 import { formatDate } from './list_issues.js';
+import { withRetry } from './lib/with-retry.js';
 
 const PAGE_SIZE = 50;
 const MAX_PAGES = 10;
@@ -97,16 +98,18 @@ export function normalizeProject(node) {
 
 /**
  * Lists the GitHub Projects (v2) owned by a user or organization, most recently
- * updated first. Closed projects are skipped unless `closed` is set.
+ * updated first. Closed projects are skipped unless `closed` is set. Transient
+ * failures of a page request are retried with backoff.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner - User or organization login
  * @param {string} [params.search] - Free-text filter passed to the projects query
  * @param {boolean} [params.closed] - Include closed projects
  * @param {number} [params.limit]
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<{owner: string, totalCount: number|null, projects: object[], warnings: string[]}>}
  */
-export async function listProjects({ octokit, owner, search, closed = false, limit = 30 }) {
+export async function listProjects({ octokit, owner, search, closed = false, limit = 30, retry }) {
   const projects = [];
   const warnings = [];
   let totalCount = null;
@@ -119,8 +122,9 @@ export async function listProjects({ octokit, owner, search, closed = false, lim
 
   for (let page = 0; page < MAX_PAGES && projects.length < limit; page++) {
     let res;
+    const variables = { login: owner, first: PAGE_SIZE, after, search: search || null };
     try {
-      res = await octokit.graphql(PROJECTS_QUERY, { login: owner, first: PAGE_SIZE, after, search: search || null });
+      res = await withRetry(() => octokit.graphql(PROJECTS_QUERY, variables), retry);
     } catch (err) {
       // GitHub can return the readable projects alongside per-field errors; keep them.
       if (!err?.data?.repositoryOwner) {
