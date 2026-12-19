@@ -157,7 +157,7 @@ export async function getRenamedStoppedCommitPaths(git, files) {
       'HEAD',
       '--',
     ]);
-  } catch {
+  } catch (_err) {
     // A root commit has no parent to compare with
     return [];
   }
@@ -222,7 +222,7 @@ export async function getStagedFilesOutsideStoppedCommit(git) {
   try {
     const raw = await git.raw(['diff-tree', '-r', '--root', '--name-only', '--no-commit-id', '-z', 'REBASE_HEAD']);
     inCommit = new Set(raw.split('\0').filter(Boolean));
-  } catch {
+  } catch (_err) {
     // Without REBASE_HEAD every staged file counts as outside the commit
   }
   for (const file of await getRenamedStoppedCommitPaths(git, [...inCommit])) {
@@ -410,7 +410,8 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
     let tracking;
     try {
       tracking = (await git.raw(['rev-parse', '--verify', `${onto}^{commit}`])).trim();
-    } catch {
+    } catch (_err) {
+      // A missing tracking ref cannot match the fetched commit, which is reported below
       tracking = '';
     }
     if (fetched !== tracking) {
@@ -423,8 +424,8 @@ export async function startRebase({ onto, fetch = false, gpgSign = true, cwd = p
   try {
     // `onto` was checked not to start with '-' above; older git does not accept --end-of-options here
     await git.raw(['rev-parse', '--verify', `${onto}^{commit}`]);
-  } catch {
-    throw new Error(`Unknown branch or ref '${onto}'. Run fetch.js first if it is a remote branch.`);
+  } catch (err) {
+    throw new Error(`Unknown branch or ref '${onto}'. Run fetch.js first if it is a remote branch.`, { cause: err });
   }
 
   // Rewritten commits are new commits, so sign them the same way commit.js does. A user's
@@ -551,7 +552,7 @@ export async function rebaseStatus({ cwd = process.cwd() } = {}) {
     if (stoppedAt) {
       result.stoppedAt = stoppedAt;
     }
-  } catch {
+  } catch (_err) {
     // No REBASE_HEAD, e.g. the rebase stopped on an exec or break line
   }
   return result;

@@ -18,6 +18,7 @@ import {
   gitCheckIgnore,
   isLocalOrExcluded,
   listInstalledPaths,
+  listUnmanagedFiles,
   matchesShippedContent,
   OBSOLETE_TARGET_ARTIFACTS,
   parseArgs,
@@ -1714,6 +1715,14 @@ test('gemini-dir-update unit tests', async (t) => {
     assert.strictEqual(await gitCheckIgnore(path.join(tmpBase, 'agents-bare'), ['x']), null);
   });
 
+  await t.test('gitCheckIgnore: resolves null outside a repository even when git cannot read stdin', async () => {
+    const notRepo = path.join(tmpBase, 'check-ignore-not-repo');
+    await fs.mkdir(notRepo, { recursive: true });
+    // More input than a pipe buffers: git exits without reading it, so writing it fails with EPIPE
+    const many = Array.from({ length: 100000 }, (_, i) => `.gemini/skills/some-skill/scripts/file-${i}.js`);
+    assert.strictEqual(await gitCheckIgnore(notRepo, many), null);
+  });
+
   await t.test('runTargetEslint: runs the target eslint --fix on platform files when configured', async () => {
     const target = path.join(tmpBase, 'eslint-target');
     await fs.mkdir(path.join(target, 'node_modules', '.bin'), { recursive: true });
@@ -1873,6 +1882,25 @@ test('gemini-dir-update unit tests', async (t) => {
       await cleanObsoleteFiles(targetDir, { ...opts, alreadyPruned: ['.gemini/agents/quality_assurance.toml'] }),
       [],
     );
+  });
+
+  await t.test('cleanObsoleteFiles ignores manifest entries that point outside .gemini or climb with ..', async () => {
+    const targetDir = path.join(tmpBase, 'clean-unsafe-manifest');
+    const rel = '.gemini/agents/quality_assurance.toml';
+    await fs.mkdir(path.join(targetDir, '.gemini', 'agents'), { recursive: true });
+    await fs.writeFile(path.join(targetDir, rel), 'name = "mine"\n');
+    // 'x/../agents/quality_assurance.toml' would normalize to the obsolete path if it were used
+    const managed = new Set(['', '/agents/quality_assurance.toml', 'x/../agents/quality_assurance.toml']);
+    const skipped = [];
+    const opts = { log: () => {}, managed, skipped, shippedDigests: new Map() };
+    assert.deepStrictEqual(await cleanObsoleteFiles(targetDir, opts), []);
+    assert.deepStrictEqual(skipped, [rel]);
+    assert.strictEqual(await pathExists(path.join(targetDir, rel)), true);
+  });
+
+  await t.test('listUnmanagedFiles: a path removed after it was listed holds no unmanaged files', async () => {
+    const missing = path.join(tmpBase, 'unmanaged-missing', 'gone');
+    assert.deepStrictEqual(await listUnmanagedFiles(missing, 'gone', new Set()), []);
   });
 
   await t.test('updateGemini: dry-run reports nested .gemini and .agents without writing', async () => {

@@ -2009,6 +2009,43 @@ test('explainMissingTool only rewrites a bare spawn ENOENT error', () => {
   assert.deepStrictEqual(explainMissingTool(ok, 'pipe'), ok);
 });
 
+test('explainMissingTool prints the message to stderr when output is inherited', (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const res = explainMissingTool({ success: false, code: 1, stdout: 'partial', stderr: 'spawn rga ENOENT' }, 'inherit');
+  assert.strictEqual(res.code, 127);
+  assert.strictEqual(res.stdout, 'partial');
+  assert.deepStrictEqual(
+    errors.mock.calls.map((c) => c.arguments[0]),
+    [`❌ ${res.stderr}`],
+  );
+});
+
+test('runLint tests prints the fallback warning and failures when output is inherited', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  await withTempRepo({ 'test/go.mod': 'module x\n' }, async (dir) => {
+    const runner = async (cmd) => {
+      if (cmd === 'make' || cmd === 'golangci-lint') {
+        return { success: false, code: 1, stdout: '', stderr: `spawn ${cmd} ENOENT` };
+      }
+      // gofmt -l lists the unformatted files
+      return { success: true, code: 0, stdout: 'a_test.go\n', stderr: '' };
+    };
+    const res = await runLint({ mode: 'tests', cwd: dir, stdio: 'inherit', commandRunner: runner });
+    assert.strictEqual(res.success, false);
+    assert.strictEqual(res.code, 127);
+    assert.match(res.stderr, /'golangci-lint' is not installed or not on PATH/);
+    assert.match(res.stderr, /Go files in test\/ need formatting[^]*a_test\.go/);
+  });
+  const warned = warnings.mock.calls.map((c) => c.arguments[0]);
+  assert.strictEqual(warned.length, 1);
+  assert.match(warned[0], /^⚠️ Warning: 'make' is not installed \(needed for target 'lint-tests'\)/);
+  const printed = errors.mock.calls.map((c) => c.arguments[0]);
+  assert.strictEqual(printed.length, 2);
+  assert.match(printed[0], /^❌ 'golangci-lint' is not installed or not on PATH/);
+  assert.match(printed[1], /^❌ Go files in test\/ need formatting/);
+});
+
 test('listShellScripts skips non-regular files instead of blocking on them', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-fifo-sh-'));
   try {

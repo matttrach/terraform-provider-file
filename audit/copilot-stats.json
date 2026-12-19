@@ -16,10 +16,42 @@
       "duplicate": 5
     },
     {
+      "pr": 475,
+      "recorded": "2026-12-18",
+      "findings": 1,
+      "accepted": 1,
+      "rejected": 0,
+      "duplicate": 0
+    },
+    {
       "pr": 476,
       "recorded": "2026-12-17",
       "findings": 0,
       "accepted": 0,
+      "rejected": 0,
+      "duplicate": 0
+    },
+    {
+      "pr": 477,
+      "recorded": "2026-12-18",
+      "findings": 13,
+      "accepted": 10,
+      "rejected": 2,
+      "duplicate": 1
+    },
+    {
+      "pr": 478,
+      "recorded": "2026-12-18",
+      "findings": 0,
+      "accepted": 0,
+      "rejected": 0,
+      "duplicate": 0
+    },
+    {
+      "pr": 479,
+      "recorded": "2026-12-18",
+      "findings": 3,
+      "accepted": 3,
       "rejected": 0,
       "duplicate": 0
     }
