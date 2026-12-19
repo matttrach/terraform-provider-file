@@ -35,3 +35,6 @@ behavior, which waits for rate limit resets and `Retry-After`.
   so every plan has to be read before apply.
 - Restricting the Actions allow list for this repository needs the organization admins, or a check
   in this repository's CI.
+- Release safety rests on team access: only admins have write access, because a user with write
+  access can dispatch a release from their own branch with an edited workflow. Other teams get
+  triage or less (`infra/access.tf`).
