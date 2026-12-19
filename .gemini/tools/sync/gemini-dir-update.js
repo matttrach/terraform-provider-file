@@ -680,13 +680,14 @@ function hasOwnedDescendant(owned, relDir) {
 /**
  * Lists the files (non-directory entries, symlinks included and not followed) at or under `fullPath`
  * that are not in `owned`. Nothing is excluded, so local files such as `.env` or `*.log` count as
- * unmanaged and protect the tree that holds them.
+ * unmanaged and protect the tree that holds them. A path that no longer exists (removed after
+ * the caller listed it) holds no files.
  * @param {string} fullPath
  * @param {string} relPath - POSIX path of `fullPath` relative to the root `owned` is keyed by
  * @param {Set<string>} owned
  * @returns {Promise<Array<string>>}
  */
-async function listUnmanagedFiles(fullPath, relPath, owned) {
+export async function listUnmanagedFiles(fullPath, relPath, owned) {
   const stat = await lstatOrNull(fullPath);
   if (!stat) {
     return [];

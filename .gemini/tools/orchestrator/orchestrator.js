@@ -367,6 +367,37 @@ export async function restageAndHashReviewedDiff(root, reviewedPaths, scopeFiles
 }
 
 /**
+ * Builds the `verify` callback for commitVerifiedPaths after the review loop: each call stages
+ * the reviewed paths again and reports whether the staged diff of the review scope still has
+ * the reviewed hash.
+ * @param {string} root - Repository root
+ * @param {Array<string>} reviewedPaths - The paths the commit will record
+ * @param {Set<string>} reviewScopeFiles - The review scope, read on each call
+ * @param {string} expectedHash - Hash of the reviewed diff
+ * @param {{getDiff?: (root: string, scopeFiles: Array<string>) => Promise<string>}} [options] - Passed to restageAndHashReviewedDiff
+ * @returns {() => Promise<boolean>}
+ */
+export function reviewedDiffVerifier(root, reviewedPaths, reviewScopeFiles, expectedHash, options = {}) {
+  return async () =>
+    (await restageAndHashReviewedDiff(root, reviewedPaths, Array.from(reviewScopeFiles), options)) === expectedHash;
+}
+
+/**
+ * Builds the `verify` callback for commitVerifiedPaths in Phase 4: each call reports whether the
+ * working-tree diff (getGitDiff, untracked files included) still has the reviewed hash.
+ * @param {string} expectedHash - Hash of the reviewed diff
+ * @param {{getDiff?: () => Promise<string>}} [options] - Injectable for tests
+ * @returns {() => Promise<boolean>}
+ */
+export function workingTreeDiffVerifier(expectedHash, { getDiff = getGitDiff } = {}) {
+  return async () =>
+    crypto
+      .createHash('sha256')
+      .update(stripDiffMetadata(await getDiff()))
+      .digest('hex') === expectedHash;
+}
+
+/**
  * Builds the error shown when the diff hash changes after the reviewed paths were staged again.
  * Staging again changes the index, so the message says so and names the paths, letting the
  * user inspect the staged changes before committing by hand.
@@ -408,7 +439,8 @@ async function gitOutput(root, args, env = process.env) {
 async function resolveHeadCommit(root) {
   try {
     return await gitOutput(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
-  } catch {
+  } catch (_err) {
+    // rev-parse fails when the branch has no commits yet
     return null;
   }
 }
@@ -1601,9 +1633,7 @@ ${activePlanContent}
         console.log(`Auto-committing: "${defaultMsg}"`);
 
         try {
-          const verifyHash = async () =>
-            (await restageAndHashReviewedDiff(repoRoot, reviewedPaths, Array.from(reviewScopeFiles))) ===
-            initialDiffHash;
+          const verifyHash = reviewedDiffVerifier(repoRoot, reviewedPaths, reviewScopeFiles, initialDiffHash);
           const outcome = await commitVerifiedPaths(defaultMsg, repoRoot, reviewedPaths, verifyHash);
           if (!outcome.committed) {
             console.error(verifiedCommitFailureMessage(outcome.reason, restagedMismatchMessage(reviewedPaths)));
@@ -1659,11 +1689,7 @@ ${activePlanContent}
       return;
     }
 
-    const verifyWorkingTreeHash = async () =>
-      crypto
-        .createHash('sha256')
-        .update(stripDiffMetadata(await getGitDiff()))
-        .digest('hex') === initialDiffHash;
+    const verifyWorkingTreeHash = workingTreeDiffVerifier(initialDiffHash);
 
     if (cliOptions.autoCommit) {
       const blockReason = autoCommitBlockReason(loopResult);

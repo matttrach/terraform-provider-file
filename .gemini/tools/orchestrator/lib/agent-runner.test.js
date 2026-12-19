@@ -8,6 +8,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers';
 import {
   flushLogs,
+  getConfiguredModels,
   initializeAgentRunner,
   isAbortError,
   isMaxTurnsError,
@@ -437,6 +438,19 @@ test('agent-runner initialization and logging', async (t) => {
     // Verify flushLogs is idempotent and safe to call when stream is already flushed
     await flushLogs();
   });
+
+  await t.test('getConfiguredModels returns the models initializeAgentRunner loaded', async () => {
+    const config = await initializeAgentRunner();
+    try {
+      assert.deepStrictEqual(getConfiguredModels(), {
+        pro: config.models.pro,
+        flash: config.models.flash,
+        flashLite: config.models.flash_lite,
+      });
+    } finally {
+      await flushLogs();
+    }
+  });
 });
 
 test('isAbortError and uncaughtException handling', async (t) => {
@@ -831,6 +845,79 @@ test('runAgentSession maxTurns override integration', async (t) => {
     assert.strictEqual(watchdog.toolsInFlight, 0);
     assert.strictEqual(active().at(-1).ms, 10);
     watchdog.stop();
+  });
+
+  await t.test('StreamIdleWatchdog starts a new tool count when the next response requests a tool', () => {
+    const timers = [];
+    const watchdog = new StreamIdleWatchdog({
+      idleTimeoutMs: 10,
+      toolTimeoutMs: 1000,
+      setTimer: (fn, ms) => {
+        const timer = { fn, ms, cleared: false };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimer: (timer) => {
+        timer.cleared = true;
+      },
+    });
+    const active = () => timers.filter((tm) => !tm.cleared);
+    watchdog.start();
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'read_file' } });
+    watchdog.onChunk({ type: 'finished' });
+    // The SDK ran the first response's tool before the model answered again
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'read_file' } });
+    assert.strictEqual(watchdog.toolsInFlight, 1);
+    assert.strictEqual(watchdog.timeoutKind, null);
+
+    // Without an onTimeout callback the watchdog still records which timeout fired
+    active().at(-1).fn();
+    assert.strictEqual(watchdog.timedOut, true);
+    assert.strictEqual(watchdog.timeoutKind, 'tool');
+    const err = watchdog.timeoutError();
+    assert.strictEqual(err.code, TOOL_EXECUTION_TIMEOUT_CODE);
+    assert.match(err.message, /Tool execution timeout exceeded/);
+  });
+
+  await t.test('StreamIdleWatchdog arms no timer for a disabled timeout', () => {
+    const timers = [];
+    const watchdog = new StreamIdleWatchdog({
+      idleTimeoutMs: 0,
+      toolTimeoutMs: 0,
+      setTimer: (fn, ms) => {
+        timers.push({ fn, ms });
+        return {};
+      },
+      clearTimer: () => {},
+    });
+    watchdog.start();
+    watchdog.onChunk({ type: 'tool_call_request', value: { name: 'read_file' } });
+    assert.strictEqual(watchdog.toolsInFlight, 1);
+    watchdog.onToolCompleted();
+    assert.deepStrictEqual(timers, []);
+    watchdog.stop();
+  });
+
+  await t.test('StreamIdleWatchdog ignores a timer that fires after stop', () => {
+    const timers = [];
+    const fired = [];
+    const watchdog = new StreamIdleWatchdog({
+      idleTimeoutMs: 10,
+      setTimer: (fn, ms) => {
+        const timer = { fn, ms };
+        timers.push(timer);
+        return timer;
+      },
+      // A callback that was already queued still runs after clearTimeout
+      clearTimer: () => {},
+      onTimeout: (info) => fired.push(info),
+    });
+    watchdog.start();
+    watchdog.stop();
+    timers.at(-1).fn();
+    assert.deepStrictEqual(fired, []);
+    assert.strictEqual(watchdog.timedOut, false);
+    assert.strictEqual(watchdog.timeoutKind, null);
   });
 
   await t.test('tool execution timeouts are not quota errors', () => {

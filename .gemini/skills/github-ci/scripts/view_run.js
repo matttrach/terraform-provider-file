@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { getOctokit, getRepoDetails, parseRepoSpec } from './auth.js';
+import { withRetry } from './lib/with-retry.js';
 import {
   FAILED_JOB_CONCLUSIONS,
   fetchJobLog,
@@ -372,6 +373,7 @@ export function resolveRunTarget(runRef, repoOverride) {
  * @param {boolean} [params.timestamps]
  * @param {number} [params.attempt] - Show this run attempt instead of the latest one
  * @param {boolean} [params.jobIdOnly] - Match `job` by ID only (it came from a /job/<id> URL)
+ * @param {object} [params.retry] - withRetry options for the run and job lookups (test seam)
  * @returns {Promise<{run: object, jobs: Array<object>, totalJobs: number, logs?: Array<object>}>}
  */
 export async function viewRun({
@@ -390,34 +392,44 @@ export async function viewRun({
   timestamps = false,
   attempt,
   jobIdOnly = false,
+  retry,
 }) {
   // Validate the pattern before any API call.
   const matcher = grep !== undefined ? buildLogMatcher(grep, { fixed: fixedStrings, ignoreCase }) : null;
 
   let run;
-  let jobsEndpoint;
   let jobsParams;
   let byJobId = false;
   if (attempt) {
-    ({ data: run } = await octokit.rest.actions.getWorkflowRunAttempt({
-      owner,
-      repo,
-      run_id: runId,
-      attempt_number: attempt,
-    }));
-    jobsEndpoint = octokit.rest.actions.listJobsForWorkflowRunAttempt;
+    ({ data: run } = await withRetry(
+      () =>
+        octokit.rest.actions.getWorkflowRunAttempt({
+          owner,
+          repo,
+          run_id: runId,
+          attempt_number: attempt,
+        }),
+      retry,
+    ));
     jobsParams = { owner, repo, run_id: runId, attempt_number: attempt, per_page: 100 };
   } else {
-    ({ data: run } = await octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: runId }));
-    jobsEndpoint = octokit.rest.actions.listJobsForWorkflowRun;
+    ({ data: run } = await withRetry(() => octokit.rest.actions.getWorkflowRun({ owner, repo, run_id: runId }), retry));
     // A numeric job ID may belong to an earlier attempt (e.g. a job URL from before a re-run),
     // so search every attempt for it; names match only the latest attempt's jobs.
     byJobId = job !== undefined && /^\d+$/.test(String(job).trim());
     jobsParams = { owner, repo, run_id: runId, per_page: 100, filter: byJobId ? 'all' : 'latest' };
   }
-  const allJobs = octokit.paginate
-    ? await octokit.paginate(jobsEndpoint, jobsParams)
-    : (await jobsEndpoint(jobsParams)).data.jobs || [];
+  const allJobs = await withRetry(async () => {
+    if (octokit.paginate) {
+      return attempt
+        ? await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRunAttempt, jobsParams)
+        : await octokit.paginate(octokit.rest.actions.listJobsForWorkflowRun, jobsParams);
+    }
+    const { data } = attempt
+      ? await octokit.rest.actions.listJobsForWorkflowRunAttempt(jobsParams)
+      : await octokit.rest.actions.listJobsForWorkflowRun(jobsParams);
+    return data.jobs || [];
+  }, retry);
   // Jobs from every attempt are only fetched to find a numeric ID; counts and the name
   // fallback use the latest attempt so re-runs are not listed once per attempt.
   const latestJobs =
