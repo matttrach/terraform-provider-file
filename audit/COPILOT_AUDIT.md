@@ -6,16 +6,16 @@ Copilot reviews every pull request as an independent auditor. Each Copilot revie
 
 ## Status
 
-**Not enough data.** Spikes are judged from 10 recorded PRs; 2 so far.
+**Not enough data.** Spikes are judged from 10 recorded PRs; 6 so far.
 
 | Measure                           | Value |
 | --------------------------------- | ----- |
-| Pull requests recorded            | 2     |
-| Copilot findings                  | 69    |
-| Accepted (escapes)                | 50    |
-| Rejected                          | 14    |
-| Duplicate                         | 5     |
-| Escape rate (accepted / findings) | 72.5% |
+| Pull requests recorded            | 6     |
+| Copilot findings                  | 86    |
+| Accepted (escapes)                | 64    |
+| Rejected                          | 16    |
+| Duplicate                         | 6     |
+| Escape rate (accepted / findings) | 74.4% |
 
 ## Policy
 
@@ -25,7 +25,11 @@ A spike is when the mean number of escapes per PR over the last 5 PRs is at leas
 
 | PR   | Recorded   | Findings | Accepted | Rejected | Duplicate |
 | ---- | ---------- | -------- | -------- | -------- | --------- |
+| #479 | 2026-12-18 | 3        | 3        | 0        | 0         |
+| #478 | 2026-12-18 | 0        | 0        | 0        | 0         |
+| #477 | 2026-12-18 | 13       | 10       | 2        | 1         |
 | #476 | 2026-12-17 | 0        | 0        | 0        | 0         |
+| #475 | 2026-12-18 | 1        | 1        | 0        | 0         |
 | #474 | 2026-12-17 | 69       | 50       | 14       | 5         |
 
 ## Remediation projects

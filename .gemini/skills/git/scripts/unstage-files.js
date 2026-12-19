@@ -13,7 +13,8 @@ export async function headExists(git) {
   try {
     const out = await git.raw(['rev-parse', '--verify', '-q', 'HEAD']);
     return Boolean(String(out ?? '').trim());
-  } catch {
+  } catch (_err) {
+    // rev-parse fails when HEAD does not resolve to a commit
     return false;
   }
 }

@@ -797,6 +797,18 @@ test('sync-fork.js - syncFork with real repositories', async (t) => {
     assert.strictEqual(tempRefs(setup.clone), '');
   });
 
+  await t.test('does not auto-follow fork tags into the clone when fetching the branch', async () => {
+    const setup = await makeForkSetup();
+    const head = await advanceUpstream(setup);
+    // A tag only the fork has, on the commit that the branch fetch brings in
+    runGit(setup.seed, 'push', '-q', setup.fork, `${head}:refs/tags/fork-only`);
+
+    const result = await syncFork({ git: setup.git, tags: true, exec: fakeGh(setup), retry: noSleep });
+    assert.strictEqual(result.local, 'updated');
+    assert.deepStrictEqual(result.tags, { pushed: [], conflicts: [] });
+    assert.strictEqual(runGit(setup.clone, 'tag', '--list'), '');
+  });
+
   await t.test('removes the temporary tag refs when the push fails', async () => {
     const setup = await makeForkSetup();
     runGit(setup.seed, 'tag', 'v1');

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Octokit } from 'octokit';
 import { isMainModule } from './is-main-module.js';
+import { withRetry } from './lib/with-retry.js';
 
 export const sys = {
   execFileAsync: promisify(execFile),
@@ -287,7 +288,8 @@ async function readGitConfig(key) {
   try {
     const { stdout } = await sys.execFileAsync('git', ['config', '--get', key]);
     return stdout.trim();
-  } catch {
+  } catch (_err) {
+    // git config exits non-zero when the key is unset; both cases read as ''
     return '';
   }
 }
@@ -329,7 +331,7 @@ async function remoteRepo(remote) {
       .replace(/\.git$/, '');
     const match = url.match(/[:/]([^/]+)\/([^/]+)$/);
     return match ? { owner: match[1], repo: match[2] } : null;
-  } catch {
+  } catch (_err) {
     // Remote does not exist or git failed
     return null;
   }
@@ -412,11 +414,14 @@ export async function getHeadOwner(branch, { targetOwner = '' } = {}) {
  * different head owner is ignored. If the API lookup
  * failed and the fallback also fails, the API error is thrown so auth problems are not
  * reported as "no PR".
+ * Transient failures of the PR lookup and of the gh fallback are retried with backoff first.
  * @param {import('octokit').Octokit} [octokitInstance]
  * @param {{owner: string, repo: string, headOwner?: string}} [repoDetails]
+ * @param {object} [options]
+ * @param {object} [options.retry] - withRetry options (test seam)
  * @returns {Promise<number|null>}
  */
-export async function getCurrentPRNumber(octokitInstance, repoDetails) {
+export async function getCurrentPRNumber(octokitInstance, repoDetails, { retry } = {}) {
   let apiError = null;
   const branch = await getCurrentBranch();
   if (!branch) {
@@ -441,7 +446,10 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
       if (tracked && same(tracked.owner, owner) && same(tracked.repo, repo)) {
         let data = null;
         try {
-          ({ data } = await octokit.rest.pulls.get({ owner, repo, pull_number: Number(pullRef[1]) }));
+          ({ data } = await withRetry(
+            () => octokit.rest.pulls.get({ owner, repo, pull_number: Number(pullRef[1]) }),
+            retry,
+          ));
         } catch (err) {
           // A tracked PR number that does not exist falls through to the branch-name lookup
           if (err?.status !== 404) {
@@ -518,7 +526,7 @@ export async function getCurrentPRNumber(octokitInstance, repoDetails) {
   }
   ghArgs.push('--json', 'number,state,headRepositoryOwner');
   try {
-    const { stdout } = await sys.execFileAsync('gh', ghArgs);
+    const { stdout } = await withRetry(() => sys.execFileAsync('gh', ghArgs), retry);
     const data = JSON.parse(stdout);
     const prOwner = data?.headRepositoryOwner?.login;
     const ownerMatches = !headOwner || !prOwner || prOwner.toLowerCase() === headOwner.toLowerCase();

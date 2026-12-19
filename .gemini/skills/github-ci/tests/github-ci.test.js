@@ -31,6 +31,9 @@ import { parseSearchArgs, searchLogs } from '../scripts/search_logs.js';
 import { summarizeJob } from '../scripts/view_run.js';
 import { isFailedJob, parsePositiveInt, parseRunId, scriptPath, viewRunHint } from '../scripts/utils.js';
 
+/** withRetry options that skip the backoff waits. */
+const NO_WAIT = { sleep: async () => {} };
+
 /**
  * Mocks obj[name] for test context t, restoring any existing mock first. Node restores
  * repeated mocks of one method in creation order, so stacking them would leave an earlier
@@ -1846,12 +1849,97 @@ test('github-ci skill - workflow filter, --repo, and run references', async (t) 
     // When the workflows cannot be listed either (e.g. no such repository), the original error is kept
     listingFails = true;
     await assert.rejects(listRuns({ octokit, owner: 'o', repo: 'r', workflow: 'ci.yml' }), (err) => err === notFound);
-    // Other errors pass through unchanged
+    // Other errors pass through unchanged (a server error only after its retries are used up)
     const boom = Object.assign(new Error('Server Error'), { status: 500 });
+    let attempts = 0;
     octokit.rest.actions.listWorkflowRuns = async () => {
+      attempts++;
       throw boom;
     };
-    await assert.rejects(listRuns({ octokit, owner: 'o', repo: 'r', workflow: 'ci.yml' }), (err) => err === boom);
+    await assert.rejects(
+      listRunsPage({ octokit, owner: 'o', repo: 'r', workflowId: 'ci.yml', retry: NO_WAIT }),
+      (err) => err === boom,
+    );
+    assert.strictEqual(attempts, 4);
+  });
+
+  await t.test('listRunsPage and resolveWorkflow retry transient failures but not a 404', async () => {
+    const transient = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+    const flaky = (result, error = transient(502)) => {
+      let calls = 0;
+      const fn = async () => {
+        calls++;
+        if (calls === 1) {
+          throw error;
+        }
+        return result;
+      };
+      fn.calls = () => calls;
+      return fn;
+    };
+    // A workflow without a name or path must not break the lookup
+    const workflows = [{ id: 22, name: 'Tests', path: '.github/workflows/test.yml' }, { id: 33 }];
+
+    const forRepo = flaky({ data: { workflow_runs: [{ id: 1 }] } });
+    const forWorkflow = flaky({ data: { workflow_runs: [{ id: 2 }] } }, transient(503));
+    const runsOctokit = { rest: { actions: { listWorkflowRunsForRepo: forRepo, listWorkflowRuns: forWorkflow } } };
+    assert.deepStrictEqual(await listRunsPage({ octokit: runsOctokit, owner: 'o', repo: 'r', retry: NO_WAIT }), [
+      { id: 1 },
+    ]);
+    assert.strictEqual(forRepo.calls(), 2);
+    assert.deepStrictEqual(
+      await listRunsPage({ octokit: runsOctokit, owner: 'o', repo: 'r', workflowId: 7, retry: NO_WAIT }),
+      [{ id: 2 }],
+    );
+    assert.strictEqual(forWorkflow.calls(), 2);
+    const noRuns = { rest: { actions: { listWorkflowRunsForRepo: async () => ({ data: {} }) } } };
+    noRuns.rest.actions.listWorkflowRuns = noRuns.rest.actions.listWorkflowRunsForRepo;
+    assert.deepStrictEqual(await listRunsPage({ octokit: noRuns, owner: 'o', repo: 'r' }), []);
+    assert.deepStrictEqual(await listRunsPage({ octokit: noRuns, owner: 'o', repo: 'r', workflowId: 7 }), []);
+
+    const paginate = flaky(workflows, Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+    const paginated = { paginate, rest: { actions: { listRepoWorkflows: () => {} } } };
+    assert.strictEqual(
+      await resolveWorkflow({ octokit: paginated, owner: 'o', repo: 'r', workflow: 'tests', retry: NO_WAIT }),
+      22,
+    );
+    assert.strictEqual(paginate.calls(), 2);
+
+    const listRepoWorkflows = flaky({ data: { workflows } });
+    const unpaginated = { rest: { actions: { listRepoWorkflows } } };
+    assert.strictEqual(
+      await resolveWorkflow({ octokit: unpaginated, owner: 'o', repo: 'r', workflow: 'test', retry: NO_WAIT }),
+      22,
+    );
+    assert.strictEqual(listRepoWorkflows.calls(), 2);
+    const empty = { rest: { actions: { listRepoWorkflows: async () => ({ data: {} }) } } };
+    await assert.rejects(
+      resolveWorkflow({ octokit: empty, owner: 'o', repo: 'r', workflow: 'test', retry: NO_WAIT }),
+      /Workflow 'test' not found/,
+    );
+
+    // A 404 for the workflow is not retried, and the workflow listing it triggers retries on its own
+    const notFound = transient(404);
+    let runsCalls = 0;
+    const listing = flaky(workflows);
+    const missing = {
+      paginate: listing,
+      rest: {
+        actions: {
+          listRepoWorkflows: () => {},
+          listWorkflowRuns: async () => {
+            runsCalls++;
+            throw notFound;
+          },
+        },
+      },
+    };
+    await assert.rejects(
+      listRunsPage({ octokit: missing, owner: 'o', repo: 'r', workflowId: 'relase.yml', retry: NO_WAIT }),
+      /Workflow 'relase\.yml' not found in o\/r/,
+    );
+    assert.strictEqual(runsCalls, 1);
+    assert.strictEqual(listing.calls(), 2);
   });
 
   await t.test('summarizeRun keeps the fields used in --json output', () => {
@@ -2085,6 +2173,83 @@ test('github-ci skill - view_run', async (t) => {
       ['run', { owner: 'o', repo: 'r', run_id: 9, attempt_number: 1 }],
       ['jobs', true, { owner: 'o', repo: 'r', run_id: 9, attempt_number: 1, per_page: 100 }],
     ]);
+  });
+
+  await t.test('viewRun retries transient run and job lookup failures but not a 404', async () => {
+    const runData = { id: 9, name: 'CI', run_number: 1, run_attempt: 1 };
+    const jobList = [{ id: 1, name: 'unit', conclusion: 'success' }];
+    // Every endpoint fails once with a transient error before answering
+    const makeFlaky = (paginated, jobsData = { jobs: jobList }) => {
+      const calls = [];
+      const flaky = (name, result) => async () => {
+        calls.push(name);
+        if (calls.filter((c) => c === name).length === 1) {
+          throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+        }
+        return result;
+      };
+      const listJobsForWorkflowRun = flaky('jobs', { data: jobsData });
+      const listJobsForWorkflowRunAttempt = flaky('attemptJobs', { data: jobsData });
+      const octokit = {
+        rest: {
+          actions: {
+            getWorkflowRun: flaky('run', { data: runData }),
+            getWorkflowRunAttempt: flaky('attemptRun', { data: runData }),
+            listJobsForWorkflowRun,
+            listJobsForWorkflowRunAttempt,
+          },
+        },
+      };
+      if (paginated) {
+        octokit.paginate = async (fn, params) => (await fn(params)).data.jobs;
+      }
+      return { octokit, calls };
+    };
+    for (const paginated of [true, false]) {
+      const latest = makeFlaky(paginated);
+      const result = await viewRun({ octokit: latest.octokit, owner: 'o', repo: 'r', runId: 9, retry: NO_WAIT });
+      assert.deepStrictEqual(
+        result.jobs.map((j) => j.id),
+        [1],
+      );
+      assert.deepStrictEqual(latest.calls, ['run', 'run', 'jobs', 'jobs'], `paginated: ${paginated}`);
+
+      const pinned = makeFlaky(paginated);
+      const old = await viewRun({
+        octokit: pinned.octokit,
+        owner: 'o',
+        repo: 'r',
+        runId: 9,
+        attempt: 1,
+        retry: NO_WAIT,
+      });
+      assert.deepStrictEqual(
+        old.jobs.map((j) => j.id),
+        [1],
+      );
+      assert.deepStrictEqual(pinned.calls, ['attemptRun', 'attemptRun', 'attemptJobs', 'attemptJobs']);
+    }
+    const noJobs = makeFlaky(false, {});
+    const empty = await viewRun({ octokit: noJobs.octokit, owner: 'o', repo: 'r', runId: 9, retry: NO_WAIT });
+    assert.deepStrictEqual(empty.jobs, []);
+
+    const notFound = Object.assign(new Error('Not Found'), { status: 404 });
+    let runCalls = 0;
+    const missing = {
+      rest: {
+        actions: {
+          getWorkflowRun: async () => {
+            runCalls++;
+            throw notFound;
+          },
+        },
+      },
+    };
+    await assert.rejects(
+      viewRun({ octokit: missing, owner: 'o', repo: 'r', runId: 9, retry: NO_WAIT }),
+      (err) => err === notFound,
+    );
+    assert.strictEqual(runCalls, 1);
   });
 
   await t.test('viewRun searches every attempt for a numeric job ID but only the latest for names', async () => {
