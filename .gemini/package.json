@@ -5,7 +5,7 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.15"
   },
   "scripts": {
     "test": "cd .. && node --test \".gemini/tools/orchestrator/lib/**/*.test.js\" \".gemini/hooks/**/*.test.js\" \".gemini/skills/**/tests/**/*.test.js\" \".gemini/tools/*/tests/*.test.js\"",
