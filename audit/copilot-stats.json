@@ -54,6 +54,14 @@
       "accepted": 3,
       "rejected": 0,
       "duplicate": 0
+    },
+    {
+      "pr": 499,
+      "recorded": "2026-12-19",
+      "findings": 1,
+      "accepted": 0,
+      "rejected": 0,
+      "duplicate": 1
     }
   ],
   "remediations": []
