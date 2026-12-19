@@ -9,15 +9,18 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 
 const originalWrite = process.stdout.write;
 
+/** Does nothing; stands in for the console methods silenceOutput turns off. */
+function discard() {}
+
 /**
  * Discards everything but the hook's JSON decision on stdout. Called only when the hook runs
  * as a process, so importing this module (from the tests) keeps the console working.
  */
-function silenceOutput() {
-  console.log = () => {};
-  console.info = () => {};
-  console.debug = () => {};
-  console.warn = () => {};
+export function silenceOutput() {
+  console.log = discard;
+  console.info = discard;
+  console.debug = discard;
+  console.warn = discard;
   process.stdout.write = function (chunk, encoding, callback) {
     const cb = typeof encoding === 'function' ? encoding : callback;
     if (typeof cb === 'function') {
@@ -567,12 +570,9 @@ function isExecEnvName(name) {
  * Returns true for an assignment token (`NAME=value`) that sets a variable whose value
  * is executed as a command (GIT_SSH_COMMAND, PAGER, LD_PRELOAD, GIT_CONFIG_*, ...).
  * Pager variables are allowed when set to a plain pager such as `cat` or `less -R`.
+ * @param {RegExpMatchArray} match - The token matched against ASSIGNMENT_WORD
  */
-function isUnsafeEnvAssignment(token) {
-  const match = token.match(ASSIGNMENT_WORD);
-  if (!match) {
-    return false;
-  }
+function isUnsafeEnvAssignment(match) {
   const [, name, append, rawValue] = match;
   if (!isExecEnvName(name)) {
     return false;
@@ -594,7 +594,7 @@ function isUnsafeAssignmentWord(token) {
   const match = token.match(ASSIGNMENT_WORD);
   return (
     Boolean(match) &&
-    (isUnsafeEnvAssignment(token) ||
+    (isUnsafeEnvAssignment(match) ||
       isExecEnvName(match[3].replace(/^["']|["']$/g, '')) ||
       // `x='a[$(cmd)]'; [[ x -eq 0 ]]` runs cmd when bash evaluates the value as arithmetic
       ARRAY_SUBSCRIPT_SUBSTITUTION.test(token))
@@ -1697,10 +1697,7 @@ function splitStatements(rawCmdStr) {
     afterRedirect = false;
 
     if (escape) {
-      if (char === '\n') {
-        escape = false;
-        continue;
-      }
+      // normalizeShellSource has removed every line continuation, so an escape never precedes a newline
       current += char;
       escape = false;
       continue;
@@ -1839,10 +1836,7 @@ function tokenize(statement) {
     afterAmpersand = false;
 
     if (escape) {
-      if (char === '\n') {
-        escape = false;
-        continue;
-      }
+      // Statements come from splitStatements, which normalizes away every line continuation first
       current += char;
       escape = false;
       continue;
@@ -2465,7 +2459,7 @@ function isStatementDestructive(statement) {
   try {
     const execs = parseStatement(statement);
     return execs.some((exec) => DESTRUCTIVE_BINS.has(exec.baseName));
-  } catch {
+  } catch (_err) {
     return true; // Deny if recursion depth exceeded
   }
 }
@@ -2609,12 +2603,8 @@ function isStatementMutatingGit(statement) {
   if (tokens.length === 0) {
     return false;
   }
-  let execs;
-  try {
-    execs = parseStatement(statement);
-  } catch {
-    return true; // Deny if recursion depth exceeded
-  }
+  // isStatementDestructive has already parsed this statement and denies one that throws
+  const execs = parseStatement(statement);
 
   for (const { baseName, args } of execs) {
     if (baseName !== 'git' && baseName !== 'gh') {
@@ -3359,7 +3349,7 @@ export function globTargetsProtectedPath(pattern, deadline = Infinity) {
           ([sample, decoy]) => names(suffix, sample, decoy) || names(suffix, undot(sample), undot(decoy)),
         ),
     );
-  } catch {
+  } catch (_err) {
     return true;
   }
 }
@@ -3605,7 +3595,7 @@ export function decodePercentPath(value) {
   try {
     const decoded = decodeURIComponent(value);
     return decoded === value ? null : decoded;
-  } catch {
+  } catch (_err) {
     return null;
   }
 }
@@ -4027,7 +4017,7 @@ export function evaluateInput(tool_name, rawToolInput) {
   if (cmdStr) {
     try {
       cmdStr = normalizeShellSource(tool_input.command, heredocBodies).trim();
-    } catch {
+    } catch (_err) {
       return deny('unparseable-command');
     }
   }
@@ -4137,12 +4127,8 @@ export function evaluateInput(tool_name, rawToolInput) {
   }
 
   if (cmdStr) {
-    let execs;
-    try {
-      execs = splitStatements(cmdStr).flatMap((stmt) => parseStatement(stmt));
-    } catch {
-      return deny('unparseable-command');
-    }
+    // Check 1 has already parsed every statement and denied any that throws
+    const execs = splitStatements(cmdStr).flatMap((stmt) => parseStatement(stmt));
     // The command runs in dir_path, so `cat settings.json` there is checked as
     // `.gemini/settings.json` when dir_path is `.gemini`.
     const shellDir =
@@ -4349,7 +4335,7 @@ export function evaluateWithTimeout(tool_name, tool_input, budgetMs = EVALUATION
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        worker.terminate().catch(() => {});
+        worker.terminate().catch(discard);
         resolve(result);
       }
     };
@@ -4507,7 +4493,7 @@ export async function runHook(agent, rawInput, budgetMs = EVALUATION_BUDGET_MS, 
   let payload;
   try {
     payload = JSON.parse(rawInput);
-  } catch {
+  } catch (_err) {
     payload = undefined;
   }
   const request = toRequest(agent, payload);
@@ -4585,7 +4571,7 @@ export function isMainModule() {
   }
   try {
     return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
+  } catch (_err) {
     return false;
   }
 }

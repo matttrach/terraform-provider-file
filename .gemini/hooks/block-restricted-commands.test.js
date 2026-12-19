@@ -57,7 +57,7 @@ function parseJSON(stdout) {
     let parsed;
     try {
       parsed = JSON.parse(lines[i]);
-    } catch {
+    } catch (_err) {
       // Continue scanning upward
       continue;
     }
