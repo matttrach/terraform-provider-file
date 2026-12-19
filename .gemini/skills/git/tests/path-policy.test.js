@@ -69,6 +69,14 @@ test('git skill - path-policy', async (t) => {
     );
   });
 
+  await t.test('rejects outside paths when the repository root cannot be resolved', async () => {
+    const missingRoot = path.join(repo, 'missing-root');
+    await assert.rejects(
+      findAIExcludedPaths([path.join(missingRoot, '..', '..', 'elsewhere')], missingRoot),
+      /outside the repository root/,
+    );
+  });
+
   await t.test('isOutsideRoot accepts names that only start with ..', () => {
     assert.strictEqual(isOutsideRoot('..cache/file'), false);
     assert.strictEqual(isOutsideRoot('..'), true);

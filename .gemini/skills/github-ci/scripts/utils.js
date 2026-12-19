@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withRetry } from './lib/with-retry.js';
 
 /**
  * Job conclusions treated as failures. `cancelled` is included because jobs
@@ -199,9 +200,10 @@ export function parseRunRef(value) {
  * @param {string} params.owner
  * @param {string} params.repo
  * @param {string|number} params.workflow
+ * @param {object} [params.retry] - withRetry options for the workflow listing (test seam)
  * @returns {Promise<number|string>}
  */
-export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
+export async function resolveWorkflow({ octokit, owner, repo, workflow, retry }) {
   const ref = String(workflow).trim();
   if (/^\d+$/.test(ref)) {
     return Number(ref);
@@ -209,7 +211,7 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
   if (/\.ya?ml$/i.test(ref)) {
     return path.posix.basename(ref);
   }
-  const workflows = await listWorkflows({ octokit, owner, repo });
+  const workflows = await listWorkflows({ octokit, owner, repo, retry });
   const wanted = ref.toLowerCase();
   const fileStem = (w) => path.posix.basename(w.path || '').replace(/\.ya?ml$/i, '');
   const byName = workflows.filter((w) => (w.name || '').toLowerCase() === wanted);
@@ -232,17 +234,22 @@ export async function resolveWorkflow({ octokit, owner, repo, workflow }) {
 }
 
 /**
- * Lists every workflow of a repository.
+ * Lists every workflow of a repository. Transient failures are retried with backoff.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
  * @param {string} params.repo
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<Array<{id: number, name: string, path: string, state?: string}>>}
  */
-async function listWorkflows({ octokit, owner, repo }) {
-  return octokit.paginate
-    ? await octokit.paginate(octokit.rest.actions.listRepoWorkflows, { owner, repo, per_page: 100 })
-    : (await octokit.rest.actions.listRepoWorkflows({ owner, repo, per_page: 100 })).data.workflows || [];
+async function listWorkflows({ octokit, owner, repo, retry }) {
+  return withRetry(
+    async () =>
+      octokit.paginate
+        ? await octokit.paginate(octokit.rest.actions.listRepoWorkflows, { owner, repo, per_page: 100 })
+        : (await octokit.rest.actions.listRepoWorkflows({ owner, repo, per_page: 100 })).data.workflows || [],
+    retry,
+  );
 }
 
 /**
@@ -263,20 +270,24 @@ function workflowNotFoundError({ ref, owner, repo, workflows, cause }) {
 /**
  * Fetches one page of workflow runs, scoped to a single workflow when
  * workflowId is set (listWorkflowRuns) and repository-wide otherwise
- * (listWorkflowRunsForRepo).
+ * (listWorkflowRunsForRepo). Transient failures are retried with backoff.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {number|string} [params.workflowId]
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<Array>} The runs on the page
  */
-export async function listRunsPage({ octokit, workflowId, ...params }) {
+export async function listRunsPage({ octokit, workflowId, retry, ...params }) {
   if (workflowId === undefined || workflowId === null) {
-    const { data } = await octokit.rest.actions.listWorkflowRunsForRepo(params);
+    const { data } = await withRetry(() => octokit.rest.actions.listWorkflowRunsForRepo(params), retry);
     return data.workflow_runs || [];
   }
   let data;
   try {
-    ({ data } = await octokit.rest.actions.listWorkflowRuns({ ...params, workflow_id: workflowId }));
+    ({ data } = await withRetry(
+      () => octokit.rest.actions.listWorkflowRuns({ ...params, workflow_id: workflowId }),
+      retry,
+    ));
   } catch (err) {
     // resolveWorkflow passes IDs and file names through unchecked, so a typo (`-w relase.yml`)
     // surfaces here as a bare 404. Name the available workflows, as a name lookup does. If the
@@ -286,8 +297,9 @@ export async function listRunsPage({ octokit, workflowId, ...params }) {
     }
     let workflows;
     try {
-      workflows = await listWorkflows({ octokit, owner: params.owner, repo: params.repo });
-    } catch {
+      workflows = await listWorkflows({ octokit, owner: params.owner, repo: params.repo, retry });
+    } catch (_listErr) {
+      // The original 404 is the error worth reporting, as explained above
       throw err;
     }
     throw workflowNotFoundError({ ref: workflowId, owner: params.owner, repo: params.repo, workflows, cause: err });

@@ -798,6 +798,23 @@ test('git skill - rebase.js', async (t) => {
     }
   });
 
+  await t.test('without REBASE_HEAD, --status omits the commit and every staged file is outside it', async () => {
+    const dir = await makeDivergedRepo();
+    try {
+      assert.strictEqual((await startRebase({ gpgSign: false, onto: 'side', cwd: dir })).status, 'conflict');
+      await fs.writeFile(path.join(dir, 'f.txt'), 'resolved\n');
+      runGit(dir, 'add', 'f.txt');
+      // A rebase stopped on an exec or break line has no REBASE_HEAD
+      runGit(dir, 'update-ref', '-d', 'REBASE_HEAD');
+      const status = await rebaseStatus({ cwd: dir });
+      assert.strictEqual(status.status, 'conflict');
+      assert.strictEqual(status.stoppedAt, undefined);
+      assert.deepStrictEqual(await getStagedFilesOutsideStoppedCommit(simpleGit(dir)), ['f.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   await t.test('stops on conflicts, refuses --continue until resolved, then continues without an editor', async () => {
     const dir = await makeDivergedRepo();
     try {
@@ -1314,7 +1331,12 @@ test('git skill - rebase.js', async (t) => {
       await fs.writeFile(path.join(dir, 'f.txt'), 'dirty\n');
       await assert.rejects(startRebase({ gpgSign: false, onto: 'side', cwd: dir }), /uncommitted changes/);
       runGit(dir, 'checkout', '-q', '--', 'f.txt');
-      await assert.rejects(startRebase({ gpgSign: false, onto: 'nope', cwd: dir }), /Unknown branch or ref 'nope'/);
+      await assert.rejects(startRebase({ gpgSign: false, onto: 'nope', cwd: dir }), (err) => {
+        assert.match(err.message, /Unknown branch or ref 'nope'/);
+        // The git failure is kept as the cause
+        assert.ok(err.cause instanceof Error);
+        return true;
+      });
       await assert.rejects(startRebase({ gpgSign: false, onto: '--root', cwd: dir }), /Invalid ref/);
       await assert.rejects(
         startRebase({ gpgSign: false, onto: 'side', fetch: true, cwd: dir }),

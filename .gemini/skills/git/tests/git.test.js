@@ -967,6 +967,11 @@ test('git skill - commit.js spell checking and validateCommit', async (t) => {
         reason: 'Spellcheck input was not fully read',
       },
     );
+    // A failed run that names no words (e.g. a cspell crash) fails the check with the exit error
+    assert.deepStrictEqual(await checkSpelling('fix: x', '/repo', fakeCspell({ exitErr: failedExit })), {
+      valid: false,
+      reason: 'Spellcheck execution failed: exit 1',
+    });
   });
 
   await t.test('fails when cspell exits but its stdin never finishes, errors, or closes', async (tt) => {

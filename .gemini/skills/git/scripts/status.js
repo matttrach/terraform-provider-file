@@ -138,7 +138,8 @@ async function exists(file) {
   try {
     await fs.access(file);
     return true;
-  } catch {
+  } catch (_err) {
+    // Any access failure means the file cannot be used, so it counts as missing
     return false;
   }
 }
@@ -146,7 +147,8 @@ async function exists(file) {
 async function readTrimmed(file) {
   try {
     return (await fs.readFile(file, 'utf8')).trim();
-  } catch {
+  } catch (_err) {
+    // A missing or unreadable state file reads as empty
     return '';
   }
 }

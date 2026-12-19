@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getGhCliOctokit, getRepoDetails, isMainModule, parseRepoSpec, parseScopeMessage, sys } from './auth.js';
+import { withRetry } from './lib/with-retry.js';
 
 const READ_ONLY_ERROR =
   'Only read-only queries are allowed; mutations and subscriptions are rejected. ' +
@@ -269,7 +270,7 @@ export function coerceFieldValue(value, key = 'field', placeholders = {}) {
   if (/^[[{]/.test(value)) {
     try {
       return JSON.parse(value);
-    } catch {
+    } catch (_err) {
       // Not JSON, so it is a plain string, as gh sends it
     }
   }
@@ -449,21 +450,23 @@ export function describeGraphqlErrors(errors) {
 /**
  * Runs a read-only GraphQL query. The document is checked with assertReadOnly
  * before anything is sent. Variables travel in the request body, so any
- * variable name (including `query`, `url`, or `method`) is allowed.
+ * variable name (including `query`, `url`, or `method`) is allowed. Transient
+ * failures are retried with backoff; the query is read-only, so a retry is safe.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.query
  * @param {object} [params.variables]
  * @param {string} [params.operationName]
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<{data: unknown, errors?: object[]}>} The GraphQL response body
  */
-export async function runQuery({ octokit, query, variables = {}, operationName }) {
+export async function runQuery({ octokit, query, variables = {}, operationName, retry }) {
   assertReadOnly(query);
   const body = { query, variables };
   if (operationName) {
     body.operationName = operationName;
   }
-  const { data } = await octokit.request('POST /graphql', body);
+  const { data } = await withRetry(() => octokit.request('POST /graphql', body), retry);
   return data;
 }
 
@@ -540,7 +543,8 @@ export async function getSkillRepoRoot() {
   try {
     const { stdout } = await sys.execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd: SCRIPT_DIR });
     return stdout.trim() || undefined;
-  } catch {
+  } catch (_err) {
+    // Outside a git repository (or without git) there is no skill repository to check
     return undefined;
   }
 }
@@ -624,7 +628,7 @@ async function assertNotExcluded({ policyRoot, realRoot, givenPath, realFile, fi
   try {
     const realDir = await realpath(path.dirname(givenPath));
     givenRels.push(path.relative(realRoot, path.join(realDir, path.basename(givenPath))));
-  } catch {
+  } catch (_err) {
     // The file itself resolved, so its directory does too; nothing more to try otherwise
   }
   for (const givenRel of givenRels) {

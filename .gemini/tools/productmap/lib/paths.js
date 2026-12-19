@@ -60,7 +60,8 @@ export function realPath(p) {
 function isSymlink(p) {
   try {
     return fs.lstatSync(p).isSymbolicLink();
-  } catch {
+  } catch (_err) {
+    // A path that cannot be lstat'ed (missing, ENOTDIR) is not a symlink
     return false;
   }
 }

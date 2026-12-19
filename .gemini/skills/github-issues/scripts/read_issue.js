@@ -10,6 +10,7 @@ import {
   HIDDEN_PROJECT_HINT,
 } from './auth.js';
 import { formatDate, summarizeIssue } from './list_issues.js';
+import { withRetry } from './lib/with-retry.js';
 
 const MAX_PAGES = 50;
 const RELATED_PAGE_SIZE = 100;
@@ -177,15 +178,14 @@ export function parseReadArgs(argv) {
 
 /**
  * Fetches every page of a list endpoint that accepts `page` / `per_page`, up to MAX_PAGES.
- * @param {Function} method - Octokit REST method
- * @param {object} params
+ * @param {(page: number) => Promise<{data: object[]}>} fetchPage - Requests one page of 100 items
  * @returns {Promise<{items: object[], truncated: boolean}>} `truncated` is true when the
  *   page limit was reached while full pages were still being returned
  */
-async function fetchAllPages(method, params) {
+async function fetchAllPages(fetchPage) {
   const items = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const { data } = await method({ ...params, per_page: 100, page });
+    const { data } = await fetchPage(page);
     const pageItems = data || [];
     items.push(...pageItems);
     if (pageItems.length < 100) {
@@ -210,19 +210,18 @@ function truncationWarning(count, label) {
  * Uses the issue's comment count to pick the starting page, keeps paging while full pages
  * come back (the count can be stale), and falls back to a full fetch if deletions left
  * fewer comments than requested.
- * @param {Function} method - Octokit list comments method
- * @param {object} params - Base request parameters
+ * @param {(page: number) => Promise<{data: object[]}>} fetchPage - Requests one page of 100 comments
  * @param {number} count - Comment count reported by the issue
  * @param {number} last - Number of trailing comments wanted
  * @returns {Promise<{comments: object[], total: number, truncated: boolean}>}
  */
-async function fetchLastComments(method, params, count, last) {
+async function fetchLastComments(fetchPage, count, last) {
   const startIndex = Math.max(0, count - last);
   const startPage = Math.floor(startIndex / 100) + 1;
   const collected = [];
   let truncated = true;
   for (let page = startPage; page < startPage + MAX_PAGES; page++) {
-    const { data } = await method({ ...params, per_page: 100, page });
+    const { data } = await fetchPage(page);
     const items = data || [];
     collected.push(...items);
     if (items.length < 100) {
@@ -231,7 +230,7 @@ async function fetchLastComments(method, params, count, last) {
     }
   }
   if (collected.length < last && startPage > 1) {
-    const { items: all, truncated: allTruncated } = await fetchAllPages(method, params);
+    const { items: all, truncated: allTruncated } = await fetchAllPages(fetchPage);
     return { comments: all.slice(-last), total: all.length, truncated: allTruncated };
   }
   return { comments: collected.slice(-last), total: (startPage - 1) * 100 + collected.length, truncated };
@@ -281,10 +280,12 @@ async function paginateConnection({ octokit, first, query, cursorVar, field, var
  * Collects related items for an issue: parent / sub-issues, linked closing PRs (GraphQL),
  * and cross-references and referencing commits from the issue timeline (REST).
  * Each source is fetched independently; failures are reported in `errors` rather than thrown.
+ * Transient failures of a timeline page are retried with backoff first.
  * @param {object} params
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<object>}
  */
-export async function fetchRelated({ octokit, owner, repo, number }) {
+export async function fetchRelated({ octokit, owner, repo, number, retry }) {
   const related = {
     parent: null,
     subIssues: [],
@@ -338,13 +339,11 @@ export async function fetchRelated({ octokit, owner, repo, number }) {
   }
 
   try {
-    const { items: events, truncated: timelineTruncated } = await fetchAllPages(
-      octokit.rest.issues.listEventsForTimeline,
-      {
-        owner,
-        repo,
-        issue_number: number,
-      },
+    const { items: events, truncated: timelineTruncated } = await fetchAllPages((page) =>
+      withRetry(
+        () => octokit.rest.issues.listEventsForTimeline({ owner, repo, issue_number: number, per_page: 100, page }),
+        retry,
+      ),
     );
     if (timelineTruncated) {
       related.errors.push(
@@ -434,20 +433,22 @@ export function normalizeProjectFieldValue(node) {
  * each item's field values (e.g. Status). Failures (including a token without
  * the read:project scope) are reported in `errors` rather than thrown. When
  * GitHub returns partial data with the errors, the readable items are kept.
+ * Transient failures are retried with backoff first.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
  * @param {string} params.repo
  * @param {number} params.number
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<{items: Array<{number: number, title: string, url: string, closed: boolean,
  *   archived: boolean, fields: Record<string, string|number>}>, errors: string[]}>}
  */
-export async function fetchProjects({ octokit, owner, repo, number }) {
+export async function fetchProjects({ octokit, owner, repo, number, retry }) {
   const projects = { items: [], errors: [] };
   let res;
   let partialError;
   try {
-    res = await octokit.graphql(PROJECTS_QUERY, { owner, repo, number });
+    res = await withRetry(() => octokit.graphql(PROJECTS_QUERY, { owner, repo, number }), retry);
   } catch (err) {
     if (!err?.data?.repository?.issueOrPullRequest) {
       projects.errors.push(`Projects unavailable: ${describeProjectError(err)}`);
@@ -521,6 +522,7 @@ export async function fetchProjects({ octokit, owner, repo, number }) {
  * @param {() => Promise<import('octokit').Octokit>} [params.getProjectsOctokit] - Returns the client used for
  *   projects (the CLI passes getGhCliOctokit so the gh login is used); defaults to `octokit`
  * @param {boolean} [params.raw=false] - Keep HTML comments in bodies
+ * @param {object} [params.retry] - withRetry options for comment, timeline and project requests (test seam)
  * @returns {Promise<{issue: object, body: string, reactions: object, closedBy: string|null, comments: object[], totalComments: number, warnings: string[], related: object|null, projects?: object}>}
  */
 export async function readIssue({
@@ -534,6 +536,7 @@ export async function readIssue({
   projects = false,
   getProjectsOctokit = async () => octokit,
   raw: keepRaw = false,
+  retry,
 }) {
   const { data: raw } = await octokit.rest.issues.get({ owner, repo, issue_number: number });
 
@@ -541,7 +544,11 @@ export async function readIssue({
   let fetchedTotal = 0;
   const warnings = [];
   if (includeComments && (raw.comments ?? 0) > 0) {
-    const params = { owner, repo, issue_number: number };
+    const fetchCommentsPage = (page) =>
+      withRetry(
+        () => octokit.rest.issues.listComments({ owner, repo, issue_number: number, per_page: 100, page }),
+        retry,
+      );
     let rawComments;
     let truncated;
     if (last) {
@@ -549,9 +556,9 @@ export async function readIssue({
         comments: rawComments,
         total: fetchedTotal,
         truncated,
-      } = await fetchLastComments(octokit.rest.issues.listComments, params, raw.comments, last));
+      } = await fetchLastComments(fetchCommentsPage, raw.comments, last));
     } else {
-      ({ items: rawComments, truncated } = await fetchAllPages(octokit.rest.issues.listComments, params));
+      ({ items: rawComments, truncated } = await fetchAllPages(fetchCommentsPage));
       fetchedTotal = rawComments.length;
     }
     if (truncated) {
@@ -568,9 +575,6 @@ export async function readIssue({
     }));
   }
   const totalComments = includeComments ? fetchedTotal : (raw.comments ?? 0);
-  if (last && comments.length > last) {
-    comments = comments.slice(-last);
-  }
 
   const reactions = {};
   for (const [key, emoji] of Object.entries(REACTION_LABELS)) {
@@ -588,7 +592,7 @@ export async function readIssue({
     comments,
     totalComments,
     warnings,
-    related: related ? await fetchRelated({ octokit, owner, repo, number }) : null,
+    related: related ? await fetchRelated({ octokit, owner, repo, number, retry }) : null,
   };
   if (projects) {
     let projectsOctokit;
@@ -598,7 +602,7 @@ export async function readIssue({
       result.projects = { items: [], errors: [`Projects unavailable: ${err.message}`] };
     }
     if (projectsOctokit) {
-      result.projects = await fetchProjects({ octokit: projectsOctokit, owner, repo, number });
+      result.projects = await fetchProjects({ octokit: projectsOctokit, owner, repo, number, retry });
     }
   }
   return result;

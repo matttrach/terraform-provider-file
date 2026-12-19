@@ -28,6 +28,14 @@ The `github-pr` skill enables seamless local management of GitHub pull requests 
 
 ### 1. Create a Pull Request
 
+Before creating a PR, check its size from the repository root:
+
+```bash
+node .gemini/skills/github-pr/scripts/check_pr_size.js [-b <base>] [--head <ref>] [--json]
+```
+
+It compares HEAD (or `--head <ref>`, for example another branch in a stack) with its merge base on `origin/main` (or `-b <base>`) using local git only, and follows the "Small, Single-Concern PRs" rule in `.gemini/system.md`: it counts changed lines and files, leaves out generated files, lockfiles, testdata and deleted files, and groups the files by area (provider, agent tooling, CI, dev environment, other). 1000 changed lines or 25 files is a hard maximum, not a target. It exits 3 when the branch is over the limit and warns when it mixes concerns or mixes renames with content changes; in either case, propose a split instead of opening the PR.
+
 To create a new pull request for the current branch:
 
 ```bash
@@ -50,6 +58,17 @@ node ./scripts/create_pr.js -t "feat: my feature" --base main --repo rancher/ter
 ### 2. Triage and Remediate PR Review Comments
 
 _Critical Review Mandate_: Never trust automated review bots (including GitHub Copilot) to provide sound advice. Review all PR concerns critically. Do not accept suggestions by default; find the underlying cause and determine the best architectural solution to that problem. If a suggestion stems from a flawed premise or is out of scope, state the technical rationale in the reply.
+
+_Verify the premise before fixing_: a comment's description of the current behavior is a claim, not a fact.
+
+1. Read the code path the comment names. Where practical, reproduce the claimed behavior with a test before changing anything.
+2. Decide which kind of comment it is:
+   - **correct**: the premise holds;
+   - **wrong premise, real gap nearby**: fix the real gap;
+   - **narrower than the real problem**: fix the whole class;
+   - **wrong**: reject with evidence.
+3. Write the regression test against the real behavior. Confirm it fails on the old code; for example, temporarily disable the new check, run the test, then restore the check.
+4. In the reply, say plainly when the premise was wrong and what the real gap was. Verify every claim in the reply before sending it, and don't overstate risk ("could", not "did").
 
 To view all unresolved review threads grouped into structured, actionable 2-item remediation cycles (excluding out-of-scope Windows comments):
 
@@ -196,7 +215,7 @@ node ./scripts/resolve_comment.js <thread_id_or_comment_id> [pr_number] --unreso
 
 Unknown flags such as `--unresolved` or `-u` and extra arguments are rejected, so a typo never resolves a thread you meant to unresolve. For a numeric comment ID without a PR target, the script looks up the PR that owns the comment before falling back to the current branch PR. An explicit `-p` target that cannot be resolved is an error.
 
-### 8. Update PR Title, Description, and State
+### 8. Update PR Title, Description, State, and Draft Status
 
 To edit the title and/or description of a pull request:
 
@@ -215,6 +234,15 @@ To read a long description from a file, use `--body-file` / `-F`:
 ```bash
 node ./scripts/update_pr.js [pr_number_or_current] --body-file /tmp/pr-body.md
 ```
+
+To mark a draft pull request ready for review, or convert an open pull request back to a draft (instead of `gh pr ready` and `gh pr ready --undo`):
+
+```bash
+node ./scripts/update_pr.js [pr_number_or_current] --ready
+node ./scripts/update_pr.js [pr_number_or_current] --draft
+```
+
+`--ready` and `--draft` take no value and cannot be used together. They can be combined with the other flags; the title, body, and state are updated first. When the PR is already in the requested state, the script says so and changes nothing. In this repository, marking a PR ready for review starts the Copilot review, so check its threads afterwards with `remediate_pr.js`.
 
 Unknown flags are rejected instead of being written to the PR (e.g. `update_pr.js 42 --titel X` fails rather than setting the title to `--titel`). Flag values must not look like options; use the `=` form for a value that starts with `-` (e.g. `--title='-x: fix'`). `--state` accepts only `open` or `closed`.
 

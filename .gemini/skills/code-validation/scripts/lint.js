@@ -328,7 +328,8 @@ async function hasShellShebang(file) {
     const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
     const firstLine = new TextDecoder().decode(buf.subarray(0, bytesRead)).split('\n')[0];
     return SHELL_SHEBANG.test(firstLine);
-  } catch {
+  } catch (_err) {
+    // A file that cannot be stat'ed, opened, or read is not a script we can lint
     return false;
   } finally {
     await handle?.close();
