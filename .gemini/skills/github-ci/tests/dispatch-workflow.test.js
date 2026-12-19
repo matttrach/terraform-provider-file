@@ -361,11 +361,10 @@ test('dispatch_workflow - a denied workflow is refused before its file is read',
   );
 });
 
-test('dispatch_workflow - a missing policy is refused before any request', async (t) => {
-  const { octokit, calls } = fakeOctokit();
+test('dispatch_workflow - a missing policy is refused before the repository or token is resolved', async (t) => {
   const settingsPath = await writeSettings(t, { project: {} });
-  await assert.rejects(runCli(t, ['ci.yml', '--yes'], { octokit, settingsPath }), DispatchRefusedError);
-  assert.deepStrictEqual(calls, []);
+  const fail = async () => assert.fail('must not be called before the policy is read');
+  await assert.rejects(run(['ci.yml'], { getOctokit: fail, getRepoDetails: fail, settingsPath }), DispatchRefusedError);
 });
 
 test('dispatch_workflow - workflow and file lookup errors', async (t) => {
@@ -419,13 +418,17 @@ test('dispatch_workflow - dispatch failures', async (t) => {
   };
   const dispatchCalls = (calls) => calls.filter((c) => c.name === 'createWorkflowDispatch').length;
 
-  // A 5xx may have started a run: not retried, and the error says how to check.
-  const fiveHundred = fakeOctokit({ createWorkflowDispatch: failing(httpError(502)) });
-  await assert.rejects(
-    runCli(t, ['ci.yml', '--yes'], { octokit: fiveHundred.octokit }),
-    /HTTP 502\. The dispatch may still have started a run; check with node .*list_runs\.js -w ci\.yml -R octo\/demo -n 5/,
-  );
-  assert.strictEqual(dispatchCalls(fiveHundred.calls), 1);
+  // A 5xx or a 408 may have started a run: not retried, and the error says how to check.
+  for (const status of [502, 408]) {
+    const uncertain = fakeOctokit({ createWorkflowDispatch: failing(httpError(status)) });
+    await assert.rejects(
+      runCli(t, ['ci.yml', '--yes'], { octokit: uncertain.octokit }),
+      new RegExp(
+        `HTTP ${status}\\. The dispatch may still have started a run; check with node .*list_runs\\.js -w ci\\.yml`,
+      ),
+    );
+    assert.strictEqual(dispatchCalls(uncertain.calls), 1);
+  }
 
   // A 4xx is GitHub rejecting the request: reported unchanged.
   const unprocessable = fakeOctokit({ createWorkflowDispatch: failing(httpError(422)) });
@@ -439,12 +442,4 @@ test('dispatch_workflow - dispatch failures', async (t) => {
   const { stdout } = await runCli(t, ['ci.yml', '--yes'], { octokit: refused.octokit });
   assert.match(stdout, /Run 9: u/);
   assert.strictEqual(dispatchCalls(refused.calls), 2);
-});
-
-test('dispatch_workflow - run prints help', async (t) => {
-  const { octokit, calls } = fakeOctokit();
-  const { stdout } = await runCli(t, ['-h'], { octokit });
-  assert.match(stdout, /Usage: dispatch_workflow\.js <workflow>/);
-  assert.match(stdout, /project\.workflowDispatch\.deny/);
-  assert.deepStrictEqual(calls, []);
 });

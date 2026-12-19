@@ -365,7 +365,8 @@ export async function sendDispatch({ octokit, owner, repo, workflow, ref, inputs
     ));
   } catch (err) {
     const status = err?.status ?? err?.response?.status;
-    if (typeof status === 'number' && status >= 400 && status < 500) {
+    // A 4xx is GitHub rejecting the request, except 408: a request timeout leaves the outcome unknown.
+    if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408) {
       throw err;
     }
     throw new Error(
@@ -468,10 +469,11 @@ export async function run(args, deps = {}) {
     printHelp();
     return;
   }
+  // The policy is read first, so a refusal does not depend on the repository or the token and has
+  // no side effects (such as the `gh auth token` fallback).
+  const { deny } = readDispatchPolicy(deps.settingsPath ?? DEFAULT_SETTINGS_PATH);
   const { owner, repo } = await (deps.getRepoDetails ?? getRepoDetails)(opts.repo);
   const octokit = await (deps.getOctokit ?? getOctokit)();
-  // The policy is read on every run, before any request about the workflow is made.
-  const { deny } = readDispatchPolicy(deps.settingsPath ?? DEFAULT_SETTINGS_PATH);
   const { workflow, ref, fields } = opts;
   const plan = await prepareDispatch({ octokit, owner, repo, workflow, ref, fields, deny, retry: deps.retry });
   if (plan.workflow.state !== 'active') {
