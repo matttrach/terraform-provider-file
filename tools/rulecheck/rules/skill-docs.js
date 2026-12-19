@@ -29,21 +29,28 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
+// What may not follow a file name for it to count as whole: a name character, or a dot that
+// starts a longer name (`fetch.js.md`). A dot ending a sentence (`fetch.js.`) is fine.
+const NAME_END = String.raw`(?![\w-]|\.[\w-])`;
+
 /**
  * Reports whether `docs` names the script file `name` as a whole file name: `fetch.js` counts in
- * `./scripts/fetch.js` but not in `prefetch.js` or `fetch.jsx`.
+ * `./scripts/fetch.js` but not in `prefetch.js`, `fetch.jsx` or `fetch.js.md`.
  * @param {string} docs
  * @param {string} name - A file name such as `fetch.js`
  * @returns {boolean}
  */
 export function mentionsScript(docs, name) {
-  return new RegExp(String.raw`(?<![\w.-])${escapeRegExp(name)}(?![\w-])`).test(docs);
+  return new RegExp(String.raw`(?<![\w.-])${escapeRegExp(name)}${NAME_END}`).test(docs);
 }
 
 // `scripts/<name>.js` or `./scripts/<name>.js` (this skill), or `<dirs>/skills/<skill>/scripts/<name>.js`
 // (the named skill, e.g. `.gemini/skills/git/scripts/fetch.js` or the `.agents/skills` mirror). Other
 // `<dir>/scripts/<name>.js` paths, such as `.github/workflows/scripts/...`, are not skill scripts.
-const SCRIPT_REF = /(?<![\w./-])(?:(?:[\w.-]+\/)*skills\/([\w.-]+)\/|\.\/)?scripts\/([\w.-]+\.js)(?![\w-])/g;
+const SCRIPT_REF = new RegExp(
+  String.raw`(?<![\w./-])(?:(?:[\w.-]+\/)*skills\/([\w.-]+)\/|\.\/)?scripts\/([\w.-]+\.js)${NAME_END}`,
+  'g',
+);
 
 /**
  * Lists the skill scripts a document names, with their 1-based lines, first mention only. `skill`
@@ -177,9 +184,42 @@ export function cliEntryPoint(ast) {
 
 // The destination of a Markdown link to `references/<file>.md` or `./references/<file>.md`: an
 // inline link `[text](references/a.md "title")` (optionally `<...>`-wrapped or with `#anchor`) or a
-// reference definition `[label]: references/a.md`. A bare path in prose or code is not a link.
+// reference definition `[label]: references/a.md`. A bare path in prose or code is not a link, and
+// neither is a link inside a fenced code block.
 const REFERENCE_LINK =
   /(?:\]\([ \t]*|^ {0,3}\[[^\]\n]+\]:[ \t]*)<?(?:\.\/)?(references\/[^\s)>#]+?\.md)(?=[\s)>#]|$)/gm;
+
+// An opening or closing code fence: three or more backticks or tildes, indented at most 3 spaces.
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/**
+ * Blanks the lines of fenced code blocks (fences included), which Markdown renders as code, so a
+ * link shown there is not a link. A block closes at a fence of the same character that is at least
+ * as long and has nothing after it; an unclosed block runs to the end of the text. A backtick fence
+ * whose info string contains a backtick is not a fence.
+ * @param {string} text
+ * @returns {string} `text` with the same number of lines
+ */
+function withoutFencedCode(text) {
+  let open = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const [, fence, rest] = FENCE.exec(line) ?? [];
+      if (open) {
+        if (fence?.[0] === open[0] && fence.length >= open.length && rest.trim() === '') {
+          open = null;
+        }
+        return '';
+      }
+      if (fence && !(fence[0] === '`' && rest.includes('`'))) {
+        open = fence;
+        return '';
+      }
+      return line;
+    })
+    .join('\n');
+}
 
 /**
  * Reads a skill's documentation: its SKILL.md and every markdown file under its `references/`
@@ -196,7 +236,7 @@ export function readSkillDocs(root, skillDir) {
   }
   const docs = [{ file: skillMd, text: read(skillMd) }];
   const linked = new Set();
-  for (const match of docs[0].text.matchAll(REFERENCE_LINK)) {
+  for (const match of withoutFencedCode(docs[0].text).matchAll(REFERENCE_LINK)) {
     const rel = path.posix.normalize(`${skillDir}/${match[1]}`);
     if (rel.startsWith(`${skillDir}/references/`) && !linked.has(rel) && fs.existsSync(path.join(root, rel))) {
       linked.add(rel);
@@ -213,15 +253,17 @@ export function readSkillDocs(root, skillDir) {
 export async function check(ctx) {
   const options = deepMerge(DEFAULT_OPTIONS, ctx.options);
   const skillsRoot = path.posix.normalize(options.skillsRoot).replace(/\/+$/, '');
+  // Repository-relative paths have no `./`, so the repository root itself adds no prefix.
+  const prefix = skillsRoot === '.' ? '' : `${skillsRoot}/`;
   const absSkillsRoot = path.join(ctx.root, skillsRoot);
-  const isScript = createMatcher([`${skillsRoot}/*/scripts/*.js`]);
+  const isScript = createMatcher([`${prefix}*/scripts/*.js`]);
   const skillDirOf = (rel) => rel.split('/').slice(0, -2).join('/');
   const findings = [];
 
   const skills = new Map();
   if (fs.existsSync(absSkillsRoot)) {
     for (const rel of listFiles(absSkillsRoot, { include: ['*/SKILL.md'] })) {
-      skills.set(`${skillsRoot}/${path.posix.dirname(rel)}`, []);
+      skills.set(`${prefix}${path.posix.dirname(rel)}`, []);
     }
   }
   const scripts = ctx.files('js').filter(isScript);
@@ -251,7 +293,7 @@ export async function check(ctx) {
     }
     for (const doc of docs) {
       for (const { skill, name, line } of scriptReferences(doc.text)) {
-        const script = `${skill ? `${skillsRoot}/${skill}` : skillDir}/scripts/${name}`;
+        const script = `${skill ? `${prefix}${skill}` : skillDir}/scripts/${name}`;
         if (!fs.existsSync(path.join(ctx.root, script))) {
           findings.push(
             makeFinding({

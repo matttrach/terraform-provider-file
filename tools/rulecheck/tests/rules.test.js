@@ -397,6 +397,8 @@ describe('skill-docs', () => {
     assert.ok(mentionsScript('See fetch.js.', 'fetch.js'));
     assert.ok(!mentionsScript('prefetch.js and my-fetch.js and x.fetch.js', 'fetch.js'));
     assert.ok(!mentionsScript('fetch.jsx and fetch.js-old', 'fetch.js'));
+    assert.ok(!mentionsScript('fetch.js.md and fetch.js.bak', 'fetch.js'));
+    assert.ok(mentionsScript('Run fetch.js... then stop.', 'fetch.js'));
     assert.ok(!mentionsScript('fetchXjs', 'fetch.js'));
   });
 
@@ -406,7 +408,7 @@ describe('skill-docs', () => {
       'again ./scripts/a.js; `node .gemini/skills/git/scripts/push.js`',
       'mirror: .agents/skills/git/scripts/push.js, other: skills/ci/scripts/a.js',
       'not skill scripts: .github/workflows/scripts/c.js, x/scripts/d.js, ../scripts/e.js, scripts/lib/f.js',
-      'not js: scripts/g.json, scripts/<name>.js',
+      'not js: scripts/g.json, scripts/<name>.js, scripts/h.js.md, ./scripts/b.js.bak',
     ].join('\n');
     assert.deepEqual(scriptReferences(docs), [
       { skill: null, name: 'a.js', line: 1 },
@@ -490,6 +492,34 @@ describe('skill-docs', () => {
     assert.deepEqual(readSkillDocs(root, 'missing'), []);
   });
 
+  test('readSkillDocs ignores links inside fenced code blocks', () => {
+    const root = tempDir({
+      's/SKILL.md': [
+        '[a](references/a.md)',
+        '```md',
+        '[b](references/b.md)',
+        '~~~',
+        '``',
+        '```` not a closing fence',
+        '````',
+        '[c](references/c.md)',
+        '``` [d](references/d.md) `not a fence`',
+        '~~~ `info`',
+        '[e](references/e.md)',
+        '```',
+      ].join('\n'),
+      's/references/a.md': 'A',
+      's/references/b.md': 'B',
+      's/references/c.md': 'C',
+      's/references/d.md': 'D',
+      's/references/e.md': 'E',
+    });
+    assert.deepEqual(
+      readSkillDocs(root, 's').map((d) => d.file),
+      ['s/SKILL.md', 's/references/a.md', 's/references/c.md', 's/references/d.md'],
+    );
+  });
+
   test('uses .gemini/skills by default and reports undocumented scripts and missing ones', async () => {
     const result = await runOne('skill-docs', {
       '.gemini/skills/a/SKILL.md': 'Use `scripts/gone.js`.\n',
@@ -519,5 +549,24 @@ describe('skill-docs', () => {
     );
     const missing = await runOne('skill-docs', files, { rules: { 'skill-docs': { skillsRoot: 'nope' } } });
     assert.equal(missing.status, 'clean');
+  });
+
+  test('accepts the repository root as the skills root', async () => {
+    const files = {
+      'a/SKILL.md': 'Use scripts/gone.js and skills/b/scripts/run.js.\n',
+      'a/scripts/tool.js': 'if (import.meta.main) main();\n',
+      'b/scripts/run.js': 'export const x = 1;\n',
+    };
+    for (const skillsRoot of ['.', './']) {
+      const result = await runOne('skill-docs', files, { rules: { 'skill-docs': { skillsRoot } } });
+      assert.deepEqual(
+        result.findings.map((f) => [f.file, f.symbol, f.detail]),
+        [
+          ['a/SKILL.md', 'a/scripts/gone.js', 'missing-script'],
+          ['a/scripts/tool.js', 'a/scripts/tool.js', 'undocumented'],
+        ],
+        skillsRoot,
+      );
+    }
   });
 });
