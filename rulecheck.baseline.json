@@ -1365,12 +1365,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/code-validation/scripts/test.js",
-      "symbol": "runMakeMode",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/code-validation/scripts/utils.js",
       "symbol": "getRepoRoot",
       "detail": ""
