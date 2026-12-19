@@ -1365,12 +1365,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/code-validation/scripts/test.js",
-      "symbol": "runMakeMode",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/code-validation/scripts/utils.js",
       "symbol": "getRepoRoot",
       "detail": ""
@@ -1618,12 +1612,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/commit.js",
-      "symbol": "parseCommitOptions",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/commit.js",
       "symbol": "printHelp",
       "detail": ""
     },
@@ -1637,30 +1625,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/commit.js",
       "symbol": "validateCommit",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/create-branch.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/create-branch.js",
-      "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/create-branch.js",
-      "symbol": "parseCreateBranchArgs",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/create-branch.js",
-      "symbol": "printHelp",
       "detail": ""
     },
     {
@@ -1714,12 +1678,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/get_commit_log.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/get_commit_log.js",
       "symbol": "main",
       "detail": ""
     },
@@ -1762,12 +1720,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/get_diff_to_review.js",
-      "symbol": "<module>",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/get_diff_to_review.js",
       "symbol": "main",
       "detail": ""
     },
@@ -1793,12 +1745,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/get_files_changed.js",
       "symbol": "main",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/get_files_changed.js",
-      "symbol": "parseFilesChangedArgs",
       "detail": ""
     },
     {
@@ -1893,12 +1839,6 @@
     },
     {
       "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/product-roots.js",
-      "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/push.js",
       "symbol": "<module>",
       "detail": ""
@@ -1942,12 +1882,6 @@
     {
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/read-ignored-file.js",
-      "symbol": "isExcludedByAIExclude",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
       "symbol": "main",
       "detail": ""
     },
@@ -1955,12 +1889,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/read-ignored-file.js",
       "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/read-ignored-file.js",
-      "symbol": "readIgnoredFile",
       "detail": ""
     },
     {
@@ -2021,12 +1949,6 @@
       "rule": "no-untested-code",
       "file": ".gemini/skills/git/scripts/unstage-files.js",
       "symbol": "printHelp",
-      "detail": ""
-    },
-    {
-      "rule": "no-untested-code",
-      "file": ".gemini/skills/git/scripts/unstage-files.js",
-      "symbol": "unstageFiles",
       "detail": ""
     },
     {
@@ -3099,12 +3021,6 @@
     },
     {
       "rule": "remote-call-retry",
-      "file": ".gemini/skills/github-ci/scripts/find_failed_runs.js",
-      "symbol": "findFailedRuns",
-      "detail": "octokit.rest.actions.listWorkflowRunsForRepo#1"
-    },
-    {
-      "rule": "remote-call-retry",
       "file": ".gemini/skills/github-ci/scripts/get_failed_log.js",
       "symbol": "getFailedLog",
       "detail": "octokit.paginate#1"
@@ -3120,18 +3036,6 @@
       "file": ".gemini/skills/github-ci/scripts/get_failed_log.js",
       "symbol": "getFailedLog",
       "detail": "octokit.rest.actions.listJobsForWorkflowRun#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/github-ci/scripts/list_runs.js",
-      "symbol": "listRunsByConclusion",
-      "detail": "octokit.rest.actions.listWorkflowRunsForRepo#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/github-ci/scripts/list_runs.js",
-      "symbol": "listRuns",
-      "detail": "octokit.rest.actions.listWorkflowRunsForRepo#1"
     },
     {
       "rule": "remote-call-retry",
@@ -3180,12 +3084,6 @@
       "file": ".gemini/skills/github-issues/scripts/read_issue.js",
       "symbol": "readIssue",
       "detail": "octokit.rest.issues.get#1"
-    },
-    {
-      "rule": "remote-call-retry",
-      "file": ".gemini/skills/github-pr/scripts/auth.js",
-      "symbol": "getCurrentPRNumber",
-      "detail": "execFileAsync: gh pr view#1"
     },
     {
       "rule": "remote-call-retry",

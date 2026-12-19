@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { assertPrUrlRepo, getCurrentPRNumber, getOctokit, getRepoDetails, isOptionLike, parsePrUrl } from './auth.js';
 import { isMainModule } from './is-main-module.js';
+import { withRetry } from './lib/with-retry.js';
 
 /** Pages of 100 pull requests the branch-name fallback in findPR reads at most. */
 export const FIND_PR_FALLBACK_MAX_PAGES = 10;
@@ -112,20 +113,25 @@ export async function findPR({ octokit, owner, repo, target }) {
 }
 
 /**
- * Lists the files a pull request changes.
+ * Lists the files a pull request changes. Transient failures are retried with backoff.
  * @param {object} params
  * @param {import('octokit').Octokit} params.octokit
  * @param {string} params.owner
  * @param {string} params.repo
  * @param {number} params.pullNumber
+ * @param {object} [params.retry] - withRetry options (test seam)
  * @returns {Promise<Array<{filename: string, status: string, additions: number, deletions: number,
  *   previous_filename?: string}>>}
  */
-export async function listPRFiles({ octokit, owner, repo, pullNumber }) {
+export async function listPRFiles({ octokit, owner, repo, pullNumber, retry }) {
   const params = { owner, repo, pull_number: pullNumber, per_page: 100 };
-  const files = octokit.paginate
-    ? await octokit.paginate(octokit.rest.pulls.listFiles, params)
-    : (await octokit.rest.pulls.listFiles(params)).data || [];
+  const files = await withRetry(
+    async () =>
+      octokit.paginate
+        ? await octokit.paginate(octokit.rest.pulls.listFiles, params)
+        : (await octokit.rest.pulls.listFiles(params)).data || [],
+    retry,
+  );
   return files.map((f) => ({
     filename: f.filename,
     status: f.status,
