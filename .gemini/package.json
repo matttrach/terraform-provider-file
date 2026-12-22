@@ -21,6 +21,7 @@
     "@iarna/toml": "^2.2.5",
     "commander": "^15.1.0",
     "glob-to-regexp": "^0.4.1",
+    "minimatch": "^10.2.6",
     "octokit": "^5.0.5",
     "prettier": "^3.5.3",
     "simple-git": "^4.0.2",

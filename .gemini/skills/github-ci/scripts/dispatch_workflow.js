@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { minimatch } from 'minimatch';
 import { parse as parseYaml } from 'yaml';
 import { getOctokit, getRepoDetails } from './auth.js';
 import { isRetryableError, withRetry } from './lib/with-retry.js';
@@ -62,14 +63,15 @@ export function readDispatchPolicy(settingsPath) {
 /**
  * Returns the first denylist pattern that matches a workflow, or null. A pattern matches the
  * workflow's file name (`release.yml`, `manual-*.yml`, `*`) or its full repository path
- * (`.github/workflows/release.yml`).
+ * (`.github/workflows/release.yml`, `**\/workflows/*.yml`). Globs match dot-prefixed names, so
+ * `**` also crosses `.github`; without that, a recursive pattern would silently allow a dispatch.
  * @param {string[]} deny
  * @param {string} workflowPath - e.g. `.github/workflows/release.yml`
  * @returns {string|null}
  */
 export function deniedBy(deny, workflowPath) {
   const base = path.posix.basename(workflowPath);
-  return deny.find((p) => path.posix.matchesGlob(base, p) || path.posix.matchesGlob(workflowPath, p)) ?? null;
+  return deny.find((p) => minimatch(base, p, { dot: true }) || minimatch(workflowPath, p, { dot: true })) ?? null;
 }
 
 /**

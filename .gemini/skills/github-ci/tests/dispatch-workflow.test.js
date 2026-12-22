@@ -153,6 +153,7 @@ test('dispatch_workflow - deniedBy matches file names, paths, and globs', () => 
   assert.strictEqual(deniedBy(['ci.yml', 'release.yml'], wf), 'release.yml');
   assert.strictEqual(deniedBy(['.github/workflows/*.yml'], wf), '.github/workflows/*.yml');
   assert.strictEqual(deniedBy(['manual-*.yml'], '.github/workflows/manual-rc-release.yml'), 'manual-*.yml');
+  assert.strictEqual(deniedBy(['**/workflows/release.yml'], wf), '**/workflows/release.yml');
   assert.strictEqual(deniedBy(['ci.yml', 'manual-*.yml'], wf), null);
   assert.strictEqual(deniedBy([], wf), null);
 });
